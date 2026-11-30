@@ -156,4 +156,9 @@ int TestConfiguration(const std::string& name, snd_pcm_stream_t stream, const Pc
 std::optional<HwCapabilities> QueryCapabilities(const std::string& name, snd_pcm_stream_t stream,
                                                 PcmIdentity* identity = nullptr);
 
+// Opens and prepares a hostless modem voice PCM stream, letting the driver pick
+// its native period / buffer sizes and nearest rate / channel count. Capture
+// streams are started immediately; returns nullptr on failure.
+PcmHandle OpenHostlessVoice(const std::string& name, snd_pcm_stream_t stream);
+
 }  // namespace aidl::android::hardware::audio::core::mainline::alsa

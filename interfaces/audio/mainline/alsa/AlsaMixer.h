@@ -43,4 +43,14 @@ bool InitializeMixer(int card, const MixerInitOptions& options);
 // scale are skipped.
 void SetPlaybackLevelUnity(int card, const std::vector<std::string>& elements);
 
+// Applies a normalized [0.0, 1.0] hardware playback volume to `elements` on
+// `card` (e.g. UCM PlaybackMixerElem / PlaybackMasterElem), using the ALSA dB
+// scale up to 0 dB. When `elements` is empty, applies to active non-blacklisted
+// playback controls of `card` that expose a dB scale.
+void SetPlaybackVolume(int card, const std::vector<std::string>& elements, float volume);
+
+// Mutes or unmutes capture switches on `elements` of `card`. When `elements` is
+// empty, toggles all active non-blacklisted capture switches on `card`.
+void SetCaptureMute(int card, const std::vector<std::string>& elements, bool muted);
+
 }  // namespace aidl::android::hardware::audio::core::mainline::alsa

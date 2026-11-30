@@ -428,6 +428,47 @@ std::unique_ptr<Configuration> BuildConfiguration(DeviceInventory& inventory,
     c->routes.push_back(MakeRoute(usb_input_ports, usb_in.id));
     c->ports.push_back(std::move(usb_in));
 
+    // Expose standard Android telephony RX/TX device ports whenever any sound
+    // card provides a duplex modem voice PCM.
+    if (inventory.voice_pcm().has_value() && !output_device_ports.empty() &&
+        !input_device_ports.empty()) {
+        AudioProfile voice_profile;
+        voice_profile.format.type = ::aidl::android::media::audio::common::AudioFormatType::PCM;
+        voice_profile.format.pcm = ::aidl::android::media::audio::common::PcmType::INT_16_BIT;
+        voice_profile.channelMasks = {AudioChannelLayout::make<AudioChannelLayout::Tag::layoutMask>(
+                AudioChannelLayout::LAYOUT_MONO)};
+        voice_profile.sampleRates = {8000, 16000, 48000};
+        std::vector<AudioProfile> voice_profiles = {voice_profile};
+
+        AudioPort tel_rx;
+        tel_rx.id = c->nextPortId++;
+        tel_rx.name = "Telephony Rx";
+        tel_rx.flags = MakeFlags(true, 0);
+        tel_rx.profiles = voice_profiles;
+        AudioPortDeviceExt rx_ext;
+        rx_ext.device.type.type = AudioDeviceType::IN_TELEPHONY_RX;
+        tel_rx.ext = AudioPortExt::make<AudioPortExt::Tag::device>(rx_ext);
+        c->initialConfigs.push_back(MakeDynamicPortConfig(tel_rx));
+        for (const int32_t sink : output_device_ports) {
+            c->routes.push_back(MakeRoute({tel_rx.id}, sink));
+        }
+        c->ports.push_back(std::move(tel_rx));
+
+        AudioPort tel_tx;
+        tel_tx.id = c->nextPortId++;
+        tel_tx.name = "Telephony Tx";
+        tel_tx.flags = MakeFlags(false, 0);
+        tel_tx.profiles = voice_profiles;
+        AudioPortDeviceExt tx_ext;
+        tx_ext.device.type.type = AudioDeviceType::OUT_TELEPHONY_TX;
+        tel_tx.ext = AudioPortExt::make<AudioPortExt::Tag::device>(tx_ext);
+        c->initialConfigs.push_back(MakeDynamicPortConfig(tel_tx));
+        c->routes.push_back(MakeRoute(input_device_ports, tel_tx.id));
+        c->ports.push_back(std::move(tel_tx));
+
+        LOG(INFO) << __func__ << ": exposing Telephony Rx/Tx ports for voice calls";
+    }
+
     c->portConfigs.insert(c->portConfigs.end(), c->initialConfigs.begin(), c->initialConfigs.end());
 
     LOG(INFO) << __func__ << ": " << c->ports.size() << " port(s), " << c->routes.size()

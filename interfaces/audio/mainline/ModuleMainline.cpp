@@ -9,11 +9,16 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 
 #include <Log.h>
 #include <Utils.h>
+#include <aidl/android/hardware/audio/core/BnTelephony.h>
 #include <android-base/file.h>
 #include <core-impl/utils.h>
+
+#include "alsa/AlsaMixer.h"
+#include "alsa/AlsaPcm.h"
 
 #include "alsa/AlsaMixer.h"
 #include "alsa/AlsaPcm.h"
@@ -29,6 +34,7 @@ using ::aidl::android::hardware::audio::common::SinkMetadata;
 using ::aidl::android::hardware::audio::common::SourceMetadata;
 using ::aidl::android::media::audio::common::AudioDevice;
 using ::aidl::android::media::audio::common::AudioDeviceDescription;
+using ::aidl::android::media::audio::common::AudioDeviceType;
 using ::aidl::android::media::audio::common::AudioFormatDescription;
 using ::aidl::android::media::audio::common::AudioIoFlags;
 using ::aidl::android::media::audio::common::AudioOffloadInfo;
@@ -155,9 +161,240 @@ StreamDeps ModuleMainline::MakeStreamDeps() const {
 
 // --- Optional sub-interfaces -------------------------------------------------
 
+namespace {
+
+std::vector<std::string> PlaybackMixerElementsFor(const routing::DeviceInventory& inventory,
+                                                  const routing::Endpoint* endpoint) {
+    std::vector<std::string> elements;
+    if (endpoint == nullptr || endpoint->ucm_device.empty()) return elements;
+    const ucm::UcmManager* ucm = inventory.UcmForCard(endpoint->card);
+    if (ucm == nullptr) return elements;
+    const ucm::UcmDevice* dev = ucm->FindDevice(endpoint->ucm_device);
+    if (dev == nullptr) return elements;
+    if (!dev->playback_mixer_elem.empty()) elements.push_back(dev->playback_mixer_elem);
+    if (!dev->playback_master_elem.empty() &&
+        dev->playback_master_elem != dev->playback_mixer_elem) {
+        elements.push_back(dev->playback_master_elem);
+    }
+    return elements;
+}
+
+std::vector<std::string> CaptureMixerElementsFor(const routing::DeviceInventory& inventory,
+                                                 const routing::Endpoint* endpoint) {
+    std::vector<std::string> elements;
+    if (endpoint == nullptr || endpoint->ucm_device.empty()) return elements;
+    ucm::UcmManager* ucm = inventory.UcmForCard(endpoint->card);
+    if (ucm == nullptr) return elements;
+    for (const char* key : {"CaptureMixerElem", "CaptureMasterElem"}) {
+        if (auto val = ucm->GetValue(std::string(key) + "/" + endpoint->ucm_device);
+            val.has_value() && !val->empty()) {
+            elements.push_back(*val);
+        }
+    }
+    return elements;
+}
+
+}  // namespace
+
+struct ModuleMainline::VoiceSession {
+    VoiceSession(alsa::PcmDeviceInfo pcm, std::shared_ptr<routing::DeviceInventory> inventory,
+                 std::shared_ptr<routing::RoutingController> routing)
+        : voice_pcm_(std::move(pcm)),
+          inventory_(std::move(inventory)),
+          routing_(std::move(routing)) {}
+
+    ~VoiceSession() {
+        std::lock_guard<std::mutex> lock(mu_);
+        StopLocked();
+    }
+
+    void SetMode(::aidl::android::media::audio::common::AudioMode new_mode) {
+        std::lock_guard<std::mutex> lock(mu_);
+        mode_ = new_mode;
+        UpdatePcmLocked();
+    }
+
+    ::aidl::android::media::audio::common::AudioMode GetMode() {
+        std::lock_guard<std::mutex> lock(mu_);
+        return mode_;
+    }
+
+    void SetVolume(float v) {
+        std::lock_guard<std::mutex> lock(mu_);
+        volume_ = std::clamp(v, 0.0f, 1.0f);
+        if (active_rx_ != nullptr || pcm_rx_ != nullptr || pcm_tx_ != nullptr) {
+            ApplyVolumeLocked();
+        }
+    }
+
+    void SetMicMute(bool m) {
+        std::lock_guard<std::mutex> lock(mu_);
+        mic_muted_ = m;
+        if (active_tx_ != nullptr || pcm_tx_ != nullptr) {
+            ApplyMicMuteLocked();
+        }
+    }
+
+    void UpdateEndpoints(const routing::Endpoint* new_rx, const routing::Endpoint* new_tx) {
+        std::lock_guard<std::mutex> lock(mu_);
+        const bool route_changed = (new_rx != active_rx_) || (new_tx != active_tx_);
+        // Hostless voice drivers bind RX/TX back-end ports at PCM startup;
+        // close before switching UCM mixers so UpdatePcmLocked() rebinds the
+        // new port.
+        if (route_changed && (pcm_rx_ || pcm_tx_)) {
+            StopPcmLocked();
+        }
+        if (new_rx != active_rx_) {
+            if (active_rx_) routing_->Release(*active_rx_);
+            active_rx_ = new_rx;
+            if (active_rx_) {
+                LOG(INFO) << "VoiceSession: routing RX -> " << active_rx_->name
+                          << " (UCM: " << active_rx_->ucm_device << ")";
+                routing_->Acquire(*active_rx_);
+            }
+        }
+        if (new_tx != active_tx_) {
+            if (active_tx_) routing_->Release(*active_tx_);
+            active_tx_ = new_tx;
+            if (active_tx_) {
+                LOG(INFO) << "VoiceSession: routing TX <- " << active_tx_->name
+                          << " (UCM: " << active_tx_->ucm_device << ")";
+                routing_->Acquire(*active_tx_);
+            }
+        }
+        UpdatePcmLocked();
+        if (active_rx_ != nullptr) ApplyVolumeLocked();
+        if (active_tx_ != nullptr) ApplyMicMuteLocked();
+    }
+
+  private:
+    void ApplyVolumeLocked() {
+        const int card = active_rx_ != nullptr ? active_rx_->card : voice_pcm_.card;
+        alsa::SetPlaybackVolume(card, PlaybackMixerElementsFor(*inventory_, active_rx_), volume_);
+    }
+
+    void ApplyMicMuteLocked() {
+        const int card = active_tx_ != nullptr ? active_tx_->card : voice_pcm_.card;
+        alsa::SetCaptureMute(card, CaptureMixerElementsFor(*inventory_, active_tx_), mic_muted_);
+    }
+
+    void UpdatePcmLocked() {
+        const bool want_pcm = (active_rx_ != nullptr || active_tx_ != nullptr ||
+                               mode_ == ::aidl::android::media::audio::common::AudioMode::IN_CALL);
+        if (want_pcm && !pcm_rx_ && !pcm_tx_) {
+            const std::string hw = voice_pcm_.HwName();
+            pcm_rx_ = alsa::OpenHostlessVoice(hw, SND_PCM_STREAM_PLAYBACK);
+            pcm_tx_ = alsa::OpenHostlessVoice(hw, SND_PCM_STREAM_CAPTURE);
+        } else if (!want_pcm && (pcm_rx_ || pcm_tx_)) {
+            StopPcmLocked();
+        }
+    }
+
+    void StopPcmLocked() {
+        if (!pcm_tx_ && !pcm_rx_) return;
+        pcm_tx_.reset();
+        pcm_rx_.reset();
+        LOG(INFO) << "VoiceSession: stopped hostless PCM " << voice_pcm_.HwName();
+    }
+
+    void StopLocked() {
+        StopPcmLocked();
+        if (active_rx_) {
+            routing_->Release(*active_rx_);
+            active_rx_ = nullptr;
+        }
+        if (active_tx_) {
+            routing_->Release(*active_tx_);
+            active_tx_ = nullptr;
+        }
+    }
+
+    const alsa::PcmDeviceInfo voice_pcm_;
+    const std::shared_ptr<routing::DeviceInventory> inventory_;
+    const std::shared_ptr<routing::RoutingController> routing_;
+    std::mutex mu_;
+    ::aidl::android::media::audio::common::AudioMode mode_ =
+            ::aidl::android::media::audio::common::AudioMode::NORMAL;
+    float volume_ = 1.0f;
+    bool mic_muted_ = false;
+    const routing::Endpoint* active_rx_ = nullptr;
+    const routing::Endpoint* active_tx_ = nullptr;
+    alsa::PcmHandle pcm_rx_;
+    alsa::PcmHandle pcm_tx_;
+};
+
+namespace {
+
+class TelephonyMainline final : public BnTelephony {
+  public:
+    explicit TelephonyMainline(std::shared_ptr<ModuleMainline::VoiceSession> session,
+                               std::function<void()> on_mode_changed)
+        : session_(std::move(session)), on_mode_changed_(std::move(on_mode_changed)) {}
+
+    ndk::ScopedAStatus getSupportedAudioModes(
+            std::vector<::aidl::android::media::audio::common::AudioMode>* _aidl_return) override {
+        using ::aidl::android::media::audio::common::AudioMode;
+        *_aidl_return = {AudioMode::NORMAL, AudioMode::RINGTONE, AudioMode::IN_CALL,
+                         AudioMode::IN_COMMUNICATION};
+        return ndk::ScopedAStatus::ok();
+    }
+
+    ndk::ScopedAStatus switchAudioMode(
+            ::aidl::android::media::audio::common::AudioMode in_mode) override {
+        LOG(INFO) << "TelephonyMainline::switchAudioMode: " << toString(in_mode);
+        if (session_) session_->SetMode(in_mode);
+        if (on_mode_changed_) on_mode_changed_();
+        return ndk::ScopedAStatus::ok();
+    }
+
+    ndk::ScopedAStatus setTelecomConfig(const TelecomConfig& in_config,
+                                        TelecomConfig* _aidl_return) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (in_config.voiceVolume.has_value()) {
+            const float v = in_config.voiceVolume->value;
+            if (v < TelecomConfig::VOICE_VOLUME_MIN || v > TelecomConfig::VOICE_VOLUME_MAX) {
+                return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+            }
+            config_.voiceVolume = in_config.voiceVolume;
+            if (session_) session_->SetVolume(v);
+        }
+        if (in_config.ttyMode != TelecomConfig::TtyMode::UNSPECIFIED) {
+            config_.ttyMode = in_config.ttyMode;
+        }
+        if (in_config.isHacEnabled.has_value()) {
+            config_.isHacEnabled = in_config.isHacEnabled;
+        }
+        *_aidl_return = config_;
+        return ndk::ScopedAStatus::ok();
+    }
+
+  private:
+    std::shared_ptr<ModuleMainline::VoiceSession> session_;
+    std::function<void()> on_mode_changed_;
+    std::mutex mu_;
+    TelecomConfig config_{
+            .voiceVolume =
+                    ::aidl::android::media::audio::common::Float{TelecomConfig::VOICE_VOLUME_MAX},
+            .ttyMode = TelecomConfig::TtyMode::OFF,
+            .isHacEnabled = ::aidl::android::media::audio::common::Boolean{false}};
+};
+
+}  // namespace
+
 ndk::ScopedAStatus ModuleMainline::getTelephony(std::shared_ptr<ITelephony>* _aidl_return) {
-    // Voice calls need modem specific plumbing that a generic HAL can not offer.
-    *_aidl_return = nullptr;
+    if (!voice_session_ && inventory_->voice_pcm().has_value()) {
+        voice_session_ =
+                std::make_shared<VoiceSession>(*inventory_->voice_pcm(), inventory_, routing_);
+    }
+    if (!voice_session_) {
+        *_aidl_return = nullptr;
+        return ndk::ScopedAStatus::ok();
+    }
+    if (!telephony_) {
+        telephony_ = ndk::SharedRefBase::make<TelephonyMainline>(
+                voice_session_, [this]() { SyncTelephonyPatches(); });
+    }
+    *_aidl_return = telephony_;
     return ndk::ScopedAStatus::ok();
 }
 
@@ -213,7 +450,116 @@ ndk::ScopedAStatus ModuleMainline::setMicMute(bool in_mute) {
     // Applied by the input streams: captured data is replaced by silence.
     LOG(INFO) << __func__ << ": " << in_mute;
     mic_muted_->store(in_mute, std::memory_order_relaxed);
+    if (voice_session_) {
+        voice_session_->SetMicMute(in_mute);
+    }
     return ndk::ScopedAStatus::ok();
+}
+
+void ModuleMainline::SyncTelephonyPatches() {
+    if (!voice_session_) {
+        if (inventory_->voice_pcm().has_value()) {
+            voice_session_ =
+                    std::make_shared<VoiceSession>(*inventory_->voice_pcm(), inventory_, routing_);
+        } else {
+            return;
+        }
+    }
+
+    auto find_port_cfg = [this](int32_t cfg_id) -> const AudioPortConfig* {
+        for (const auto& cfg : getConfig().portConfigs) {
+            if (cfg.id == cfg_id) return &cfg;
+        }
+        return nullptr;
+    };
+
+    const routing::Endpoint* rx_sink = nullptr;
+    const routing::Endpoint* tx_source = nullptr;
+    const routing::Endpoint* primary_out_sink = nullptr;
+    const bool in_call = (voice_session_->GetMode() ==
+                          ::aidl::android::media::audio::common::AudioMode::IN_CALL);
+
+    for (const auto& patch : getConfig().patches) {
+        for (const int32_t src_id : patch.sourcePortConfigIds) {
+            const AudioPortConfig* src = find_port_cfg(src_id);
+            if (!src) continue;
+            if (src->ext.getTag() == AudioPortExt::Tag::device) {
+                const auto src_type = src->ext.get<AudioPortExt::Tag::device>().device.type.type;
+                if (src_type == AudioDeviceType::IN_TELEPHONY_RX) {
+                    for (const int32_t sink_id : patch.sinkPortConfigIds) {
+                        if (const AudioPortConfig* sink = find_port_cfg(sink_id)) {
+                            rx_sink = inventory_->FindByPortId(sink->portId);
+                        }
+                    }
+                }
+            } else if (src->ext.getTag() == AudioPortExt::Tag::mix && !primary_out_sink) {
+                for (const int32_t sink_id : patch.sinkPortConfigIds) {
+                    if (const AudioPortConfig* sink = find_port_cfg(sink_id)) {
+                        if (const routing::Endpoint* ep = inventory_->FindByPortId(sink->portId)) {
+                            primary_out_sink = ep;
+                        }
+                    }
+                }
+            }
+        }
+        for (const int32_t sink_id : patch.sinkPortConfigIds) {
+            const AudioPortConfig* sink = find_port_cfg(sink_id);
+            if (!sink || sink->ext.getTag() != AudioPortExt::Tag::device) continue;
+            const auto sink_type = sink->ext.get<AudioPortExt::Tag::device>().device.type.type;
+            if (sink_type == AudioDeviceType::OUT_TELEPHONY_TX) {
+                for (const int32_t src_id : patch.sourcePortConfigIds) {
+                    if (const AudioPortConfig* src = find_port_cfg(src_id)) {
+                        tx_source = inventory_->FindByPortId(src->portId);
+                    }
+                }
+            }
+        }
+    }
+
+    // In IN_CALL mode, Android often routes the voice call by updating the
+    // primary_out patch (Earpiece <-> Speaker <-> Headphones) rather than
+    // creating dedicated IN_TELEPHONY_RX / OUT_TELEPHONY_TX patches. Follow
+    // primary_out for RX and hold the default microphone for TX.
+    if (in_call) {
+        if (!rx_sink) {
+            rx_sink = primary_out_sink;
+        }
+        if (!rx_sink) {
+            for (const auto& ep : inventory_->endpoints()) {
+                if (!ep.is_input && ep.device.type.type == AudioDeviceType::OUT_SPEAKER_EARPIECE) {
+                    rx_sink = &ep;
+                    break;
+                }
+            }
+        }
+        if (!tx_source) {
+            for (const auto& ep : inventory_->endpoints()) {
+                if (ep.is_input && ep.is_default) {
+                    tx_source = &ep;
+                    break;
+                }
+            }
+        }
+    }
+
+    voice_session_->UpdateEndpoints(rx_sink, tx_source);
+}
+
+ndk::ScopedAStatus ModuleMainline::setAudioPatch(const AudioPatch& in_requested,
+                                                 AudioPatch* _aidl_return) {
+    ndk::ScopedAStatus status = Module::setAudioPatch(in_requested, _aidl_return);
+    if (status.isOk()) {
+        SyncTelephonyPatches();
+    }
+    return status;
+}
+
+ndk::ScopedAStatus ModuleMainline::resetAudioPatch(int32_t in_patchId) {
+    ndk::ScopedAStatus status = Module::resetAudioPatch(in_patchId);
+    if (status.isOk()) {
+        SyncTelephonyPatches();
+    }
+    return status;
 }
 
 ndk::ScopedAStatus ModuleMainline::getSupportedPlaybackRateFactors(

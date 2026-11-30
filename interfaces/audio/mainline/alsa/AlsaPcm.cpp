@@ -529,4 +529,52 @@ std::optional<HwCapabilities> QueryCapabilities(const std::string& name, snd_pcm
     return caps;
 }
 
+PcmHandle OpenHostlessVoice(const std::string& name, snd_pcm_stream_t stream) {
+    snd_pcm_t* raw = nullptr;
+    if (const int err = snd_pcm_open(&raw, name.c_str(), stream, SND_PCM_NONBLOCK);
+        err < 0 || raw == nullptr) {
+        LOG(WARNING) << __func__ << ": snd_pcm_open(" << name << ", " << snd_pcm_stream_name(stream)
+                     << ") failed: " << ErrorString(err);
+        return nullptr;
+    }
+    PcmHandle pcm(raw);
+
+    HwParamsPtr hw = AllocHwParams();
+    snd_pcm_access_t access = SND_PCM_ACCESS_RW_INTERLEAVED;
+    snd_pcm_format_t format = SND_PCM_FORMAT_UNKNOWN;
+    unsigned int channels = 0;
+    unsigned int rate = 0;
+    int err = snd_pcm_hw_params_any(pcm.get(), hw.get());
+    if (err >= 0) err = snd_pcm_hw_params_set_access_first(pcm.get(), hw.get(), &access);
+    if (err >= 0) err = snd_pcm_hw_params_set_format_first(pcm.get(), hw.get(), &format);
+    if (err >= 0) err = snd_pcm_hw_params_set_channels_first(pcm.get(), hw.get(), &channels);
+    if (err >= 0) err = snd_pcm_hw_params_set_rate_first(pcm.get(), hw.get(), &rate, nullptr);
+    if (err >= 0) err = snd_pcm_hw_params(pcm.get(), hw.get());
+    if (err < 0) {
+        LOG(WARNING) << __func__ << ": hw_params(" << name << ") failed: " << ErrorString(err);
+        return nullptr;
+    }
+
+    SwParamsPtr sw = AllocSwParams();
+    if (snd_pcm_sw_params_current(pcm.get(), sw.get()) >= 0) {
+        snd_pcm_sw_params_set_stop_threshold(pcm.get(), sw.get(), INT_MAX);
+        snd_pcm_sw_params(pcm.get(), sw.get());
+    }
+
+    if (const int perr = snd_pcm_prepare(pcm.get()); perr < 0) {
+        LOG(WARNING) << __func__ << ": snd_pcm_prepare(" << name
+                     << ") failed: " << ErrorString(perr);
+        return nullptr;
+    }
+    if (stream == SND_PCM_STREAM_CAPTURE) {
+        if (const int serr = snd_pcm_start(pcm.get()); serr < 0) {
+            LOG(WARNING) << __func__ << ": snd_pcm_start(" << name
+                         << ") failed: " << ErrorString(serr);
+        }
+    }
+    LOG(INFO) << __func__ << ": opened " << name << " (" << snd_pcm_stream_name(stream) << ", "
+              << channels << "ch, " << rate << " Hz)";
+    return pcm;
+}
+
 }  // namespace aidl::android::hardware::audio::core::mainline::alsa

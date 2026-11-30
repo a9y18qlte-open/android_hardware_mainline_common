@@ -30,6 +30,8 @@ namespace aidl::android::hardware::audio::core::mainline {
 // port / patch / stream bookkeeping and adds the alsa-lib / UCM backend.
 class ModuleMainline final : public Module {
   public:
+    struct VoiceSession;
+
     // Discovers the hardware and creates the module. Never fails: without any
     // sound card the module exposes null devices.
     static std::shared_ptr<ModuleMainline> Create(const Properties& properties);
@@ -86,6 +88,9 @@ class ModuleMainline final : public Module {
             const ::aidl::android::media::audio::common::AudioPortConfig& in_requested,
             ::aidl::android::media::audio::common::AudioPortConfig* out_suggested,
             bool* _aidl_return) override;
+    ndk::ScopedAStatus setAudioPatch(const AudioPatch& in_requested,
+                                     AudioPatch* _aidl_return) override;
+    ndk::ScopedAStatus resetAudioPatch(int32_t in_patchId) override;
     binder_status_t dump(int fd, const char** args, uint32_t num_args) override;
 
     // Module extension points
@@ -130,6 +135,10 @@ class ModuleMainline final : public Module {
     // setAudioPortConfig().
     void CompletePassthroughProbe(::aidl::android::media::audio::common::AudioPortConfig* request);
 
+    // Synchronizes UCM voice routing and hostless voice PCM with active
+    // IN_TELEPHONY_RX / OUT_TELEPHONY_TX audio patches.
+    void SyncTelephonyPatches();
+
     const Properties properties_;
     const std::shared_ptr<routing::DeviceInventory> inventory_;
     const std::shared_ptr<routing::RoutingController> routing_;
@@ -146,6 +155,8 @@ class ModuleMainline final : public Module {
     // 0 without the "hdmi passthrough" mix port.
     const int32_t passthrough_port_id_;
     const std::shared_ptr<FastPeriods> fast_periods_;
+    std::shared_ptr<VoiceSession> voice_session_;
+    std::shared_ptr<ITelephony> telephony_;
 };
 
 }  // namespace aidl::android::hardware::audio::core::mainline

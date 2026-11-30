@@ -227,4 +227,89 @@ void SetPlaybackLevelUnity(int card, const std::vector<std::string>& elements) {
     }
 }
 
+namespace {
+
+// Standard alsamixer perceptual cubic volume curve (alsa-utils volume_mapping.c):
+// maps normalized [0.0, 1.0] to dB (in 1/100 dB) via 20 * log10(v^3) = 60 * log10(v),
+// with 1.0 capped at unity (0 dB) and 0.0 at the element's minimum.
+void ApplyElementPlaybackVolume(snd_mixer_elem_t* elem, float clamped, bool allow_raw_fallback) {
+    if (!snd_mixer_selem_has_playback_volume(elem)) return;
+    long min_db = 0, max_db = 0;
+    if (snd_mixer_selem_get_playback_dB_range(elem, &min_db, &max_db) == 0 && max_db > min_db) {
+        const long top_db = std::min(0L, max_db);
+        long target_db = min_db;
+        if (clamped > 0.0f) {
+            const double attenuation_mdb = 6000.0 * std::log10(static_cast<double>(clamped));
+            target_db = top_db + std::lround(attenuation_mdb);
+        }
+        snd_mixer_selem_set_playback_dB_all(elem, std::clamp(target_db, min_db, top_db), -1);
+        return;
+    }
+    if (!allow_raw_fallback) return;
+    long min_v = 0, max_v = 0;
+    if (snd_mixer_selem_get_playback_volume_range(elem, &min_v, &max_v) == 0 && max_v > min_v) {
+        const long target = min_v + std::lround((max_v - min_v) * clamped);
+        snd_mixer_selem_set_playback_volume_all(elem, std::clamp(target, min_v, max_v));
+    }
+}
+
+}  // namespace
+
+void SetPlaybackVolume(int card, const std::vector<std::string>& elements, float volume) {
+    MixerHandle mixer = OpenMixer(card);
+    if (mixer == nullptr) return;
+    const float clamped = std::clamp(volume, 0.0f, 1.0f);
+
+    if (!elements.empty()) {
+        snd_mixer_selem_id_t* id = nullptr;
+        snd_mixer_selem_id_alloca(&id);
+        for (const std::string& name : elements) {
+            snd_mixer_selem_id_set_name(id, name.c_str());
+            snd_mixer_selem_id_set_index(id, 0);
+            if (snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer.get(), id); elem != nullptr) {
+                ApplyElementPlaybackVolume(elem, clamped, /*allow_raw_fallback=*/true);
+            }
+        }
+        return;
+    }
+
+    for (snd_mixer_elem_t* elem = snd_mixer_first_elem(mixer.get()); elem != nullptr;
+         elem = snd_mixer_elem_next(elem)) {
+        if (!snd_mixer_selem_is_active(elem)) continue;
+        const std::string lower = ToLower(snd_mixer_selem_get_name(elem));
+        if (IsBlacklisted(lower) || IsInputLoopback(lower)) continue;
+        ApplyElementPlaybackVolume(elem, clamped, /*allow_raw_fallback=*/false);
+    }
+}
+
+void SetCaptureMute(int card, const std::vector<std::string>& elements, bool muted) {
+    MixerHandle mixer = OpenMixer(card);
+    if (mixer == nullptr) return;
+    const int enabled = muted ? 0 : 1;
+
+    if (!elements.empty()) {
+        snd_mixer_selem_id_t* id = nullptr;
+        snd_mixer_selem_id_alloca(&id);
+        for (const std::string& name : elements) {
+            snd_mixer_selem_id_set_name(id, name.c_str());
+            snd_mixer_selem_id_set_index(id, 0);
+            snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer.get(), id);
+            if (elem != nullptr && snd_mixer_selem_has_capture_switch(elem)) {
+                snd_mixer_selem_set_capture_switch_all(elem, enabled);
+            }
+        }
+        return;
+    }
+
+    for (snd_mixer_elem_t* elem = snd_mixer_first_elem(mixer.get()); elem != nullptr;
+         elem = snd_mixer_elem_next(elem)) {
+        if (!snd_mixer_selem_is_active(elem)) continue;
+        const std::string lower = ToLower(snd_mixer_selem_get_name(elem));
+        if (IsBlacklisted(lower)) continue;
+        if (snd_mixer_selem_has_capture_switch(elem)) {
+            snd_mixer_selem_set_capture_switch_all(elem, enabled);
+        }
+    }
+}
+
 }  // namespace aidl::android::hardware::audio::core::mainline::alsa

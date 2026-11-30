@@ -56,12 +56,16 @@ class DeviceInventory {
     // True when at least one output endpoint accepts six or more channels.
     bool HasMultichannelOutput() const;
 
+    // Duplex modem voice PCM discovered on any selected card, if present.
+    const std::optional<alsa::PcmDeviceInfo>& voice_pcm() const { return voice_pcm_; }
+
     std::string Dump() const;
 
   private:
     DeviceInventory() = default;
 
     void SelectCards(const Properties& properties);
+    void DiscoverVoicePcm();
     void ConfigureFrontPanels(const Properties& properties);
     // Whether the card's front panel jacks were marked as not detectable.
     bool HasAc97FrontPanel(int card) const;
@@ -85,6 +89,7 @@ class DeviceInventory {
     int primary_card_ = -1;
     std::map<int, std::unique_ptr<ucm::UcmManager>> ucm_managers_;
     std::vector<Endpoint> endpoints_;
+    std::optional<alsa::PcmDeviceInfo> voice_pcm_;
 };
 
 }  // namespace aidl::android::hardware::audio::core::mainline::routing

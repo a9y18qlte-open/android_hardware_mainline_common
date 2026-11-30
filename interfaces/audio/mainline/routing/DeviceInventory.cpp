@@ -201,8 +201,25 @@ std::shared_ptr<DeviceInventory> DeviceInventory::Discover(const Properties& pro
     inventory->AssignRoles();
     inventory->AddNullEndpointsIfNeeded(properties.null_mic);
     inventory->FinalizeEndpoints();
+    inventory->DiscoverVoicePcm();
     LOG(INFO) << inventory->Dump();
     return inventory;
+}
+
+void DeviceInventory::DiscoverVoicePcm() {
+    for (const auto& card : cards_) {
+        for (const auto& pcm : card.pcms) {
+            if (!pcm.playback || !pcm.capture) continue;
+            std::string label = pcm.id + " " + pcm.name;
+            std::transform(label.begin(), label.end(), label.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            if (label.find("voice") != std::string::npos) {
+                voice_pcm_ = pcm;
+                LOG(INFO) << __func__ << ": discovered voice PCM " << pcm.ToString();
+                return;
+            }
+        }
+    }
 }
 
 void DeviceInventory::SelectCards(const Properties& properties) {
