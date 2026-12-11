@@ -343,6 +343,7 @@ per-device keys when the device is discovered.
 | `prefer_rgb`           | bool | `false` | Write RGBA 8888 instead of YUV into `PRIVATE` streams that do not feed a video encoder, for GPU consumers that handle YUV buffers badly. |
 | `advertise_rgb`        | bool | `false` | Also offer RGBA 8888 output streams. Not a format camera apps expect; some CTS tests fail with it. |
 | `software_isp`         | bool | `true`  | Use raw Bayer only cameras through the software ISP; `false` skips them. |
+| `mbus_jpeg`            | bool | `true`  | Offer the JPEG media bus code of media controller sensors as a capture format; `false` when it is a still capture that cannot stream. |
 | `log.verbose`          | bool | `false` | VERBOSE instead of DEBUG logging. |
 
 ### Per-device properties

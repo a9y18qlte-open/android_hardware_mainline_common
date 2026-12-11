@@ -280,6 +280,46 @@ TEST_F(CamssGraph, DisablesCompetingLinks) {
               changes.end());
 }
 
+// A YUV mode, and a larger JPEG one that is a still capture.
+class JpegStillSensor : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        const uint32_t sensor =
+                graph_.AddEntity("Sensor", MEDIA_ENT_F_CAM_SENSOR, "/dev/v4l-subdev0", 0, 1);
+        const uint32_t video = graph_.AddEntity("Capture", MEDIA_ENT_F_IO_V4L, "/dev/video0", 1, 0);
+        graph_.AddLink(sensor, 0, video, 0, kEnabled | kImmutable);
+        auto& subdev = graph_.SubDevice("/dev/v4l-subdev0");
+        subdev.codes[0] = {MEDIA_BUS_FMT_VYUY8_2X8, MEDIA_BUS_FMT_JPEG_1X8};
+        subdev.sizes[{0, MEDIA_BUS_FMT_VYUY8_2X8}] = {{1920, 1080, {{1, 30}}}};
+        subdev.sizes[{0, MEDIA_BUS_FMT_JPEG_1X8}] = {{3264, 2448, {{1, 30}}}};
+        graph_.SetVideoFormats("/dev/video0", MEDIA_BUS_FMT_VYUY8_2X8, {Pixel(V4L2_PIX_FMT_VYUY)});
+        graph_.SetVideoFormats("/dev/video0", MEDIA_BUS_FMT_JPEG_1X8, {Pixel(V4L2_PIX_FMT_JPEG)});
+    }
+
+    std::vector<uint32_t> Fourccs(bool mbus_jpeg) {
+        auto open = graph_.Openers();
+        auto media = open.media("/dev/media0");
+        EXPECT_TRUE(media.ok());
+        const auto cameras = DiscoverMediaCameras(media->get(), open, false, mbus_jpeg);
+        EXPECT_EQ(cameras.size(), 1u);
+        std::vector<uint32_t> fourccs;
+        if (cameras.size() == 1) {
+            for (const auto& format : cameras[0].formats) fourccs.push_back(format.fourcc);
+        }
+        return fourccs;
+    }
+
+    FakeMediaGraph graph_;
+};
+
+TEST_F(JpegStillSensor, OffersJpegByDefault) {
+    EXPECT_EQ(Fourccs(true), (std::vector<uint32_t>{V4L2_PIX_FMT_VYUY, V4L2_PIX_FMT_JPEG}));
+}
+
+TEST_F(JpegStillSensor, LeavesJpegOut) {
+    EXPECT_EQ(Fourccs(false), std::vector<uint32_t>{V4L2_PIX_FMT_VYUY});
+}
+
 TEST(PixelFormatsForMbusCodeTest, Mapping) {
     EXPECT_EQ(PixelFormatsForMbusCode(MEDIA_BUS_FMT_YUYV8_2X8),
               (std::vector<uint32_t>{V4L2_PIX_FMT_YUYV}));

@@ -52,6 +52,10 @@ struct Properties {
     // Use raw Bayer sensors through the software ISP (CPU). False: skip them.
     bool software_isp = true;
 
+    // False: leave JPEG_1X8 out of the formats of media controller sensors,
+    // for those whose JPEG mode is a still capture that cannot stream.
+    bool mbus_jpeg = true;
+
     // Log verbosely (sets the minimum severity to VERBOSE instead of DEBUG).
     bool verbose_logging = false;
 

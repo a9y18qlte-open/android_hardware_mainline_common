@@ -74,9 +74,10 @@ struct MediaCamera {
 // video node for each. Sensors without a usable pipeline are logged and come
 // back with an empty `pipeline`. With `software_isp`, raw Bayer only sensors
 // get a pipeline delivering raw formats the software ISP reads, when no path
-// processes their data.
+// processes their data. Without `mbus_jpeg`, JPEG_1X8 is not offered.
 std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOpeners& open,
-                                              bool software_isp = false);
+                                              bool software_isp = false,
+                                              bool mbus_jpeg = true);
 
 // The pixel formats a media bus code can be captured as, ordered by
 // preference; empty when unknown.

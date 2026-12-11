@@ -292,7 +292,8 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
                                               const DeviceOpeners& open) {
     std::vector<CameraCandidate> candidates;
     const MediaTopology& topology = media->Topology();
-    for (auto& camera : DiscoverMediaCameras(media, open, properties.software_isp)) {
+    for (auto& camera : DiscoverMediaCameras(media, open, properties.software_isp,
+                                              properties.mbus_jpeg)) {
         if (camera.pipeline == nullptr) continue;
         const MediaPipeline& pipeline = *camera.pipeline;
         const std::string what = media->Path() + ": sensor \"" + pipeline.sensor_entity + "\"";

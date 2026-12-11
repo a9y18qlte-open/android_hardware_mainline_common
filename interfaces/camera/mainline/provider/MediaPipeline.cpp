@@ -156,10 +156,17 @@ class VideoFormatCache {
 // without a converting stage.
 std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevice* sensor,
                                                const DeviceOpeners& open, VideoFormatCache* cache,
-                                               bool raw) {
+                                               bool raw, bool mbus_jpeg) {
     // (sensor code, output code at the converters, code at the video node)
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> candidates;
-    const std::vector<uint32_t> sensor_codes = sensor->EnumerateCodes(pipeline->sensor_pad);
+    std::vector<uint32_t> sensor_codes = sensor->EnumerateCodes(pipeline->sensor_pad);
+    // A still capture mode is the only one with the largest size, so planning
+    // picks it and the session never gets a frame.
+    if (!mbus_jpeg) {
+        sensor_codes.erase(std::remove(sensor_codes.begin(), sensor_codes.end(),
+                                       static_cast<uint32_t>(MEDIA_BUS_FMT_JPEG_1X8)),
+                           sensor_codes.end());
+    }
     const auto converter = std::find_if(pipeline->hops.begin(), pipeline->hops.end(),
                                         [](const auto& hop) { return hop.converter; });
     if (raw) {
@@ -284,7 +291,7 @@ std::vector<uint32_t> PixelFormatsForMbusCode(uint32_t code) {
 }
 
 std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOpeners& open,
-                                              bool software_isp) {
+                                              bool software_isp, bool mbus_jpeg) {
     const MediaTopology& topology = media->Topology();
     std::vector<MediaCamera> cameras;
     VideoFormatCache cache(open);
@@ -329,8 +336,8 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
                 pipeline->media_model = topology.model;
                 pipeline->sensor_entity = sensor.name;
                 pipeline->sensor_subdev = sensor.devnode;
-                auto formats =
-                        EvaluateFormats(pipeline.get(), sensor_device->get(), open, &cache, raw);
+                auto formats = EvaluateFormats(pipeline.get(), sensor_device->get(), open, &cache,
+                                               raw, mbus_jpeg);
                 LOG(VERBOSE) << what << ": path to " << pipeline->video_node << " with "
                              << pipeline->hops.size() << " link(s): " << formats.size()
                              << " usable " << (raw ? "raw " : "") << "format(s)";
