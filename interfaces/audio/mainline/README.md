@@ -125,7 +125,8 @@ $(call soong_config_set_bool,mainline_audio,ffmpeg_passthrough,true)
   list, ports and routes come from the HAL. The engine configuration
   (strategies, volume curves) is the AOSP phone example shipped in the APEX; a
   device may override it with its own `audio_policy_engine_configuration.xml`
-  in `/vendor/etc`.
+  in `/odm/etc`, `/vendor/etc` or `/system/etc`, which is preferred over the APEX copy. The
+  file's `xi:include` files must sit next to it.
 
 ## Properties
 

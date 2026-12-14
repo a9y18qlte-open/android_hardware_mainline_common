@@ -34,7 +34,7 @@ commit when you change any of that.
 main.cpp                   Process entry: registers IConfig/default, IModule/default,
                            IModule/r_submix, (build option) IModule/bluetooth and
                            vendor.mainline.audio.IControl/default.
-MainlineConfig.*           IConfig: engine config XML from the APEX (or /vendor/etc),
+MainlineConfig.*           IConfig: engine config XML from /odm|/vendor|/system etc, else the APEX,
                            default surround config.
 ModuleMainline.*           IModule: subclass of the example HAL's Module. Creates
                            streams, fills profiles of connected external devices,

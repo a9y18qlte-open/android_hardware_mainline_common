@@ -24,6 +24,14 @@ constexpr const char* kEngineConfigFileName = "audio_policy_engine_configuration
 }  // namespace
 
 std::string MainlineConfig::FindEngineConfigFile() {
+    // The device's file comes first: the APEX always carries a copy, so checking it first
+    // would make the documented /vendor/etc override unreachable.
+    const std::string device_file =
+            ::android::audio_find_readable_configuration_file(kEngineConfigFileName);
+    if (!device_file.empty()) {
+        LOG(INFO) << __func__ << ": using " << device_file;
+        return device_file;
+    }
     AApexInfo* apex_info = nullptr;
     if (AApexInfo_create(&apex_info) == AAPEXINFO_OK && apex_info != nullptr) {
         const std::string candidate = std::string("/apex/") + AApexInfo_getName(apex_info) +
@@ -37,15 +45,9 @@ std::string MainlineConfig::FindEngineConfigFile() {
     } else {
         LOG(INFO) << __func__ << ": not running from an APEX";
     }
-    const std::string fallback =
-            ::android::audio_find_readable_configuration_file(kEngineConfigFileName);
-    if (fallback.empty()) {
-        LOG(WARNING) << __func__ << ": no " << kEngineConfigFileName
-                     << " found anywhere, the framework will use its built-in defaults";
-    } else {
-        LOG(INFO) << __func__ << ": using " << fallback;
-    }
-    return fallback;
+    LOG(WARNING) << __func__ << ": no " << kEngineConfigFileName
+                 << " found anywhere, the framework will use its built-in defaults";
+    return {};
 }
 
 MainlineConfig::MainlineConfig() : engine_converter_(FindEngineConfigFile()) {
