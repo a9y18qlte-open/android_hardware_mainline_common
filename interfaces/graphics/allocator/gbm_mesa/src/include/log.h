@@ -17,13 +17,14 @@
 
 #include <android/log.h>
 
+/*
+ * Opt-in (-DGRALLOC_GM_REDIRECT_STDIO): mirror stdout/stderr into /data/vendor files.
+ * Off by default: every in-process client (apps, system_server) would open the files,
+ * which SELinux rightly denies, and each log call would flush them.
+ */
+#ifdef GRALLOC_GM_REDIRECT_STDIO
 #define STDOUT_FILE "/data/vendor/stdout.log"
 #define STDERR_FILE "/data/vendor/stderr.log"
-#define FILEMODE_READONLY "r"
-#define FILEMODE_READWRITE "r+"
-#define FILEMODE_WRITEONLY "w"
-#define FILEMODE_READWRITE_CREATE "w+"
-#define FILEMODE_RW_APPEND "a"
 #define FILEMODE_RW_APPEND_CREATE "a+"
 
 inline void __flush_redirected_outputs(void) {
@@ -31,10 +32,7 @@ inline void __flush_redirected_outputs(void) {
     (void)fflush(stdout);
 }
 
-/*
- * Android system has redirect the standard outputs (like stdout and stderr) to /dev/null
- * We should redirect them so that we can fetch the log which was outputed to it.
- */
+// Android points stdout/stderr at /dev/null.
 inline void __redirect_standard_outputs(void) {
     (void)freopen(STDERR_FILE, FILEMODE_RW_APPEND_CREATE, stderr);
     (void)freopen(STDOUT_FILE, FILEMODE_RW_APPEND_CREATE, stdout);
@@ -42,11 +40,14 @@ inline void __redirect_standard_outputs(void) {
     fprintf(stdout, "%s\n", __func__);
     __flush_redirected_outputs();
 }
+#else
+inline void __flush_redirected_outputs(void) {}
+inline void __redirect_standard_outputs(void) {}
+#endif
 
 inline void __log(const int level, const char *format, va_list va) {
     __android_log_vprint(level, LOG_TAG, format, va);
-    // HACK: bind the flush operation of the redirects of standard outputs
-    // with normal log output
+    // Keep the redirected files in step with logcat.
     __flush_redirected_outputs();
 }
 

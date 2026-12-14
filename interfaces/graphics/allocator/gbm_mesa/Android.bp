@@ -1,3 +1,25 @@
+soong_config_module_type {
+    name: "gralloc_gm_cc_defaults",
+    module_type: "cc_defaults",
+    config_namespace: "gralloc_gbm_mesa",
+    bool_variables: [
+        "redirect_stdio",
+    ],
+    properties: [
+        "cflags",
+    ],
+}
+
+// Opt-in debug aid, see log.h. Set TARGET_GRALLOC_GBM_MESA_REDIRECT_STDIO=true.
+gralloc_gm_cc_defaults {
+    name: "libgralloc_gm_stdio_defaults",
+    soong_config_variables: {
+        redirect_stdio: {
+            cflags: ["-DGRALLOC_GM_REDIRECT_STDIO"],
+        },
+    },
+}
+
 cc_library_headers {
     name: "libgralloc_gm_headers",
     host_supported: true,
@@ -7,6 +29,7 @@ cc_library_headers {
 
 cc_library_shared {
     name: "libgralloc_gm",
+    defaults: ["libgralloc_gm_stdio_defaults"],
     vendor: true,
     header_libs: [
         "libhardware_headers",
@@ -54,6 +77,7 @@ cc_library_shared {
 
 cc_library_shared {
     name: "gralloc.gm",
+    defaults: ["libgralloc_gm_stdio_defaults"],
     relative_install_path: "hw",
     vendor: true,
     header_libs: [
@@ -101,6 +125,7 @@ cc_library_shared {
 
 cc_library_shared {
     name: "mapper.gm",
+    defaults: ["libgralloc_gm_stdio_defaults"],
     relative_install_path: "hw",
     vintf_fragments: ["src/mapper_stablec/mapper.gm.xml"],
     vendor: true,
@@ -141,6 +166,7 @@ cc_library_shared {
 
 cc_binary {
     name: "android.hardware.graphics.allocator-service.gm",
+    defaults: ["libgralloc_gm_stdio_defaults"],
     relative_install_path: "hw",
     init_rc: [":android.hardware.graphics.allocator-service.gm.rc"],
     vintf_fragments: ["src/aidl/android.hardware.graphics.allocator-service.gm.xml"],
