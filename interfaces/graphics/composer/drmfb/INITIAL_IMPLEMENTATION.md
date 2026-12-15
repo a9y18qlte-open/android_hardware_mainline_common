@@ -16,8 +16,7 @@ and you've got to implement this in the directory containing this markdown file.
 
 You shall ignore the `sepolicy` directory of the original HAL.
 
-> See the repository root `docs/INITIAL_IMPLEMENTATION_GUIDELINES.md`
-> (`hardware/mainline/common/docs/INITIAL_IMPLEMENTATION_GUIDELINES.md`) for
+> See the `implementing-generic-hals` skill for
 > requirements, references, and guidelines shared by every component. This
 > file only lists what's specific to this HAL. Note this HAL is not an APEX
 > module and has no `mainline`-branded naming requirements, unlike most other

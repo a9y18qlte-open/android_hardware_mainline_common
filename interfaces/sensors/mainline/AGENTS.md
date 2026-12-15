@@ -72,11 +72,11 @@ Build modules: `android.hardware.sensors-service.mainline` (binary),
 * Event handles inside a backend are backend-local; the frontend re-maps them.
 * Every source file starts with the SPDX header and a
   `#define LOG_TAG "MainlineSensors..."` before the includes in `.cpp` files.
-  See root `AGENTS.md` → `docs/CODE_STYLE.md` for general style, error
+  See the `code-style` skill for general style, error
   handling, and formatting rules.
 * Commit subject prefix: `mainline/common: interfaces/sensors/mainline: `.
-  See root `AGENTS.md` → `docs/COMMIT_CONVENTIONS.md` for the rest of the
-  message format.
+  See the `git-commit-style` skill (+ root `AGENTS.md` for the subject prefix)
+  for the rest of the message format.
 
 ## Conventions worth knowing
 

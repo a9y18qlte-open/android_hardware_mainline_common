@@ -107,5 +107,5 @@ composer stack, look at:
 ## Commit Conventions
 
 Commit subject prefix: `mainline/common: interfaces/graphics/allocator/fb: `.
-See root `AGENTS.md` → `docs/COMMIT_CONVENTIONS.md` for the rest of the
-message format.
+See the `git-commit-style` skill (+ root `AGENTS.md` for the subject prefix)
+for the rest of the message format.

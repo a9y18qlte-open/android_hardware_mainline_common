@@ -43,7 +43,7 @@ It drives haptic controllers exposed via the Linux Input force-feedback (EV_FF) 
 
 ## Coding Conventions
 
-See root `AGENTS.md` → `docs/CODE_STYLE.md` for general style, error
+See the `code-style` skill for general style, error
 handling, and formatting rules. Module-specific:
 
 - LOG(VERBOSE) for debug, LOG(INFO) for important events, LOG(ERROR) for errors
@@ -73,5 +73,5 @@ Also supports: `drv260x`, `da7280`, and other drivers exposing EV_FF with FF_RUM
 ## Commit Conventions
 
 Commit subject prefix: `mainline/common: interfaces/vibrator/mainline: `.
-See root `AGENTS.md` → `docs/COMMIT_CONVENTIONS.md` for the rest of the
-message format.
+See the `git-commit-style` skill (+ root `AGENTS.md` for the subject prefix)
+for the rest of the message format.

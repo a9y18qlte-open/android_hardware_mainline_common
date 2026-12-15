@@ -7,7 +7,7 @@
 // (backends/virtual) and the settings app shipped in the same APEX. See
 // IVirtualSensors.aidl.
 //
-// Frozen at version 1 (aidl_api/). To change it, see docs/HAL_APPS.md: set
+// Frozen at version 1 (aidl_api/). To change it, see the `implementing-generic-hals` skill: set
 // `frozen: false`, edit, run m vendor.mainline.sensors-update-api, and freeze
 // the new version (m vendor.mainline.sensors-freeze-api) before it ships.
 aidl_interface {

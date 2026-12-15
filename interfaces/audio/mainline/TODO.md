@@ -129,7 +129,7 @@ Waiting for a maintainer decision:
    FFmpeg when `ffmpeg_passthrough` is set (adds little endian and 14-bit
    DTS). Take the transport parameters from
    `external/ffmpeg/libavformat/spdifenc.c`, never from memory
-   (`docs/WORKFLOW.md`).
+    (the `general` skill).
 
 4. Known issue 3: how to give the two DIRECT ports distinct flags, and the
    stream type of `call_assistant`.

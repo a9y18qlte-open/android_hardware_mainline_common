@@ -16,7 +16,7 @@ on top instead.
 - A human contributor's commit changed behavior correctly, but the
   documentation, formatting, or another process requirement in `docs/`
   wasn't kept in sync. `Assisted-by` trailers are only required for
-  AI-assisted commits (`docs/COMMIT_CONVENTIONS.md`), so a human commit
+   AI-assisted commits (`git-commit-style` skill), so a human commit
   missing them is not itself a gap.
 - You notice while working on unrelated code nearby — the most common
   trigger; fix it rather than let it linger.
@@ -24,7 +24,7 @@ on top instead.
   compliance after the fact.
 
 Do not go looking for this proactively across the whole history
-(`docs/INITIAL_IMPLEMENTATION_GUIDELINES.md` → "do not search broadly");
+(`implementing-generic-hals` skill -> "do not search broadly");
 this is for gaps you actually ran into.
 
 ## Finding the gap
@@ -62,7 +62,8 @@ to do" below.
   also carries prose changes on the same lines.
 - A formatting-only fixup changes nothing else — don't fold in an unrelated
   tweak just because you're already touching the file.
-- Follow `docs/COMMIT_CONVENTIONS.md` for the subject/body/trailers like any
+- Follow the `git-commit-style` skill (and root `AGENTS.md` for the subject
+  prefix) for the subject/body/trailers like any
   other commit. There is no special `fixup!` subject prefix here; that git
   convention is for commits you intend to squash locally before they're ever
   pushed, which doesn't apply once history is already merged.

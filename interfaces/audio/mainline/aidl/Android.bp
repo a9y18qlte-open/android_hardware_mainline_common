@@ -7,7 +7,7 @@
 // shipped in the same APEX. See IControl.aidl.
 //
 // Versions 1 and 2 are frozen (aidl_api/). A change needs a version 3: see
-// docs/HAL_APPS.md.
+// the `implementing-generic-hals` skill.
 aidl_interface {
     name: "vendor.mainline.audio",
     owner: "mainline",

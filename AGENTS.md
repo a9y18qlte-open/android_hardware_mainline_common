@@ -21,37 +21,61 @@ parents, so do not assume the component's file is already in your context;
 it holds rules, such as which files hold the quirks or what must not be
 changed, that the code does not show.
 
-## Shared standards live in `docs/`
+## Shared standards
 
-Repository-wide conventions that apply to every component are split by topic
-under `docs/`, both for AI agents and for human contributors, so you only
-have to read what's relevant to the task at hand:
+Repository-wide conventions that apply to every component are covered by
+the AOSP agent skill series:
 
-- `docs/CODE_STYLE.md` — language style (C++, Rust, Kotlin apps), error
-  handling, formatting tools.
-- `docs/COMMIT_CONVENTIONS.md` — commit subject/body/trailer format.
-- `docs/WORKFLOW.md` — what an AI agent may and may not do (builds, tests,
-  references).
-- `docs/SCOPE.md` — checking whether a bug fix or new component needs to
-  cover more than the one instance you were pointed at.
-- `docs/NAMING_CONVENTIONS.md` — executable, service, APEX, log tag, and
-  property naming patterns for a new component.
-- `docs/INITIAL_IMPLEMENTATION_GUIDELINES.md` — shared requirements,
-  references, and guidelines for bringing up a brand-new component.
-- `docs/APEX_REBOOTLESS_UPDATE.md` — the manifest flag and init rc trigger
-  every APEX needs so that `adb install --non-staged` updates it without a
-  reboot.
-- `docs/HAL_APPS.md` — a settings app and control interface for a HAL:
-  APEX packaging, permissions, SELinux, interface stability, state,
-  Android TV.
-- `docs/WIRING_A_HAL.md` — how a HAL here gets selected by device
-  trees through `device/mainline/common/optional/`.
-- `docs/REVIEW.md` — the SOP for reviewing a contributed commit, whether
+- `code-style` -- language style (C++, Rust, Kotlin apps), error handling,
+  formatting tools, SPDX headers.
+- `git-commit-style` -- commit subject/body/trailer format, `Assisted-by`
+  trailers, heredoc authoring.
+- `implementing-generic-hals` -- HAL implementation, APEX packaging, naming
+  conventions, rebootless update, settings apps, control interfaces,
+  wiring into device trees.
+- `general` -- agent rules and guidelines, scope of a change, builds,
+  references.
+
+Read the relevant skill(s) before writing code or crafting a commit message.
+A directory's own `AGENTS.md` and `INITIAL_IMPLEMENTATION.md` (where present)
+take precedence over the skills when they say something more specific or
+different for that component.
+
+### Commit subject prefix for this repository
+
+The `git-commit-style` skill says to take the prefix from the directory's
+agent instructions. For this repository:
+
+```
+mainline/common: <path>: <imperative summary>
+```
+
+`<path>` is the shortest path that still unambiguously identifies the
+component -- trim leading directories that add no disambiguation. For example
+use `grub_boot_control`, not `grub/grub_boot_control` (no other component is
+named `grub_boot_control`), but use `interfaces/audio/mainline` in full,
+since `mainline` alone is ambiguous with `interfaces/vibrator/mainline` and
+`interfaces/sensors/mainline`. Check the target directory's `AGENTS.md` if
+you're unsure of the exact prefix it uses.
+
+A well-known leading path segment may be replaced with its documented alias,
+to shorten the subject further without losing meaning:
+
+| Segment      | Alias  |
+|--------------|--------|
+| `interfaces` | `intf` |
+
+For example, `interfaces/audio/mainline` may be written as
+`intf/audio/mainline`. Only use an alias from this table -- do not invent
+one-off abbreviations.
+
+## Repository-specific docs in `docs/`
+
+Two documents remain in `docs/` because they are specific to this
+repository's review workflow and have not been absorbed into the skill
+series:
+
+- `docs/REVIEW.md` -- the SOP for reviewing a contributed commit, whether
   it's someone else's patch or your own before it goes to a human.
-- `docs/FIXUPS.md` — the SOP for closing a `docs/` compliance gap in a
-  commit that is already merged, without rewriting history.
-
-Read the relevant doc(s) above before writing code or crafting a commit
-message. A directory's own `AGENTS.md` and `INITIAL_IMPLEMENTATION.md` (where
-present) take precedence over `docs/` when they say something more specific
-or different for that component.
+- `docs/FIXUPS.md` -- the SOP for closing a compliance gap in a commit that
+  is already merged, without rewriting history.

@@ -120,4 +120,4 @@ Build modules: `android.hardware.camera.provider-service.mainline` (binary),
 
 Unit tests live in `tests/` and run with `atest camera_provider_mainline_test`.
 Add tests for new logic that can run without hardware. Running them
-follows `docs/WORKFLOW.md`: ask the maintainer first.
+follows the `general` skill: ask the maintainer first.

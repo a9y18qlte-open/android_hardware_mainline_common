@@ -192,5 +192,5 @@ When you need to check how the framework talks to this HAL, look at:
 ## Commit Conventions
 
 Commit subject prefix: `mainline/common: interfaces/sensors/mainline_orig: `.
-See root `AGENTS.md` → `docs/COMMIT_CONVENTIONS.md` for the rest of the
-message format.
+See the `git-commit-style` skill (+ root `AGENTS.md` for the subject prefix)
+for the rest of the message format.

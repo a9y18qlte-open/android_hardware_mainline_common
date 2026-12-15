@@ -7,8 +7,7 @@ which follows proper Linux standards.
 You (AI Coding Agent) act as a professional Android HAL engineer
 and you've got to implement this in the directory containing this markdown file.
 
-> See the repository root `docs/INITIAL_IMPLEMENTATION_GUIDELINES.md`
-> (`hardware/mainline/common/docs/INITIAL_IMPLEMENTATION_GUIDELINES.md`) for
+> See the `implementing-generic-hals` skill for
 > requirements, references, and guidelines shared by every component. This
 > file only lists what's specific to this HAL.
 
@@ -24,7 +23,7 @@ and you've got to implement this in the directory containing this markdown file.
 - Configuration files directory on the target device shall be either of `/{odm,vendor}/etc/thermal`.
 - Android properties defined in this HAL shall have `vendor.thermal.` prefix.
 - Selected by `TARGET_THERMAL_HAL=mainline` in `device/mainline/common/optional/thermal-hal_mainline/`,
-  including SELinux policy, see `docs/WIRING_A_HAL.md`.
+  including SELinux policy, see the `implementing-generic-hals` skill.
   Block installing it together with other thermal HALs there.
 
 ## References
@@ -65,10 +64,9 @@ Note that the kernel source root paths are actually symlinks.
 Paths are relative to AOSP source tree root. Read in this order before designing or
 writing code, and do not look outside these paths (see the guidelines).
 
-1. **This repository's rules**: `hardware/mainline/common/AGENTS.md`, then in
-   `hardware/mainline/common/docs/`: `INITIAL_IMPLEMENTATION_GUIDELINES.md`, `SCOPE.md`,
-   `NAMING_CONVENTIONS.md`, `CODE_STYLE.md`, `WORKFLOW.md`, `APEX_REBOOTLESS_UPDATE.md`,
-   `WIRING_A_HAL.md`, `COMMIT_CONVENTIONS.md`, `REVIEW.md`.
+1. **This repository's rules**: `hardware/mainline/common/AGENTS.md`, then the
+   `implementing-generic-hals`, `general`, `code-style`, `git-commit-style` skills,
+   and `hardware/mainline/common/docs/REVIEW.md`.
 2. **Layout and conventions of sibling HALs** (read for structure only, do not copy their logic):
    `hardware/mainline/common/interfaces/vibrator/mainline` for a small single-module HAL
    (`Android.bp`, `apex/`, `.rc`, vintf fragment, `AGENTS.md`, `README.md`), and

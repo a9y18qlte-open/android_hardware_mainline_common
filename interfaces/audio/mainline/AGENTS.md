@@ -19,13 +19,13 @@ commit when you change any of that.
 * Log tags start with `MainlineAudio_`.
 * The init services are named `vendor.audio-hal-aidl` and
   `vendor.audio-effect-hal-aidl`, not `...-mainline` as
-  `docs/NAMING_CONVENTIONS.md` would have it: `audioserver.rc` only restarts,
+  the `implementing-generic-hals` skill would have it: `audioserver.rc` only restarts,
   starts and stops the stock names with audioserver, and the HAL must restart
   with it, because it keeps the state of the dead client (see the comment in
   the `.rc`). Do not rename them back.
 * Commit subject prefix: `mainline/common: interfaces/audio/mainline: `.
-  See root `AGENTS.md` → `docs/COMMIT_CONVENTIONS.md` for the rest of the
-  message format.
+  See the `git-commit-style` skill (+ root `AGENTS.md` for the subject prefix)
+  for the rest of the message format.
 * Keep `README.md` (properties table, device model) in sync with the code.
 
 ## Where things are
@@ -170,7 +170,7 @@ We link `libaudioserviceexampleimpl` statically and derive from:
   built only with `ffmpeg_passthrough`), never by code of this repository:
   their IEC 61937 framing (type IV bursts, MAT frames) is defined by
   paywalled or licensed specifications. Do not reimplement it, in particular
-  not from memory (`docs/WORKFLOW.md`). Their transport parameters in
+  not from memory (the `general` skill). Their transport parameters in
   `passthrough/Format.cpp` follow what the muxer in
   `external/ffmpeg/libavformat/spdifenc.c` sends. Without the option,
   `Encoder::CanPack()` keeps these formats off every profile.
@@ -404,7 +404,7 @@ We link `libaudioserviceexampleimpl` statically and derive from:
   The VINTF fragment (`android.hardware.audio.service-aidl.mainline.xml`,
   version 2), the compatibility matrix
   (`aidl/compatibility_matrix.mainline.audio.xml`, `1-2`) and the `-V2-ndk` /
-  `-V2-java` library names follow the version. See `docs/HAL_APPS.md`.
+  `-V2-java` library names follow the version. See the `implementing-generic-hals` skill.
 * `IControl.probeHdmi()` is the one place where a Binder thread opens a PCM
   device: it takes the head's device from the `PcmArbiter` as a mixed client
   (it never pre-empts a stream), opens and closes it with each IEC 61937

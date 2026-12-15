@@ -112,7 +112,7 @@ This directory (`MainlineAudioSettings`, APEX app):
 
 ## Workflow
 
-- Builds, installs and runs follow `docs/WORKFLOW.md`: ask the maintainer
+- Builds, installs and runs follow the `general` skill: ask the maintainer
   first.
 - Format touched Kotlin with the prebuilt ktfmt:
   `java -jar prebuilts/build-tools/common/framework/ktfmt.jar --kotlinlang-style <files>`

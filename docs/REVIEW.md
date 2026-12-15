@@ -14,12 +14,12 @@ find in one pass instead of one round-trip per issue.
 
 ## 1. Code style and quality
 
-- Complies with `docs/CODE_STYLE.md`: language conventions, error handling,
+- Complies with the `code-style` skill: language conventions, error handling,
   formatting, SPDX header.
 - Consistent with the style already used in the surrounding file and
-  component, even where `docs/CODE_STYLE.md` doesn't spell it out.
-- The formatter was actually run on the touched files (`docs/CODE_STYLE.md`
-  → Formatting tools), not just eyeballed.
+  component, even where the `code-style` skill doesn't spell it out.
+- The formatter was actually run on the touched files (`code-style` skill
+  -> Formatters), not just eyeballed.
 
 ## 2. Consistency
 
@@ -27,18 +27,21 @@ Consistency cuts across the whole change, not just source formatting:
 
 - **Documentation**: if behavior, naming, properties, or an invariant
   changes, the relevant `AGENTS.md`/`README.md` is updated in the same
-  commit instead of left to drift (`docs/CODE_STYLE.md` → Documentation).
+   commit instead of left to drift (`code-style` skill -> Update README and
+   AGENTS.md in the same change).
   Terminology in the docs matches what the code actually calls things, and
   cross-references between docs still point somewhere real.
 - **APEX**: a new or changed APEX keeps rebootless update working: the
   manifest sets `supportsRebootlessUpdate` and the rc starts every service
-  from `apex.<name>.ready=true` (`docs/APEX_REBOOTLESS_UPDATE.md`).
+   from `apex.<name>.ready=true` (`implementing-generic-hals` skill -> APEX
+   rebootless update).
 - **Code behavior**: the same kind of input/situation is handled the same
   way across the component — don't fix one call path while leaving a
   symmetric one behaving differently, and don't add a special case that
-  re-decides something already decided once elsewhere (`docs/SCOPE.md`).
-  Sibling implementations (other backends, other APEX flavors, per
-  `docs/NAMING_CONVENTIONS.md`) should follow the same conventions unless a
+   re-decides something already decided once elsewhere (`general` skill ->
+   Scope of a change).
+   Sibling implementations (other backends, other APEX flavors, per
+   `implementing-generic-hals` skill -> Names) should follow the same conventions unless a
   deviation is justified and, ideally, documented.
 - **Commit message vs. diff**: the message describes what the diff actually
   does — no more, no less.
@@ -46,7 +49,8 @@ Consistency cuts across the whole change, not just source formatting:
   `README.md`) and commit messages carry nothing that belongs to one
   machine: absolute paths such as `/home/...`, `/android/...` or `/tmp/...`,
   user names, build commands with a local `breakfast` or `lunch` target,
-  device serials. Search the diff for them (`docs/WORKFLOW.md` → Builds).
+   device serials. Search the diff for them (`general` skill -> Rules for AI
+   Agents).
 - Per `vendor/mainline/docs/review.md`, inconsistent style compared to
   other same/similar code or commit messages in the same project is itself
   something to fix before merge (a minor issue in its cheatsheet).
@@ -63,12 +67,12 @@ Consistency cuts across the whole change, not just source formatting:
 ## 4. Other users' use cases
 
 One device/config improving is not enough; check nothing else regresses
-(`docs/SCOPE.md` is the same check applied before the diff exists, not just
-after):
+(`general` skill -> Scope of a change is the same check applied before the
+diff exists, not just after):
 
 - Does it hardcode something that used to be derived at runtime or
-  configurable (see `docs/INITIAL_IMPLEMENTATION_GUIDELINES.md` → Design
-  principles)?
+   configurable (see `implementing-generic-hals` skill -> How the service is
+   put together)?
 - Does it change a default, a property's meaning, or an on-disk/ABI format
   that other devices or configs already depend on?
 - Does it only handle the reporter's own hardware at the expense of other
@@ -81,8 +85,8 @@ after):
 - The change does what the commit message claims, not just something
   adjacent to it.
 - The implementation covers its claimed acceptance surface, not only the
-  individual cases or call path used as examples in the request
-  (`docs/SCOPE.md`).
+   individual cases or call path used as examples in the request
+   (`general` skill -> Scope of a change).
 - The feature is connected end to end: its real caller/workflow reaches it
   and its result reaches the observable behavior or data path.
 - Edge cases (missing hardware, empty lists, I/O and permission failures)
@@ -98,7 +102,7 @@ after):
 ## 6. Testing by affected users
 
 An AI agent builds or tests only when the human developer confirms it
-(`docs/WORKFLOW.md`), and its test environment is rarely the hardware at
+(`general` skill -> Rules for AI Agents), and its test environment is rarely the hardware at
 risk. Verify by evidence:
 
 - Does the commit message, or the contributor, state what was tested, on
@@ -111,11 +115,12 @@ risk. Verify by evidence:
 
 - A human unfamiliar with this specific change can follow it from the
   commit message and diff alone.
-- Commit message follows `docs/COMMIT_CONVENTIONS.md`, stays well under the
+- Commit message follows the `git-commit-style` skill (and root `AGENTS.md`
+  for the subject prefix), stays well under the
   ~38-line guidance in `vendor/mainline/docs/review.md` (excluding code
   snippets and trailers), and doesn't spend most of it explaining the
   obvious.
-- Comments follow `docs/CODE_STYLE.md` → Comments: they explain why, not
+- Comments follow `code-style` skill -> Comments: they explain why, not
   what, and are short unless the logic is complicated.
 - One logical change per commit; split unrelated changes instead of
   bundling them.
