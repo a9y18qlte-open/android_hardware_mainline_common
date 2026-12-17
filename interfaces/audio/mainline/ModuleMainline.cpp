@@ -19,9 +19,6 @@
 
 #include "alsa/AlsaMixer.h"
 #include "alsa/AlsaPcm.h"
-
-#include "alsa/AlsaMixer.h"
-#include "alsa/AlsaPcm.h"
 #include "passthrough/Eld.h"
 #include "passthrough/Encoder.h"
 #include "passthrough/Format.h"
