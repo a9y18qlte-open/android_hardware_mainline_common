@@ -79,3 +79,8 @@ series:
   it's someone else's patch or your own before it goes to a human.
 - `docs/FIXUPS.md` -- the SOP for closing a compliance gap in a commit that
   is already merged, without rewriting history.
+
+## Caveats
+
+- Always keep every components here general-purpose, never directly or indirectly limit the functionality to specific hardware or platform.
+- Inform the user to let you run the review SOP on new changes, and paste the review feedback to the description field on submission page, if they would like to submit these to the upstream.
