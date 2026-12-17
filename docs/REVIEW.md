@@ -4,7 +4,7 @@ Standard operating procedure for reviewing a commit touching this
 repository — someone else's patch, or your own before handing it to a human
 maintainer — whether the review is done by a human or an AI agent.
 
-This pairs with `vendor/mainline/docs/review.md` (relative to the AOSP tree
+This pairs with `vendor/mainline/docs/REVIEW.md` (relative to the AOSP tree
 root): that document is the general review philosophy and severity
 cheatsheet for the mainline device repositories; this one
 operationalizes the same checks specifically for `hardware/mainline/common`.
@@ -51,7 +51,7 @@ Consistency cuts across the whole change, not just source formatting:
   user names, build commands with a local `breakfast` or `lunch` target,
    device serials. Search the diff for them (`general` skill -> Rules for AI
    Agents).
-- Per `vendor/mainline/docs/review.md`, inconsistent style compared to
+- Per `vendor/mainline/docs/REVIEW.md`, inconsistent style compared to
   other same/similar code or commit messages in the same project is itself
   something to fix before merge (a minor issue in its cheatsheet).
 
@@ -117,7 +117,7 @@ risk. Verify by evidence:
   commit message and diff alone.
 - Commit message follows the `git-commit-style` skill (and root `AGENTS.md`
   for the subject prefix), stays well under the
-  ~38-line guidance in `vendor/mainline/docs/review.md` (excluding code
+  ~38-line guidance in `vendor/mainline/docs/REVIEW.md` (excluding code
   snippets and trailers), and doesn't spend most of it explaining the
   obvious.
 - Comments follow `code-style` skill -> Comments: they explain why, not
@@ -134,7 +134,7 @@ risk. Verify by evidence:
   change, not a vague "needs work".
 - Check 3 or 4 fails in a way that isn't a quick fix, or check 6 can't be
   satisfied: do not approve — this is the same bar as "do not merge (major)" in
-  `vendor/mainline/docs/review.md`'s cheatsheet.
+  `vendor/mainline/docs/REVIEW.md`'s cheatsheet.
 
 Applying these checks to a commit that is *already merged* (e.g. you find a
 gap while reviewing something else nearby) has nothing to approve or reject — follow
