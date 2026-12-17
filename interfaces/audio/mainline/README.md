@@ -228,6 +228,10 @@ Rules applied on top:
 * Initial port configs are provided only for attached devices. External
   templates get configs after connection, so the framework does not reuse a
   template config when opening a stream on the connected device.
+* When a duplex modem voice PCM is discovered, two more device ports are
+  exposed: `Telephony Rx` (`IN_TELEPHONY_RX`) and `Telephony Tx`
+  (`OUT_TELEPHONY_TX`), routed to every output / from every input device
+  port. See "Cellular voice calls".
 
 Mix ports:
 
@@ -388,6 +392,37 @@ status.
 * **Qualcomm DisplayPort** (`msm_dp`): not supported, the driver never
   programs the channel status and the DSP path is not known to be bit exact.
 
+## Cellular voice calls
+
+On phones whose modem routes call audio directly between the modem DSP and
+the codec (a *hostless* duplex PCM, no samples through AudioFlinger), the
+HAL implements `ITelephony` and drives that PCM:
+
+* `DeviceInventory::DiscoverVoicePcm()` picks the first duplex PCM whose
+  id / name contains "voice" on a selected card. Without one,
+  `getTelephony()` returns null and nothing else changes.
+* With a voice PCM (and at least one input and one output device port),
+  `ConfigurationBuilder` exposes the `Telephony Rx` / `Telephony Tx` device
+  ports and their routes, so the policy can enter `IN_CALL` and patch the
+  call to Earpiece / Speaker / Headphones.
+* `ModuleMainline::VoiceSession` owns the hostless PCM
+  (`alsa::OpenHostlessVoice()`: the driver picks access, format, channels,
+  rate and period / buffer sizes). It opens the PCM when the call starts,
+  closes and reopens it around UCM route changes so the driver rebinds the
+  active port, and closes it when the call ends.
+  `SyncTelephonyPatches()` follows the framework's patches; in `IN_CALL`
+  without explicit telephony patches it follows the patched output for RX
+  and holds the default microphone for TX. Only `IN_CALL` uses the hostless
+  PCM; `IN_COMMUNICATION` (VoIP) streams through AudioFlinger as usual.
+* Call volume (`setTelecomConfig`) applies the alsamixer perceptual cubic
+  curve (60 * log10(v) dB, capped at 0 dB unity) to the RX device's UCM
+  `PlaybackMixerElem` / `PlaybackMasterElem`, falling back to the card's
+  non-blacklisted dB-scaled playback controls. Mic mute drives the TX
+  device's UCM `CaptureMixerElem` / `CaptureMasterElem` capture switches,
+  falling back to all non-blacklisted capture switches of the card.
+
+TTY and HAC modes are accepted and reported back but have no effect.
+
 ## Debugging
 
 ```sh
@@ -474,7 +509,10 @@ policy decides who may use the service.
 
 ## Known limitations
 
-* No telephony (`ITelephony` is null): voice calls need modem specific paths.
+* Telephony only for hostless modem voice paths: `ITelephony` is null unless
+  a duplex PCM whose name contains "voice" is found (first match wins; no
+  property to select or disable it), and TTY / HAC modes have no effect.
+  See "Cellular voice calls".
 * No compressed offload, no MMAP / AAudio exclusive mode, no FAST capture.
 * While a direct output (`hra output`, `multichannel output`, `hdmi
   passthrough`) plays to a device, the system sounds and any other mixed

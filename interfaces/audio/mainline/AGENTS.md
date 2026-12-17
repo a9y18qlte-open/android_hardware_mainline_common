@@ -39,6 +39,8 @@ MainlineConfig.*           IConfig: engine config XML from /odm|/vendor|/system 
 ModuleMainline.*           IModule: subclass of the example HAL's Module. Creates
                            streams, fills profiles of connected external devices,
                            owns the DeviceInventory and RoutingController.
+                           ITelephony / VoiceSession: the hostless cellular voice
+                           PCM, when a voice PCM was discovered.
 Properties.*               vendor.audio.mainline.* -> struct Properties.
 aidl/                      vendor.mainline.audio: the control interface (IControl)
                            between the HAL and its settings app, and its framework
@@ -219,12 +221,14 @@ We link `libaudioserviceexampleimpl` statically and derive from:
 
 * Binder threads: everything in `ModuleMainline`, `ControlService`,
   `StreamMainline::setConnectedDevices` / `setGain`, `RoutingController`,
-  `UcmManager`. `PcmArbiter` is called from the workers, and read by
-  `dump()` and `ControlService`.
+  `UcmManager`, `VoiceSession` (own mutex). `PcmArbiter` is called from the
+  workers, and read by `dump()` and `ControlService`.
 * One worker thread per stream (created by `StreamCommonImpl`): all
   `DriverInterface` methods and every `alsa::Pcm` call. A stream's PCM
-  handles are never touched from Binder threads (`IControl.probeHdmi()` opens
-  its own, see "Control interface").
+  handles are never touched from Binder threads. The two exceptions that
+  open their *own* PCM on a Binder thread are `IControl.probeHdmi()` (see
+  "Control interface") and `VoiceSession`'s hostless voice PCM (see
+  "Design decisions"); neither touches a stream's handle.
 * Hand-over: `connected_endpoints_` (guarded by `lock_`) + atomic
   `endpoints_updated_`; the worker copies into `active_endpoints_`.
 * `UcmManager` and `RoutingController` have their own mutexes; never call
@@ -324,7 +328,21 @@ We link `libaudioserviceexampleimpl` statically and derive from:
   jack the kernel switches the one "Mic" device between the internal and the
   jack mic, while Android reports a headset.
 * Master volume / mute are unsupported on purpose (framework does it
-  digitally); mic mute is done by zeroing captured data.
+  digitally); mic mute is done by zeroing captured data. The exception is a
+  cellular call: the hostless voice path carries no data through the HAL, so
+  `VoiceSession` applies the call volume to the RX device's UCM playback
+  elements and mutes the TX device's capture switches in hardware instead.
+* Cellular voice (`ITelephony`, `ModuleMainline::VoiceSession`):
+  `DeviceInventory::DiscoverVoicePcm()` picks the first duplex PCM whose
+  id / name contains "voice"; `ConfigurationBuilder` exposes the
+  `IN_TELEPHONY_RX` / `OUT_TELEPHONY_TX` ports only when it exists (and there
+  is at least one input and one output device port). `VoiceSession` owns the
+  hostless PCM on Binder threads under its own mutex, closes it around UCM
+  route changes so hostless drivers rebind the active port, and follows the
+  framework's patches (`SyncTelephonyPatches()` on every `setAudioPatch` /
+  `resetAudioPatch` / mode change); in `IN_CALL` without telephony patches it
+  follows the patched output for RX and the default mic for TX. Only
+  `IN_CALL` opens the PCM.
 * USB is handled the AOSP way (templates + `connectExternalDevice` with an
   `alsa` address), not by static enumeration, so that the framework's USB
   stack stays in charge.
@@ -405,8 +423,9 @@ We link `libaudioserviceexampleimpl` statically and derive from:
   version 2), the compatibility matrix
   (`aidl/compatibility_matrix.mainline.audio.xml`, `1-2`) and the `-V2-ndk` /
   `-V2-java` library names follow the version. See the `implementing-generic-hals` skill.
-* `IControl.probeHdmi()` is the one place where a Binder thread opens a PCM
-  device: it takes the head's device from the `PcmArbiter` as a mixed client
+* `IControl.probeHdmi()` opens its own PCM on a Binder thread (the other
+  Binder-thread PCM owner is `VoiceSession`, see "Design decisions"): it
+  takes the head's device from the `PcmArbiter` as a mixed client
   (it never pre-empts a stream), opens and closes it with each IEC 61937
   configuration (`passthrough/Probe.*`) and records nothing, so it changes
   neither the streams nor what `IModule` reports.
