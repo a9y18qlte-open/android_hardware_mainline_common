@@ -64,16 +64,39 @@ CaptureStream::~CaptureStream() {
     Stop();
 }
 
-void CaptureStream::Configure(const CaptureMode& mode) {
+void CaptureStream::Configure(const CapturePlan& preview, std::optional<CapturePlan> still) {
     Stop();
-    mode_ = mode;
-    frame_size_ = mode.size;
+    preview_ = preview;
+    still_ = std::move(still);
+    mode_ = preview.mode;
+    frame_size_ = mode_.size;
     format_.reset();
     interval_ = {};
-    raw_ = IsIspPixelFormat(mode.fourcc);
+    raw_ = IsIspPixelFormat(mode_.fourcc);
+    carried_exposure_.reset();
 }
 
-Result<void> CaptureStream::Prepare(const RequestSettings& settings) {
+Size CaptureStream::size() const {
+    if (!raw_ || !isp_.half_resolution()) return frame_size_;
+    return {frame_size_.width / 2, frame_size_.height / 2};
+}
+
+Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still) {
+    const CapturePlan& plan = still && still_.has_value() ? *still_ : preview_;
+    if (plan.mode.fourcc != mode_.fourcc || plan.mode.size != mode_.size) {
+        if (raw_ && device_->IsStreaming()) {
+            carried_exposure_ = isp_3a_.TotalExposure() *
+                                isp_.tuning().Sensitivity(mode_.size.width, mode_.size.height);
+        }
+        Stop();
+        mode_ = plan.mode;
+        format_.reset();
+        interval_ = {};
+        raw_ = IsIspPixelFormat(mode_.fourcc);
+        if (!raw_) carried_exposure_.reset();
+    }
+    isp_.SetHalfResolution(raw_ && plan.half);
+
     const Fraction target = ChooseFrameInterval(mode_.intervals, settings.fps_range[1]);
 
     if (!device_->IsStreaming() || !SameInterval(target, interval_)) {
@@ -101,10 +124,19 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings) {
             LOG(DEBUG) << applied.error().message();
         }
         interval_ = target;
+        // Sensor controls set now apply from the first frame.
+        if (raw_) {
+            isp_3a_.Start();
+            if (carried_exposure_.has_value()) {
+                isp_3a_.SetTotalExposure(
+                        *carried_exposure_ /
+                        isp_.tuning().Sensitivity(mode_.size.width, mode_.size.height));
+                carried_exposure_.reset();
+            }
+        }
         if (auto started = device_->StartStreaming(kPipelineMaxDepth); !started.ok()) {
             return started.error();
         }
-        if (raw_) isp_3a_.Start();
         LOG(INFO) << device_->Info().name << ": capturing " << FourccToString(mode_.fourcc) << " "
                   << frame_size_.width << "x" << frame_size_.height << " at "
                   << target.denominator / std::max(target.numerator, 1u) << " fps";

@@ -21,6 +21,7 @@
 
 #include "convert/FormatConverter.h"
 #include "device/RequestTemplates.h"
+#include "isp/BayerFormat.h"
 #include "isp/IspTuning.h"
 #include "jpeg/JpegOutput.h"
 #include "session/RequestSettings.h"
@@ -76,6 +77,30 @@ IspTuning LoadTuning(const Properties::DeviceProperties& properties) {
     }
     if (properties.black_level.has_value()) tuning.black_level = properties.black_level;
     return tuning;
+}
+
+// Whether every output can be scaled from half the capture size, after
+// cropping to its aspect ratio, without enlarging it by more than 10%.
+bool FitsHalf(const Size& capture, const std::vector<Size>& outputs) {
+    for (const auto& output : outputs) {
+        const int64_t crop_width = std::min<int64_t>(
+                capture.width, static_cast<int64_t>(capture.height) * output.width / output.height);
+        const int64_t crop_height = std::min<int64_t>(
+                capture.height, static_cast<int64_t>(capture.width) * output.height / output.width);
+        if (20 * static_cast<int64_t>(output.width) > 11 * crop_width ||
+            20 * static_cast<int64_t>(output.height) > 11 * crop_height) {
+            return false;
+        }
+    }
+    return true;
+}
+
+CapturePlan MakePlan(const CaptureMode& mode, const std::vector<Size>& outputs) {
+    return {mode, IsIspPixelFormat(mode.fourcc) && FitsHalf(mode.size, outputs)};
+}
+
+bool SamePlan(const CapturePlan& a, const CapturePlan& b) {
+    return a.mode.fourcc == b.mode.fourcc && a.mode.size == b.mode.size && a.half == b.half;
 }
 
 }  // namespace
@@ -194,6 +219,21 @@ bool CameraDeviceSession::IsClosed() {
         return ToBinderStatus(Status::INTERNAL_ERROR);
     }
 
+    // Still captures may need a larger capture mode than the other outputs;
+    // those run in the mode that suits them, and still captures switch over.
+    std::vector<Size> sizes;
+    std::vector<Size> preview_sizes;
+    for (const auto& stream : config.streams) {
+        sizes.push_back({stream.width, stream.height});
+        if (stream.format != PixelFormat::BLOB) preview_sizes.push_back(sizes.back());
+    }
+    const CapturePlan still = MakePlan(*mode, sizes);
+    CapturePlan preview = still;
+    if (!preview_sizes.empty() && preview_sizes.size() < sizes.size()) {
+        const auto preview_mode = description_->planner().Plan(preview_sizes);
+        preview = MakePlan(preview_mode.value_or(*mode), preview_sizes);
+    }
+
     const bool prefer_rgb = description_->candidate().prefer_rgb;
     std::map<int32_t, OutputStream> streams;
     for (const auto& stream : config.streams) {
@@ -228,7 +268,15 @@ bool CameraDeviceSession::IsClosed() {
         it = buffer_cache_.erase(it);
     }
     streams_ = std::move(streams);
-    capture_.Configure(*mode);
+    if (SamePlan(preview, still)) {
+        capture_.Configure(preview);
+    } else {
+        capture_.Configure(preview, still);
+    }
+    LOG(INFO) << name_ << ": capture " << preview.mode.size.width << "x"
+              << preview.mode.size.height << (preview.half ? " (half)" : "") << ", still "
+              << still.mode.size.width << "x" << still.mode.size.height
+              << (still.half ? " (half)" : "");
     return ::ndk::ScopedAStatus::ok();
 }
 
@@ -455,7 +503,13 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
                             .count());
     LightFlash(flash.lit);
     const ::android::base::Result<int64_t> captured = [&]() -> ::android::base::Result<int64_t> {
-        if (auto prepared = capture_.Prepare(parsed); !prepared.ok()) return prepared.error();
+        const bool still = std::any_of(request.outputs.begin(), request.outputs.end(),
+                                       [](const OutputBuffer& output) {
+                                           return output.stream.format == PixelFormat::BLOB;
+                                       });
+        if (auto prepared = capture_.Prepare(parsed, still); !prepared.ok()) {
+            return prepared.error();
+        }
         return capture_.Capture(&frame_, flash.not_before_ns);
     }();
     if (flash.lit && !flash.keep_lit) {

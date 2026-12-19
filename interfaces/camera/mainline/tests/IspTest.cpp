@@ -195,6 +195,7 @@ TEST(IspTuningTest, Parse) {
             "contrast 0.2\n"
             "sharpen 0.5 3\n"
             "chroma_denoise 2\n"
+            "sensitivity 2880 2154 2.04\n"
             "unknown 1\n",
             "test");
     ASSERT_TRUE(tuning.has_value());
@@ -210,6 +211,8 @@ TEST(IspTuningTest, Parse) {
     EXPECT_FLOAT_EQ(tuning->sharpen, 0.5f);
     EXPECT_EQ(tuning->sharpen_threshold, 3);
     EXPECT_EQ(tuning->chroma_denoise, 2);
+    EXPECT_DOUBLE_EQ(tuning->Sensitivity(2880, 2154), 2.04);
+    EXPECT_DOUBLE_EQ(tuning->Sensitivity(5760, 4312), 1.0);
 }
 
 TEST(GainModelTest, Sony) {
@@ -303,6 +306,19 @@ TEST_F(Isp3ATest, Locked) {
     isp_3a_.Update({.valid = true, .red = 0.01, .green = 0.02, .blue = 0.04});
     EXPECT_EQ(exposure(), 100);
     EXPECT_EQ(isp_3a_.params().red_gain, 1.0);
+}
+
+TEST_F(Isp3ATest, TotalExposure) {
+    EXPECT_DOUBLE_EQ(isp_3a_.TotalExposure(), 100.0);
+    // Twice the exposure fits in the exposure range.
+    isp_3a_.SetTotalExposure(200.0);
+    EXPECT_EQ(exposure(), 200);
+    EXPECT_EQ(gain(), 128);
+    // Beyond it the gain makes up the rest.
+    isp_3a_.SetTotalExposure(4000.0);
+    EXPECT_EQ(exposure(), 1000);
+    EXPECT_EQ(gain(), 512);
+    EXPECT_DOUBLE_EQ(isp_3a_.TotalExposure(), 4000.0);
 }
 
 TEST(Isp3AWithoutSensorTest, DigitalGainOnly) {

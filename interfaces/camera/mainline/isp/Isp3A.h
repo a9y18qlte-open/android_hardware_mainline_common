@@ -49,6 +49,12 @@ class Isp3A {
 
     const IspParams& params() const { return params_; }
 
+    // Exposure lines x analogue gain factor x digital gain.
+    double TotalExposure() const;
+    // Spreads `total` over exposure, analogue and digital gain, e.g. to keep
+    // the brightness across a sensor mode change. Ignores the AE lock.
+    void SetTotalExposure(double total);
+
   private:
     // Applies a new total exposure (exposure lines x analogue gain factor x
     // digital gain, relative to the current one).

@@ -130,6 +130,11 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
         } else if (key == "chroma_denoise") {
             ok = static_cast<bool>(in >> tuning.chroma_denoise);
             tuning.chroma_denoise = std::clamp(tuning.chroma_denoise, 0, 8);
+        } else if (key == "sensitivity") {
+            ModeSensitivity mode;
+            ok = static_cast<bool>(in >> mode.width >> mode.height >> mode.factor) &&
+                 mode.width > 0 && mode.height > 0 && mode.factor > 0.0;
+            if (ok) tuning.mode_sensitivity.push_back(mode);
         } else {
             LOG(WARNING) << name << ":" << number << ": unknown key " << key;
             continue;
@@ -145,6 +150,13 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
         }
     }
     return tuning;
+}
+
+double IspTuning::Sensitivity(int32_t width, int32_t height) const {
+    for (const auto& mode : mode_sensitivity) {
+        if (mode.width == width && mode.height == height) return mode.factor;
+    }
+    return 1.0;
 }
 
 std::optional<IspTuning> LoadIspTuning(const std::string& path) {

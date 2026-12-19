@@ -96,12 +96,20 @@ void Isp3A::Update(const IspStats& stats) {
     Expose(ratio);
 }
 
-void Isp3A::Expose(double ratio) {
+double Isp3A::TotalExposure() const {
     // Everything relative to the minimum gain (1x).
     const double exposure = exposure_range_ ? std::max(exposure_, 1) : 1.0;
     const double gain =
             gain_range_ ? gain_model_.Factor(gain_, gain_range_->minimum).value_or(1.0) : 1.0;
-    double target = exposure * gain * params_.digital_gain * ratio;
+    return exposure * gain * params_.digital_gain;
+}
+
+void Isp3A::SetTotalExposure(double total) {
+    if (total > 0.0) Expose(total / TotalExposure());
+}
+
+void Isp3A::Expose(double ratio) {
+    double target = TotalExposure() * ratio;
 
     int32_t new_exposure = exposure_;
     if (exposure_range_) {

@@ -21,6 +21,14 @@
 
 namespace aidl::android::hardware::camera::mainline {
 
+// A capture mode and how its frames are processed.
+struct CapturePlan {
+    CaptureMode mode;
+    // Raw Bayer frames are processed at half the width and height (see
+    // SoftIsp::SetHalfResolution).
+    bool half = false;
+};
+
 // The capture device of a session: streams in the capture mode of the
 // current stream configuration and turns frames into I420 images.
 class CaptureStream {
@@ -34,13 +42,15 @@ class CaptureStream {
                   IspTuning tuning = {});
     ~CaptureStream();
 
-    // Sets the capture mode for the next frames. Stops streaming; the next
-    // Capture() starts again.
-    void Configure(const CaptureMode& mode);
+    // Sets the capture plans for the next frames: `preview` for most
+    // requests, `still` (when set) for still captures. Stops streaming; the
+    // next Capture() starts again.
+    void Configure(const CapturePlan& preview, std::optional<CapturePlan> still = std::nullopt);
 
     // Applies the settings of a request, (re)starting streaming if needed
-    // (e.g. the frame interval has to change).
-    ::android::base::Result<void> Prepare(const RequestSettings& settings);
+    // (e.g. the frame interval or the capture mode has to change). The
+    // exposure carries over a mode change, scaled by the modes' sensitivity.
+    ::android::base::Result<void> Prepare(const RequestSettings& settings, bool still = false);
 
     // Waits for the next usable frame and converts it into `image`. Returns
     // its CLOCK_BOOTTIME timestamp. Frames the driver flags as corrupt or
@@ -51,8 +61,8 @@ class CaptureStream {
 
     void Stop();
 
-    // Size of the captured frames.
-    Size size() const { return frame_size_; }
+    // Size of the images Capture() produces.
+    Size size() const;
 
   private:
     std::unique_ptr<VideoDevice> device_;
@@ -65,7 +75,12 @@ class CaptureStream {
     bool raw_ = false;
     // Differs from the mode's size when a pipeline stage scales.
     Size frame_size_;
+    CapturePlan preview_;
+    std::optional<CapturePlan> still_;
     CaptureMode mode_;
+    // Total exposure (see Isp3A) at 1x sensitivity, to apply when streaming
+    // starts again after a mode change.
+    std::optional<double> carried_exposure_;
     std::optional<CaptureFormat> format_;
     Fraction interval_;
 };

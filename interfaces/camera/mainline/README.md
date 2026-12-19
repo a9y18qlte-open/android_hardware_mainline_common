@@ -297,6 +297,7 @@ module, one `key values...` line each, `#` comments:
 | `contrast` | n | Contrast of the tone curve, 0 is plain sRGB. |
 | `sharpen` | amount [threshold] | Luma unsharp mask; differences below the threshold (8 bit levels) are left alone. |
 | `chroma_denoise` | radius | Chroma box filter radius in chroma samples. |
+| `sensitivity` | width height factor | Sensitivity of the sensor mode of that size relative to the others, e.g. of a binned mode that sums pixels. |
 
 Statistics of every frame (mean per colour, clipped samples) drive:
 
@@ -309,8 +310,13 @@ Statistics of every frame (mean per colour, clipped samples) drive:
 
 AE and AWB locks freeze them.
 
-Capture modes are picked as for other cameras, so preview usually runs from a
-binned mode; full resolution still captures take correspondingly longer.
+Capture modes are picked as for other cameras. When a configuration has a
+still capture (BLOB) stream that needs a larger mode than the other streams,
+those run from the smaller mode (usually binned), and requests with a BLOB
+output switch to the larger one; the exposure carries over, scaled by the
+modes' `sensitivity`. A mode is processed at half resolution when every
+output it serves, cropped to its aspect ratio, is at most 10% larger than
+half the frame.
 
 ## Flash and torch
 

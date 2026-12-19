@@ -41,6 +41,14 @@ struct LensShading {
     bool Valid() const;
 };
 
+// Sensitivity of a sensor mode relative to the one at 1x, e.g. of a binned
+// mode that sums pixels.
+struct ModeSensitivity {
+    int32_t width = 0;
+    int32_t height = 0;
+    double factor = 1.0;
+};
+
 // Tuning of the software ISP for one camera module. Everything is optional;
 // unset values keep the generic behaviour.
 struct IspTuning {
@@ -64,6 +72,10 @@ struct IspTuning {
     int32_t sharpen_threshold = 2;
     // Radius of the chroma denoise filter, in chroma samples (0 = off).
     int32_t chroma_denoise = 0;
+    std::vector<ModeSensitivity> mode_sensitivity;
+
+    // Sensitivity of the mode of that size, 1 when not listed.
+    double Sensitivity(int32_t width, int32_t height) const;
 };
 
 // Reads a tuning file: one "key values..." line per setting, '#' comments.
@@ -75,6 +87,7 @@ struct IspTuning {
 //   lsc_luma <0-1>
 //   saturation <n>   contrast <n>   sharpen <amount> [threshold]
 //   chroma_denoise <radius>
+//   sensitivity <width> <height> <factor>   (one line per mode)
 // Unknown keys and malformed lines are logged and skipped.
 std::optional<IspTuning> LoadIspTuning(const std::string& path);
 std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::string& name);
