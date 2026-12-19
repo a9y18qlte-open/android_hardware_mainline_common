@@ -61,6 +61,13 @@ TEST_F(DevicePropertiesTest, FlashLed) {
     EXPECT_FALSE(Load({"d"}).flash_led.has_value());
 }
 
+TEST_F(DevicePropertiesTest, Tuning) {
+    values_["vendor.camera.device.a.tuning"] = "/vendor/etc/camera/a.tuning";
+    values_["vendor.camera.device.b.tuning"] = "b.tuning";
+    EXPECT_EQ(Load({"a"}).tuning, "/vendor/etc/camera/a.tuning");
+    EXPECT_FALSE(Load({"b"}).tuning.has_value());
+}
+
 TEST_F(DevicePropertiesTest, EmptySelectorIgnored) {
     values_["vendor.camera.device..internal"] = "true";
     EXPECT_FALSE(Load({""}).internal.has_value());

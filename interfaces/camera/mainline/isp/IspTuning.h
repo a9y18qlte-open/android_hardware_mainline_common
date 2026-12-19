@@ -1,0 +1,82 @@
+/*
+ * SPDX-FileCopyrightText: The LineageOS Project
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace aidl::android::hardware::camera::mainline {
+
+// How a sensor's analogue gain control maps to a gain factor.
+struct GainModel {
+    enum class Kind {
+        // factor = value / minimum (the minimum is 1x).
+        kLinear,
+        // factor = base / (base - value), as on Sony sensors (value 0 is 1x).
+        kSony,
+    };
+    Kind kind = Kind::kLinear;
+    int32_t base = 0;
+
+    // Gain factor of a control value, nullopt when the model does not apply
+    // to the control's range.
+    std::optional<double> Factor(int32_t value, int32_t minimum) const;
+    // Control value closest to `factor`, not checked against the range.
+    int32_t Value(double factor, int32_t minimum) const;
+};
+
+// Lens shading correction: gains on a grid spanning the full frame, per Bayer
+// colour (BayerColor order: red, green in red rows, green in blue rows, blue).
+struct LensShading {
+    int32_t columns = 0;
+    int32_t rows = 0;
+    std::array<std::vector<float>, 4> gains;
+
+    bool Valid() const;
+};
+
+// Tuning of the software ISP for one camera module. Everything is optional;
+// unset values keep the generic behaviour.
+struct IspTuning {
+    // In the sensor's bit depth.
+    std::optional<int> black_level;
+    GainModel gain_model;
+    // Row major, applied to linear camera RGB after white balance.
+    std::optional<std::array<float, 9>> ccm;
+    std::optional<LensShading> lens_shading;
+    // Share of the luminance shading that is corrected (0-1); the colour
+    // shading is always corrected fully.
+    float lens_shading_luma = 1.0f;
+    // Chroma gain after conversion to YCbCr. Without a colour correction
+    // matrix the default makes up for the missing saturation.
+    std::optional<float> saturation;
+    // Contrast of the tone curve: 0 is plain sRGB.
+    float contrast = 0.0f;
+    // Unsharp mask on luma: amount (0 = off) and the difference below which
+    // nothing is sharpened (8 bit levels).
+    float sharpen = 0.0f;
+    int32_t sharpen_threshold = 2;
+    // Radius of the chroma denoise filter, in chroma samples (0 = off).
+    int32_t chroma_denoise = 0;
+};
+
+// Reads a tuning file: one "key values..." line per setting, '#' comments.
+//   black_level <n>
+//   gain_model linear | sony <base>
+//   ccm <9 numbers>
+//   lsc_grid <columns> <rows>
+//   lsc_r | lsc_gr | lsc_gb | lsc_b <columns x rows numbers>
+//   lsc_luma <0-1>
+//   saturation <n>   contrast <n>   sharpen <amount> [threshold]
+//   chroma_denoise <radius>
+// Unknown keys and malformed lines are logged and skipped.
+std::optional<IspTuning> LoadIspTuning(const std::string& path);
+std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::string& name);
+
+}  // namespace aidl::android::hardware::camera::mainline

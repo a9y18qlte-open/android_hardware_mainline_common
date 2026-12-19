@@ -21,6 +21,7 @@
 
 #include "convert/FormatConverter.h"
 #include "device/RequestTemplates.h"
+#include "isp/IspTuning.h"
 #include "jpeg/JpegOutput.h"
 #include "session/RequestSettings.h"
 #include "utils/Status.h"
@@ -62,6 +63,19 @@ PixelFormat EffectiveFormat(const device::Stream& stream, bool prefer_rgb) {
     const bool encoder = (static_cast<int64_t>(stream.usage) &
                           static_cast<int64_t>(BufferUsage::VIDEO_ENCODER)) != 0;
     return prefer_rgb && !encoder ? PixelFormat::RGBA_8888 : PixelFormat::YCBCR_420_888;
+}
+
+IspTuning LoadTuning(const Properties::DeviceProperties& properties) {
+    IspTuning tuning;
+    if (properties.tuning.has_value()) {
+        if (auto loaded = LoadIspTuning(*properties.tuning)) {
+            tuning = std::move(*loaded);
+        } else {
+            LOG(ERROR) << "cannot load ISP tuning " << *properties.tuning;
+        }
+    }
+    if (properties.black_level.has_value()) tuning.black_level = properties.black_level;
+    return tuning;
 }
 
 }  // namespace
@@ -114,7 +128,7 @@ CameraDeviceSession::CameraDeviceSession(std::string name,
       buffers_(std::move(buffers)),
       flash_(std::move(flash)),
       capture_(std::move(device), std::move(pipeline),
-               description_->candidate().properties.black_level),
+               LoadTuning(description_->candidate().properties)),
       flash_control_(flash_ != nullptr) {
     jpeg_context_.characteristics = &description_->characteristics();
     jpeg_context_.make = ::android::base::GetProperty("ro.product.manufacturer", "");

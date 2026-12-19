@@ -64,9 +64,9 @@ Correctness first:
 
 Quality, mostly for the phones (CAMSS + software ISP):
 
-3. Software ISP: colour correction matrix, lens shading correction,
-   denoising / sharpening; multithreaded or NEON demosaicing (full
-   resolution, e.g. 13 MP, is slow); flicker (50 / 60 Hz) aware exposure;
+3. Software ISP: NEON (full resolution, e.g. 24 MP, still takes about
+   300 ms on 8 Cortex-A73/A53 cores); colour correction matrix by colour
+   temperature (one fixed matrix now); flicker (50 / 60 Hz) aware exposure;
    advertise longer minimum frame durations for raw modes where processing
    is slower than the sensor.
 4. Autofocus: lens sub-devices (VCM) through ancillary links,

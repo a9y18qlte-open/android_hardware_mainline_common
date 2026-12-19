@@ -21,7 +21,7 @@ Verification status, known issues and what is left: `TODO.md`.
 | JPEG outputs with EXIF and thumbnail      | done |
 | Sensors behind a media controller pipeline (Qualcomm CAMSS, vimc, ...) delivering processed images | done |
 | Flash and torch (LED class devices, V4L2 flash sub-devices) | done, at torch brightness |
-| Raw Bayer sensors (software ISP)          | done, basic (CPU) |
+| Raw Bayer sensors (software ISP)          | done (CPU, tuning files) |
 
 ## Packaging
 
@@ -267,29 +267,50 @@ own thread:
 
 ## Software ISP
 
-Raw Bayer capture modes are processed on the CPU, frame by frame:
+Raw Bayer capture modes are processed on the CPU, in bands of rows spread
+over all cores:
 
-1. Black level (per-device `black_level`, by default 16 at 8 bit, i.e. 64 at
-   10 bit, as on most sensors), white balance and digital gain, and the sRGB
-   gamma curve, in one lookup table per Bayer colour.
-2. Bilinear demosaicing.
-3. RGB to I420 (BT.601), with 25% extra saturation, as there is no colour
-   correction matrix.
+1. Black level, lens shading correction, white balance and digital gain on
+   the linear samples.
+2. Malvar-He-Cutler demosaicing, or one RGB pixel per 2x2 block at half
+   resolution when every output fits (see below).
+3. Colour correction matrix, then a tone curve (sRGB gamma with optional
+   contrast).
+4. RGB to I420 (BT.601, limited range), with luma sharpening and chroma
+   denoising.
 
-There is no lens shading correction, denoising, sharpening or colour
-correction. Statistics of every frame (mean per colour, clipped samples)
-drive:
+Without a tuning file there is no lens shading or colour correction (25%
+extra saturation makes up for the latter), and no sharpening or denoising;
+the black level defaults to 16 at 8 bit, i.e. 64 at 10 bit, as on most
+sensors. A tuning file (per-device `tuning`) sets all of these for a camera
+module, one `key values...` line each, `#` comments:
+
+| Key | Values | Meaning |
+|-----|--------|---------|
+| `black_level` | n | In the sensor's bit depth; the per-device `black_level` overrides it. |
+| `gain_model` | `linear` / `sony <base>` | How the analogue gain control maps to a factor: value / minimum, or base / (base - value) (Sony, value 0 is 1x). |
+| `ccm` | 9 numbers | Colour correction matrix, row major, on white balanced linear RGB. |
+| `lsc_grid` | columns rows | Size of the lens shading grids, spanning the frame. |
+| `lsc_r`, `lsc_gr`, `lsc_gb`, `lsc_b` | columns x rows numbers | Lens shading gains per Bayer colour. |
+| `lsc_luma` | 0-1 | Share of the luminance shading corrected; colour shading is corrected fully. |
+| `saturation` | n | Chroma gain. |
+| `contrast` | n | Contrast of the tone curve, 0 is plain sRGB. |
+| `sharpen` | amount [threshold] | Luma unsharp mask; differences below the threshold (8 bit levels) are left alone. |
+| `chroma_denoise` | radius | Chroma box filter radius in chroma samples. |
+
+Statistics of every frame (mean per colour, clipped samples) drive:
 
 * auto white balance: gray world, smoothed;
 * auto exposure: towards 18% gray, with the sensor's `V4L2_CID_EXPOSURE`
   first (within the current frame length, so the frame rate is kept), then
-  `V4L2_CID_ANALOGUE_GAIN` (or `V4L2_CID_GAIN`, taking its minimum as 1x),
+  `V4L2_CID_ANALOGUE_GAIN` (or `V4L2_CID_GAIN`) through the gain model,
   then up to 4x digital gain. It waits two frames after each change for it
   to show. Without such controls, only digital gain is used.
 
-AE and AWB locks freeze them. Capture modes are picked as for other cameras,
-so preview usually runs from a binned mode; full resolution still captures
-take correspondingly longer.
+AE and AWB locks freeze them.
+
+Capture modes are picked as for other cameras, so preview usually runs from a
+binned mode; full resolution still captures take correspondingly longer.
 
 ## Flash and torch
 
@@ -382,6 +403,7 @@ adb logcat -s MainlineCamera_Discovery
 | `prefer_rgb` | bool | Overrides the global `prefer_rgb`. |
 | `advertise_rgb` | bool | Overrides the global `advertise_rgb`. |
 | `black_level` | int | Black level of a raw Bayer sensor in its bit depth (e.g. `64` of 1023 at 10 bit), for the software ISP. |
+| `tuning` | string | Absolute path of the software ISP's [tuning file](#software-isp) for the camera module. |
 | `flash_led` | string | The camera's flash LEDs: comma separated LED class device names (`white:flash,yellow:flash`), or `none`. Setting it on any camera turns off the automatic assignment. |
 
 Example: `setprop vendor.camera.device.usb:046d:082d.internal true`

@@ -11,6 +11,7 @@
 
 #include "isp/BayerFormat.h"
 #include "isp/Isp3A.h"
+#include "isp/IspTuning.h"
 #include "isp/SoftIsp.h"
 #include "tests/FakeVideoDevice.h"
 
@@ -168,6 +169,58 @@ TEST_F(SoftIspTest, ShortFrame) {
     CapturedFrame frame;
     frame.planes = {{data.data(), data.size()}};
     EXPECT_FALSE(isp_.Process(format, frame, {}, &image_));
+}
+
+TEST_F(SoftIspTest, HalfResolution) {
+    isp_.SetHalfResolution(true);
+    Run(128, 128, 128);
+    EXPECT_EQ(image_.width(), kWidth / 2);
+    EXPECT_EQ(image_.height(), kHeight / 2);
+    EXPECT_NEAR(isp_.stats().green, 0.4686, 0.001);
+    EXPECT_NEAR(image_.u()[0], 128, 2);
+    EXPECT_NEAR(image_.v()[0], 128, 2);
+}
+
+TEST(IspTuningTest, Parse) {
+    const auto tuning = ParseIspTuning(
+            "# comment\n"
+            "black_level 64\n"
+            "gain_model sony 1024\n"
+            "ccm 1.5 -0.25 -0.25 -0.25 1.5 -0.25 -0.25 -0.25 1.5\n"
+            "lsc_grid 2 2\n"
+            "lsc_r 1 2 3 4\n"
+            "lsc_gr 1 1 1 1\n"
+            "lsc_gb 1 1 1 1\n"
+            "lsc_b 4 3 2 1\n"
+            "contrast 0.2\n"
+            "sharpen 0.5 3\n"
+            "chroma_denoise 2\n"
+            "unknown 1\n",
+            "test");
+    ASSERT_TRUE(tuning.has_value());
+    EXPECT_EQ(tuning->black_level, 64);
+    EXPECT_EQ(tuning->gain_model.kind, GainModel::Kind::kSony);
+    EXPECT_EQ(tuning->gain_model.base, 1024);
+    ASSERT_TRUE(tuning->ccm.has_value());
+    EXPECT_FLOAT_EQ((*tuning->ccm)[0], 1.5f);
+    ASSERT_TRUE(tuning->lens_shading.has_value());
+    EXPECT_TRUE(tuning->lens_shading->Valid());
+    EXPECT_FLOAT_EQ(tuning->lens_shading->gains[3][0], 4.0f);
+    EXPECT_FLOAT_EQ(tuning->contrast, 0.2f);
+    EXPECT_FLOAT_EQ(tuning->sharpen, 0.5f);
+    EXPECT_EQ(tuning->sharpen_threshold, 3);
+    EXPECT_EQ(tuning->chroma_denoise, 2);
+}
+
+TEST(GainModelTest, Sony) {
+    const GainModel sony{GainModel::Kind::kSony, 1024};
+    EXPECT_DOUBLE_EQ(*sony.Factor(0, 0), 1.0);
+    EXPECT_DOUBLE_EQ(*sony.Factor(512, 0), 2.0);
+    EXPECT_EQ(sony.Value(2.0, 0), 512);
+    EXPECT_EQ(sony.Value(1.0, 0), 0);
+    const GainModel linear;
+    EXPECT_DOUBLE_EQ(*linear.Factor(256, 128), 2.0);
+    EXPECT_EQ(linear.Value(2.0, 128), 256);
 }
 
 IspStats Stats(double luminance, double saturated = 0.0) {

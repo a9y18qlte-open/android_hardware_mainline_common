@@ -7,18 +7,21 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
 #include "convert/Image.h"
 #include "isp/BayerFormat.h"
+#include "isp/IspTuning.h"
+#include "isp/ThreadPool.h"
 #include "v4l2/VideoDevice.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
 // Statistics of a raw frame, gathered on a grid of 2x2 blocks: mean linear
-// values (0-1, black level removed, before any gain) per colour, and the
-// fraction of clipped samples.
+// values (0-1, black level removed, lens shading corrected, before any other
+// gain) per colour, and the fraction of clipped samples.
 struct IspStats {
     bool valid = false;
     double red = 0.0;
@@ -36,21 +39,30 @@ struct IspParams {
     bool operator==(const IspParams&) const = default;
 };
 
-// A minimal ISP on the CPU for sensors that only deliver raw Bayer data:
-//   1. black level, white balance and digital gain, sRGB gamma: one lookup
-//      table per Bayer colour, from the raw sample to 8 bit;
-//   2. bilinear demosaicing to RGB;
-//   3. RGB to I420 (BT.601), with a little extra saturation, as there is no
-//      colour correction matrix.
-// There is no lens shading correction, denoising or sharpening.
+// An ISP on the CPU for sensors that only deliver raw Bayer data, spread over
+// all cores:
+//   1. black level, lens shading, white balance and digital gain, to 14 bit
+//      linear samples;
+//   2. demosaicing (Malvar-He-Cutler), or at half resolution one RGB pixel
+//      per 2x2 block;
+//   3. colour correction matrix and tone curve (sRGB gamma, optional
+//      contrast);
+//   4. RGB to I420 (BT.601), saturation, luma sharpening, chroma denoise.
+// Lens shading, the matrix, sharpening and denoising come from the IspTuning.
 class SoftIsp {
   public:
-    // Saturation applied to the chroma planes.
+    // Saturation applied to the chroma planes when the tuning has neither a
+    // colour correction matrix nor a saturation of its own.
     static constexpr double kSaturation = 1.25;
 
-    // `black_level` in the sensor's bit depth; nullopt: 16 at 8 bit (64 at
-    // 10 bit), common to most sensors.
-    explicit SoftIsp(std::optional<int> black_level = std::nullopt) : black_level_(black_level) {}
+    explicit SoftIsp(IspTuning tuning = {});
+    explicit SoftIsp(std::optional<int> black_level);
+    ~SoftIsp();
+
+    // Produce half the frame's width and height, one pixel per 2x2 Bayer
+    // block: much faster, for outputs no larger than that.
+    void SetHalfResolution(bool half) { half_ = half; }
+    bool half_resolution() const { return half_; }
 
     // Processes one frame of `format` (a Bayer format, see IsIspPixelFormat())
     // into `out`, and gathers its statistics. False if the frame is unusable.
@@ -58,23 +70,49 @@ class SoftIsp {
                  I420Image* out);
 
     const IspStats& stats() const { return stats_; }
+    const IspTuning& tuning() const { return tuning_; }
 
   private:
-    void BuildLuts(const BayerFormat& bayer, const IspParams& params);
+    struct Band;
 
-    const std::optional<int> black_level_;
+    void Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
+                 const IspParams& params);
+    void BuildShading(uint32_t width, uint32_t height);
+    void RowGains(int y, int color_even, int color_odd, uint32_t* gains) const;
+    void UnpackRow(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y,
+                   Band* band, uint16_t* dst, bool stats);
+    void ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y0,
+                     int y1, I420Image* out, Band* band);
+    void ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y0,
+                         int y1, I420Image* out, Band* band);
+    void EmitRows(Band* band, int rows, int y_first, int y0, int y1, int width, I420Image* out);
+    void DenoiseChroma(I420Image* out);
+
+    const IspTuning tuning_;
+    std::unique_ptr<ThreadPool> pool_;
+    bool half_ = false;
     IspStats stats_;
 
-    // Lookup tables by BayerColor, and what they were built for.
-    std::array<std::vector<uint8_t>, 4> luts_;
-    std::optional<IspParams> lut_params_;
-    int lut_bits_ = 0;
-
-    std::vector<uint16_t> row_;
-    // The frame after the lookup tables, one byte per sample.
-    std::vector<uint8_t> mosaic_;
-    // Demosaiced, libyuv ARGB (B, G, R, A in memory).
-    std::vector<uint8_t> argb_;
+    int bits_ = 0;
+    int black_ = 0;
+    int clipped_ = 0;
+    uint32_t width_ = 0;
+    uint32_t height_ = 0;
+    std::optional<IspParams> params_;
+    // Per BayerColor, Q8: from (raw - black) to 14 bit linear, with white
+    // balance and digital gain.
+    std::array<uint32_t, 4> gain_{};
+    std::array<double, 4> stats_scale_{};
+    // Lens shading per BayerColor: the grid resampled to the frame's columns
+    // (one row of the grid after another), Q12.
+    std::array<std::vector<uint16_t>, 4> shading_;
+    int32_t shading_rows_ = 0;
+    std::array<int32_t, 9> ccm_{};
+    bool identity_ccm_ = true;
+    std::vector<uint8_t> tone_;
+    std::array<uint8_t, 256> chroma_{};
+    std::vector<std::unique_ptr<Band>> bands_;
+    std::vector<uint8_t> scratch_;
 };
 
 // Demosaics an 8 bit Bayer mosaic of even width and height (at least 2x2)

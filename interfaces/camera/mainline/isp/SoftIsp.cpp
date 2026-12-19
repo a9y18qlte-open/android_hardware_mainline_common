@@ -9,9 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include <android-base/logging.h>
-#include <libyuv/convert.h>
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -22,6 +22,19 @@ constexpr uint32_t kStatsStep = 4;
 // Samples at or above this fraction of the white level count as clipped.
 constexpr double kClipped = 0.95;
 
+constexpr int kLinearBits = 14;
+constexpr int kLinearMax = (1 << kLinearBits) - 1;
+constexpr int kShadingOne = 1 << 12;
+constexpr int kCcmShift = 12;
+// Largest Q10 row gain for which (sample x gain) fits into 32 bits.
+constexpr uint32_t kMaxRowGain = 0xffffffffu / 1023;
+// Rows of the output per task.
+constexpr int kBandRows = 64;
+// Samples of context the demosaicing needs on every side.
+constexpr int kMargin = 2;
+// Extra output rows computed above and below a band for sharpening.
+constexpr int kLumaMargin = 2;
+
 double SrgbGamma(double linear) {
     return linear <= 0.0031308 ? 12.92 * linear : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
 }
@@ -30,37 +43,465 @@ int Reflect(int i, int n) {
     return i < 0 ? -i : i >= n ? 2 * n - 2 - i : i;
 }
 
-}  // namespace
+inline int ClampLinear(int value) {
+    return value < 0 ? 0 : value > kLinearMax ? kLinearMax : value;
+}
 
-void SoftIsp::BuildLuts(const BayerFormat& bayer, const IspParams& params) {
-    if (lut_params_ == params && lut_bits_ == bayer.bits) return;
-    const int size = 1 << bayer.bits;
-    const int white = size - 1;
-    const int black = std::clamp(black_level_.value_or(16 << (bayer.bits - 8)), 0, white - 1);
-
-    // The gamma curve, sampled finely enough for 12 bit input.
-    static const std::vector<uint8_t> kGamma = [] {
-        std::vector<uint8_t> table(4096);
-        for (size_t i = 0; i < table.size(); ++i) {
-            table[i] = static_cast<uint8_t>(
-                    std::lround(255.0 * SrgbGamma(static_cast<double>(i) / (table.size() - 1))));
+template <BayerColor kColor>
+inline void Interpolate(const uint16_t* p, int s, int* r, int* g, int* b) {
+    const int c = p[0];
+    const int n = p[-s], so = p[s], e = p[1], w = p[-1];
+    const int n2 = p[-2 * s], s2 = p[2 * s], e2 = p[2], w2 = p[-2];
+    const int diagonal = p[-s - 1] + p[-s + 1] + p[s - 1] + p[s + 1];
+    if constexpr (kColor == BayerColor::kRed || kColor == BayerColor::kBlue) {
+        const int axial2 = n2 + s2 + e2 + w2;
+        const int green = (8 * c + 4 * (n + so + e + w) - 2 * axial2 + 8) >> 4;
+        const int opposite = (12 * c + 4 * diagonal - 3 * axial2 + 8) >> 4;
+        *g = ClampLinear(green);
+        if constexpr (kColor == BayerColor::kRed) {
+            *r = c;
+            *b = ClampLinear(opposite);
+        } else {
+            *b = c;
+            *r = ClampLinear(opposite);
         }
-        return table;
-    }();
-
-    const double gains[4] = {params.red_gain * params.digital_gain, params.digital_gain,
-                             params.digital_gain, params.blue_gain * params.digital_gain};
-    for (int color = 0; color < 4; ++color) {
-        auto& lut = luts_[color];
-        lut.resize(size);
-        const double scale = gains[color] / (white - black);
-        for (int value = 0; value < size; ++value) {
-            const double linear = std::clamp((value - black) * scale, 0.0, 1.0);
-            lut[value] = kGamma[static_cast<size_t>(linear * (kGamma.size() - 1) + 0.5)];
+    } else {
+        const int horizontal =
+                (10 * c + 8 * (e + w) - 2 * (e2 + w2) - 2 * diagonal + (n2 + s2) + 8) >> 4;
+        const int vertical =
+                (10 * c + 8 * (n + so) - 2 * (n2 + s2) - 2 * diagonal + (e2 + w2) + 8) >> 4;
+        *g = c;
+        if constexpr (kColor == BayerColor::kGreenRed) {
+            *r = ClampLinear(horizontal);
+            *b = ClampLinear(vertical);
+        } else {
+            *b = ClampLinear(horizontal);
+            *r = ClampLinear(vertical);
         }
     }
-    lut_params_ = params;
-    lut_bits_ = bayer.bits;
+}
+
+// Colour correction and tone curve from linear to 8 bit RGB.
+struct ColorPipeline {
+    const int32_t* m;
+    bool identity;
+    const uint8_t* tone;
+
+    inline void Apply(int r, int g, int b, uint8_t* rgb) const {
+        if (!identity) {
+            const int rr = (m[0] * r + m[1] * g + m[2] * b + (1 << (kCcmShift - 1))) >> kCcmShift;
+            const int gg = (m[3] * r + m[4] * g + m[5] * b + (1 << (kCcmShift - 1))) >> kCcmShift;
+            const int bb = (m[6] * r + m[7] * g + m[8] * b + (1 << (kCcmShift - 1))) >> kCcmShift;
+            r = ClampLinear(rr);
+            g = ClampLinear(gg);
+            b = ClampLinear(bb);
+        }
+        rgb[0] = tone[r];
+        rgb[1] = tone[g];
+        rgb[2] = tone[b];
+    }
+};
+
+// Demosaics a pair of rows (the top one at an even row of the frame) into
+// 8 bit RGB.
+template <BayerColor k00, BayerColor k10, BayerColor k01, BayerColor k11>
+void DemosaicPair(const uint16_t* top, int stride, int width, const ColorPipeline& color,
+                  uint8_t* rgb_top, uint8_t* rgb_bottom) {
+    const uint16_t* bottom = top + stride;
+    for (int x = 0; x < width; x += 2) {
+        int r, g, b;
+        Interpolate<k00>(top + x, stride, &r, &g, &b);
+        color.Apply(r, g, b, rgb_top + 3 * x);
+        Interpolate<k10>(top + x + 1, stride, &r, &g, &b);
+        color.Apply(r, g, b, rgb_top + 3 * x + 3);
+        Interpolate<k01>(bottom + x, stride, &r, &g, &b);
+        color.Apply(r, g, b, rgb_bottom + 3 * x);
+        Interpolate<k11>(bottom + x + 1, stride, &r, &g, &b);
+        color.Apply(r, g, b, rgb_bottom + 3 * x + 3);
+    }
+}
+
+using DemosaicPairFn = void (*)(const uint16_t*, int, int, const ColorPipeline&, uint8_t*,
+                                uint8_t*);
+
+DemosaicPairFn GetDemosaicPair(const BayerFormat& bayer) {
+    using C = BayerColor;
+    switch (bayer.pattern[0]) {
+        case C::kRed:
+            return DemosaicPair<C::kRed, C::kGreenRed, C::kGreenBlue, C::kBlue>;
+        case C::kGreenRed:
+            return DemosaicPair<C::kGreenRed, C::kRed, C::kBlue, C::kGreenBlue>;
+        case C::kGreenBlue:
+            return DemosaicPair<C::kGreenBlue, C::kBlue, C::kRed, C::kGreenRed>;
+        case C::kBlue:
+        default:
+            return DemosaicPair<C::kBlue, C::kGreenBlue, C::kGreenRed, C::kRed>;
+    }
+}
+
+}  // namespace
+
+struct SoftIsp::Band {
+    // Linear rows with kMargin samples of padding on both sides.
+    std::vector<uint16_t> linear;
+    std::vector<uint16_t> unpacked;
+    std::vector<uint32_t> gains;
+    // 8 bit RGB of the rows being emitted, then their luma.
+    std::vector<uint8_t> rgb;
+    std::vector<uint8_t> luma;
+    double sums[4] = {};
+    uint64_t samples = 0;
+    uint64_t clipped = 0;
+
+    void ResetStats() {
+        std::fill(std::begin(sums), std::end(sums), 0.0);
+        samples = 0;
+        clipped = 0;
+    }
+};
+
+SoftIsp::SoftIsp(IspTuning tuning) : tuning_(std::move(tuning)) {}
+
+SoftIsp::SoftIsp(std::optional<int> black_level)
+    : SoftIsp([&] {
+          IspTuning tuning;
+          tuning.black_level = black_level;
+          return tuning;
+      }()) {}
+
+SoftIsp::~SoftIsp() = default;
+
+void SoftIsp::BuildShading(uint32_t width, uint32_t /*height*/) {
+    for (auto& grid : shading_) grid.clear();
+    shading_rows_ = 0;
+    if (!tuning_.lens_shading.has_value()) return;
+
+    const LensShading& lsc = *tuning_.lens_shading;
+    const size_t cells = static_cast<size_t>(lsc.columns) * lsc.rows;
+    std::array<std::vector<double>, 4> grids;
+    for (int color = 0; color < 4; ++color) grids[color].resize(cells);
+    for (size_t i = 0; i < cells; ++i) {
+        const double green = (lsc.gains[1][i] + lsc.gains[2][i]) / 2.0;
+        const double luma = std::pow(green, tuning_.lens_shading_luma);
+        for (int color = 0; color < 4; ++color) {
+            grids[color][i] = lsc.gains[color][i] / green * luma;
+        }
+    }
+
+    shading_rows_ = lsc.rows;
+    for (int color = 0; color < 4; ++color) {
+        auto& resampled = shading_[color];
+        resampled.resize(static_cast<size_t>(lsc.rows) * width);
+        for (int row = 0; row < lsc.rows; ++row) {
+            const double* cells_row = grids[color].data() + static_cast<size_t>(row) * lsc.columns;
+            for (uint32_t x = 0; x < width; ++x) {
+                const double position =
+                        width > 1 ? static_cast<double>(x) * (lsc.columns - 1) / (width - 1) : 0.0;
+                const int left = std::min(static_cast<int>(position), lsc.columns - 2);
+                const double t = position - left;
+                const double gain = cells_row[left] * (1.0 - t) + cells_row[left + 1] * t;
+                resampled[static_cast<size_t>(row) * width + x] = static_cast<uint16_t>(
+                        std::clamp(std::lround(gain * kShadingOne), 1L, 65535L));
+            }
+        }
+    }
+}
+
+void SoftIsp::RowGains(int y, int color_even, int color_odd, uint32_t* gains) const {
+    const uint32_t width = width_;
+    const uint32_t gain_even = gain_[color_even];
+    const uint32_t gain_odd = gain_[color_odd];
+    if (shading_rows_ == 0) {
+        const uint32_t even = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{gain_even} << 2, kMaxRowGain));
+        const uint32_t odd = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{gain_odd} << 2, kMaxRowGain));
+        for (uint32_t x = 0; x < width; x += 2) {
+            gains[x] = even;
+            gains[x + 1] = odd;
+        }
+        return;
+    }
+    const double position =
+            height_ > 1 ? static_cast<double>(y) * (shading_rows_ - 1) / (height_ - 1) : 0.0;
+    const int top = std::min(static_cast<int>(position), shading_rows_ - 2);
+    const uint32_t t = static_cast<uint32_t>(std::lround((position - top) * 256));
+    const uint16_t* even_top = shading_[color_even].data() + static_cast<size_t>(top) * width;
+    const uint16_t* odd_top = shading_[color_odd].data() + static_cast<size_t>(top) * width;
+    for (uint32_t x = 0; x < width; x += 2) {
+        const uint32_t even = (even_top[x] * (256 - t) + even_top[x + width] * t) >> 10;
+        const uint32_t odd = (odd_top[x + 1] * (256 - t) + odd_top[x + 1 + width] * t) >> 10;
+        gains[x] = static_cast<uint32_t>(
+                std::min<uint64_t>((static_cast<uint64_t>(even) * gain_even) >> 8, kMaxRowGain));
+        gains[x + 1] = static_cast<uint32_t>(
+                std::min<uint64_t>((static_cast<uint64_t>(odd) * gain_odd) >> 8, kMaxRowGain));
+    }
+}
+
+void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
+                      const IspParams& params) {
+    if (bits_ != bayer.bits || width_ != width || height_ != height) {
+        bits_ = bayer.bits;
+        width_ = width;
+        height_ = height;
+        const int white = (1 << bits_) - 1;
+        black_ = std::clamp(tuning_.black_level.value_or(16 << (bits_ - 8)), 0, white - 1);
+        clipped_ = static_cast<int>(white * kClipped);
+        BuildShading(width, height);
+        params_.reset();
+    }
+    if (!params_.has_value() || *params_ != params) {
+        const double scale = static_cast<double>(kLinearMax) / ((1 << bits_) - 1 - black_);
+        const double gains[4] = {params.red_gain, 1.0, 1.0, params.blue_gain};
+        for (int color = 0; color < 4; ++color) {
+            const double total = scale * gains[color] * params.digital_gain;
+            gain_[color] = static_cast<uint32_t>(std::lround(total * 256));
+            stats_scale_[color] = 1.0 / (gain_[color] / 256.0 / scale);
+        }
+        params_ = params;
+    }
+
+    if (tone_.empty()) {
+        if (tuning_.ccm.has_value()) {
+            for (int i = 0; i < 9; ++i) {
+                ccm_[i] = static_cast<int32_t>(std::lround((*tuning_.ccm)[i] * (1 << kCcmShift)));
+            }
+            identity_ccm_ = false;
+        }
+        tone_.resize(kLinearMax + 1);
+        const double contrast = tuning_.contrast;
+        for (int i = 0; i <= kLinearMax; ++i) {
+            double value = SrgbGamma(static_cast<double>(i) / kLinearMax);
+            value = (1.0 - contrast) * value + contrast * value * value * (3.0 - 2.0 * value);
+            tone_[i] = static_cast<uint8_t>(std::clamp(std::lround(255.0 * value), 0L, 255L));
+        }
+        const double saturation =
+                tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : kSaturation);
+        for (int i = 0; i < 256; ++i) {
+            chroma_[i] = static_cast<uint8_t>(std::clamp(
+                    static_cast<int>(std::lround(128 + (i - 128) * saturation)), 16, 240));
+        }
+    }
+}
+
+void SoftIsp::UnpackRow(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y,
+                        Band* band, uint16_t* dst, bool stats) {
+    const uint32_t width = width_;
+    band->unpacked.resize(width);
+    band->gains.resize(width);
+    UnpackBayerRow(bayer, data + static_cast<size_t>(y) * stride, width, band->unpacked.data());
+    const int color_even = static_cast<int>(bayer.ColorAt(0, y));
+    const int color_odd = static_cast<int>(bayer.ColorAt(1, y));
+    RowGains(y, color_even, color_odd, band->gains.data());
+
+    const uint16_t* raw = band->unpacked.data();
+    const uint32_t* gains = band->gains.data();
+    const int black = black_;
+    for (uint32_t x = 0; x < width; ++x) {
+        const int sample = raw[x] - black;
+        const uint32_t value = (static_cast<uint32_t>(sample < 0 ? 0 : sample) * gains[x]) >> 10;
+        dst[x] = static_cast<uint16_t>(value > kLinearMax ? kLinearMax : value);
+    }
+    dst[-1] = dst[1];
+    dst[-2] = dst[2];
+    dst[width] = dst[width - 2];
+    dst[width + 1] = dst[width - 3];
+
+    if (!stats) return;
+    auto unclipped = [&](uint32_t x) {
+        const int sample = raw[x] - black;
+        return static_cast<double>((static_cast<uint64_t>(sample < 0 ? 0 : sample) * gains[x]) >>
+                                   10);
+    };
+    for (uint32_t x = 0; x < width; x += 2 * kStatsStep) {
+        band->sums[color_even] += unclipped(x);
+        band->sums[color_odd] += unclipped(x + 1);
+        band->clipped += (raw[x] >= clipped_) + (raw[x + 1] >= clipped_);
+        band->samples += 2;
+    }
+}
+
+void SoftIsp::EmitRows(Band* band, int rows, int y_first, int y0, int y1, int width,
+                       I420Image* out) {
+    const uint8_t* rgb = band->rgb.data();
+    band->luma.resize(static_cast<size_t>(rows) * width);
+    uint8_t* luma = band->luma.data();
+    for (int i = 0; i < rows; ++i) {
+        const uint8_t* src = rgb + static_cast<size_t>(i) * width * 3;
+        uint8_t* dst = luma + static_cast<size_t>(i) * width;
+        for (int x = 0; x < width; ++x) {
+            dst[x] = static_cast<uint8_t>(
+                    ((66 * src[3 * x] + 129 * src[3 * x + 1] + 25 * src[3 * x + 2] + 128) >> 8) +
+                    16);
+        }
+    }
+
+    const uint8_t* chroma = chroma_.data();
+    for (int y = y0; y < y1; y += 2) {
+        const int i = y - y_first;
+        const uint8_t* top = rgb + static_cast<size_t>(i) * width * 3;
+        const uint8_t* bottom = i + 1 < rows && y + 1 < out->height() ? top + width * 3 : top;
+        uint8_t* u = out->u() + static_cast<size_t>(y / 2) * out->uv_stride();
+        uint8_t* v = out->v() + static_cast<size_t>(y / 2) * out->uv_stride();
+        for (int x = 0; x < width; x += 2) {
+            const int right = x + 1 < width ? 3 : 0;
+            const uint8_t* a = top + 3 * x;
+            const uint8_t* b = bottom + 3 * x;
+            const int r = (a[0] + a[right] + b[0] + b[right] + 2) >> 2;
+            const int g = (a[1] + a[right + 1] + b[1] + b[right + 1] + 2) >> 2;
+            const int bl = (a[2] + a[right + 2] + b[2] + b[right + 2] + 2) >> 2;
+            const int cb = ((-38 * r - 74 * g + 112 * bl + 128) >> 8) + 128;
+            const int cr = ((112 * r - 94 * g - 18 * bl + 128) >> 8) + 128;
+            u[x / 2] = chroma[std::clamp(cb, 0, 255)];
+            v[x / 2] = chroma[std::clamp(cr, 0, 255)];
+        }
+    }
+
+    const int height = out->height();
+    const int scale = static_cast<int>(std::lround(tuning_.sharpen * 256));
+    const int threshold = tuning_.sharpen_threshold;
+    for (int y = y0; y < y1; ++y) {
+        const int i = y - y_first;
+        const uint8_t* row = luma + static_cast<size_t>(i) * width;
+        uint8_t* dst = out->y() + static_cast<size_t>(y) * out->y_stride();
+        if (scale <= 0 || width < 3) {
+            std::memcpy(dst, row, width);
+            continue;
+        }
+        const uint8_t* above = y > 0 ? row - width : row;
+        const uint8_t* below = y + 1 < height && i + 1 < rows ? row + width : row;
+        dst[0] = row[0];
+        dst[width - 1] = row[width - 1];
+        for (int x = 1; x < width - 1; ++x) {
+            const int blur = (above[x - 1] + 2 * above[x] + above[x + 1] + 2 * row[x - 1] +
+                              4 * row[x] + 2 * row[x + 1] + below[x - 1] + 2 * below[x] +
+                              below[x + 1] + 8) >> 4;
+            const int detail = row[x] - blur;
+            const int magnitude = std::max((detail < 0 ? -detail : detail) - threshold, 0);
+            const int cored = detail < 0 ? -magnitude : magnitude;
+            const int value = row[x] + ((cored * scale + 128) >> 8);
+            dst[x] = static_cast<uint8_t>(value < 16 ? 16 : value > 235 ? 235 : value);
+        }
+    }
+}
+
+void SoftIsp::ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y0,
+                          int y1, I420Image* out, Band* band) {
+    const int width = static_cast<int>(width_);
+    const int height = static_cast<int>(height_);
+    const int padded = width + 2 * kMargin;
+    const int p0 = std::max(y0 - kLumaMargin, 0);
+    const int p1 = std::min(y1 + kLumaMargin, height);
+    const int rows = p1 - p0 + 2 * kMargin;
+    band->linear.resize(static_cast<size_t>(rows) * padded);
+    for (int i = 0; i < rows; ++i) {
+        const int position = p0 - kMargin + i;
+        const int y = Reflect(position, height);
+        const bool stats = position >= y0 && position < y1 && ((y / 2) % kStatsStep == 0);
+        UnpackRow(bayer, data, stride, y, band,
+                  band->linear.data() + static_cast<size_t>(i) * padded + kMargin, stats);
+    }
+
+    const ColorPipeline color{ccm_.data(), identity_ccm_, tone_.data()};
+    const DemosaicPairFn demosaic = GetDemosaicPair(bayer);
+    const int out_rows = p1 - p0;
+    band->rgb.resize(static_cast<size_t>(out_rows) * width * 3);
+    for (int y = p0; y < p1; y += 2) {
+        const uint16_t* top = band->linear.data() +
+                              static_cast<size_t>(y - p0 + kMargin) * padded + kMargin;
+        uint8_t* rgb = band->rgb.data() + static_cast<size_t>(y - p0) * width * 3;
+        demosaic(top, padded, width, color, rgb, rgb + width * 3);
+    }
+    EmitRows(band, out_rows, p0, y0, y1, width, out);
+}
+
+void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,
+                              int y0, int y1, I420Image* out, Band* band) {
+    const int width = static_cast<int>(width_);
+    const int padded = width + 2 * kMargin;
+    const int out_width = out->width();
+    const int out_height = out->height();
+    const int p0 = std::max(y0 - kLumaMargin, 0);
+    const int p1 = std::min(y1 + kLumaMargin, out_height);
+    const int out_rows = p1 - p0;
+    band->linear.resize(static_cast<size_t>(2) * padded);
+    band->rgb.resize(static_cast<size_t>(out_rows) * out_width * 3);
+
+    int position[4];
+    for (int i = 0; i < 4; ++i) position[static_cast<int>(bayer.pattern[i])] = i;
+    const ColorPipeline color{ccm_.data(), identity_ccm_, tone_.data()};
+
+    for (int oy = p0; oy < p1; ++oy) {
+        const bool core = oy >= y0 && oy < y1;
+        for (int i = 0; i < 2; ++i) {
+            const int y = 2 * oy + i;
+            UnpackRow(bayer, data, stride, y, band,
+                      band->linear.data() + static_cast<size_t>(i) * padded + kMargin,
+                      core && (oy % kStatsStep == 0));
+        }
+        const uint16_t* row0 = band->linear.data() + kMargin;
+        const uint16_t* row1 = row0 + padded;
+        const uint16_t* samples[4] = {row0, row0 + 1, row1, row1 + 1};
+        const uint16_t* red = samples[position[static_cast<int>(BayerColor::kRed)]];
+        const uint16_t* green_red = samples[position[static_cast<int>(BayerColor::kGreenRed)]];
+        const uint16_t* green_blue = samples[position[static_cast<int>(BayerColor::kGreenBlue)]];
+        const uint16_t* blue = samples[position[static_cast<int>(BayerColor::kBlue)]];
+        uint8_t* rgb = band->rgb.data() + static_cast<size_t>(oy - p0) * out_width * 3;
+        for (int ox = 0; ox < out_width; ++ox) {
+            const int x = 2 * ox;
+            color.Apply(red[x], (green_red[x] + green_blue[x] + 1) >> 1, blue[x], rgb + 3 * ox);
+        }
+    }
+    EmitRows(band, out_rows, p0, y0, y1, out_width, out);
+}
+
+void SoftIsp::DenoiseChroma(I420Image* out) {
+    const int radius = tuning_.chroma_denoise;
+    if (radius <= 0) return;
+    const int width = (out->width() + 1) / 2;
+    const int height = (out->height() + 1) / 2;
+    if (width <= radius + 1 || height <= radius + 1) return;
+    const int stride = out->uv_stride();
+    const size_t plane = static_cast<size_t>(stride) * height;
+    scratch_.resize(2 * plane);
+    uint8_t* planes[2] = {out->u(), out->v()};
+    const int window = 2 * radius + 1;
+    const int reciprocal = (1 << 16) / window;
+
+    const int tasks = (height + kBandRows - 1) / kBandRows;
+    pool_->Run(2 * tasks, [&](int task) {
+        const int p = task % 2;
+        const int y0 = (task / 2) * kBandRows;
+        const int y1 = std::min(y0 + kBandRows, height);
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t* src = planes[p] + static_cast<size_t>(y) * stride;
+            uint8_t* dst = scratch_.data() + p * plane + static_cast<size_t>(y) * stride;
+            int sum = 0;
+            for (int i = -radius; i <= radius; ++i) sum += src[Reflect(i, width)];
+            for (int x = 0; x < width; ++x) {
+                dst[x] = static_cast<uint8_t>((sum * reciprocal + (1 << 15)) >> 16);
+                sum += src[Reflect(x + radius + 1, width)] - src[Reflect(x - radius, width)];
+            }
+        }
+    });
+    pool_->Run(2 * tasks, [&](int task) {
+        const int p = task % 2;
+        const int y0 = (task / 2) * kBandRows;
+        const int y1 = std::min(y0 + kBandRows, height);
+        const uint8_t* src = scratch_.data() + p * plane;
+        std::vector<int32_t> sums(width, 0);
+        for (int i = -radius; i <= radius; ++i) {
+            const uint8_t* row = src + static_cast<size_t>(Reflect(y0 + i, height)) * stride;
+            for (int x = 0; x < width; ++x) sums[x] += row[x];
+        }
+        for (int y = y0; y < y1; ++y) {
+            uint8_t* dst = planes[p] + static_cast<size_t>(y) * stride;
+            const uint8_t* add = src + static_cast<size_t>(Reflect(y + radius + 1, height)) * stride;
+            const uint8_t* remove = src + static_cast<size_t>(Reflect(y - radius, height)) * stride;
+            for (int x = 0; x < width; ++x) {
+                dst[x] = static_cast<uint8_t>((sums[x] * reciprocal + (1 << 15)) >> 16);
+                sums[x] += add[x] - remove[x];
+            }
+        }
+    });
 }
 
 bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
@@ -71,10 +512,10 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
         format.planes.size() != 1) {
         return false;
     }
-    // Whole 2x2 blocks only.
+    // Whole 2x2 blocks only; the demosaicing needs a few of them.
     const uint32_t width = format.width & ~1u;
     const uint32_t height = format.height & ~1u;
-    if (width < 2 || height < 2) return false;
+    if (width < 4 || height < 4) return false;
     const uint32_t row_bytes = bayer->RowBytes(width);
     const uint32_t stride = std::max(format.planes[0].bytes_per_line, row_bytes);
     const size_t needed = static_cast<size_t>(stride) * (height - 1) + row_bytes;
@@ -84,75 +525,54 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
         return false;
     }
 
-    BuildLuts(*bayer, params);
-    const int white = (1 << bayer->bits) - 1;
-    const int black = std::clamp(black_level_.value_or(16 << (bayer->bits - 8)), 0, white - 1);
-    const int clipped = static_cast<int>(white * kClipped);
+    if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
+    Prepare(*bayer, width, height, params);
 
-    row_.resize(width);
-    mosaic_.resize(static_cast<size_t>(width) * height);
+    const bool half = half_;
+    const int out_height = static_cast<int>(half ? height / 2 : height);
+    out->Resize(static_cast<int32_t>(half ? width / 2 : width), out_height);
+    out->full_range = false;
+
+    const int tasks = (out_height + kBandRows - 1) / kBandRows;
+    while (bands_.size() < static_cast<size_t>(tasks)) bands_.push_back(std::make_unique<Band>());
+    const uint8_t* data = frame.planes[0].data;
+    pool_->Run(tasks, [&](int task) {
+        Band* band = bands_[task].get();
+        band->ResetStats();
+        const int y0 = task * kBandRows;
+        const int y1 = std::min(y0 + kBandRows, out_height);
+        if (half) {
+            ProcessBandHalf(*bayer, data, stride, y0, y1, out, band);
+        } else {
+            ProcessBand(*bayer, data, stride, y0, y1, out, band);
+        }
+    });
+
     double sums[4] = {};
     uint64_t samples = 0;
     uint64_t clipped_samples = 0;
-    for (uint32_t y = 0; y < height; ++y) {
-        UnpackBayerRow(*bayer, frame.planes[0].data + static_cast<size_t>(y) * stride, width,
-                       row_.data());
-        uint8_t* dst = mosaic_.data() + static_cast<size_t>(y) * width;
-        const auto& even = luts_[static_cast<int>(bayer->ColorAt(0, y))];
-        const auto& odd = luts_[static_cast<int>(bayer->ColorAt(1, y))];
-        for (uint32_t x = 0; x < width; x += 2) {
-            dst[x] = even[row_[x]];
-            dst[x + 1] = odd[row_[x + 1]];
-        }
-
-        if ((y / 2) % kStatsStep != 0) continue;
-        for (uint32_t x = 0; x < width; x += 2 * kStatsStep) {
-            for (uint32_t dx = 0; dx < 2; ++dx) {
-                const int value = row_[x + dx];
-                sums[static_cast<int>(bayer->ColorAt(x + dx, y))] += std::max(value - black, 0);
-                clipped_samples += value >= clipped;
-                ++samples;
-            }
-        }
+    for (int task = 0; task < tasks; ++task) {
+        const Band& band = *bands_[task];
+        for (int color = 0; color < 4; ++color) sums[color] += band.sums[color];
+        samples += band.samples;
+        clipped_samples += band.clipped;
     }
     if (samples > 0) {
         // A quarter of the samples are red, a quarter blue, half green.
-        const double range = white - black;
         const double quarter = samples / 4.0;
+        auto mean = [&](BayerColor color, double count) {
+            const int index = static_cast<int>(color);
+            return sums[index] * stats_scale_[index] / count / kLinearMax;
+        };
         stats_.valid = true;
-        stats_.red = sums[static_cast<int>(BayerColor::kRed)] / quarter / range;
-        stats_.blue = sums[static_cast<int>(BayerColor::kBlue)] / quarter / range;
-        stats_.green = (sums[static_cast<int>(BayerColor::kGreenRed)] +
-                        sums[static_cast<int>(BayerColor::kGreenBlue)]) /
-                       (2 * quarter) / range;
+        stats_.red = mean(BayerColor::kRed, quarter);
+        stats_.blue = mean(BayerColor::kBlue, quarter);
+        stats_.green =
+                (mean(BayerColor::kGreenRed, quarter) + mean(BayerColor::kGreenBlue, quarter)) / 2;
         stats_.saturated = static_cast<double>(clipped_samples) / samples;
     }
 
-    argb_.resize(static_cast<size_t>(width) * height * 4);
-    DemosaicBilinear(mosaic_.data(), static_cast<int>(width), static_cast<int>(height), *bayer,
-                     argb_.data());
-
-    const int w = static_cast<int>(width);
-    const int h = static_cast<int>(height);
-    out->Resize(w, h);
-    out->full_range = false;
-    if (libyuv::ARGBToI420(argb_.data(), w * 4, out->y(), out->y_stride(), out->u(),
-                           out->uv_stride(), out->v(), out->uv_stride(), w, h) != 0) {
-        return false;
-    }
-
-    static const std::array<uint8_t, 256> kChroma = [] {
-        std::array<uint8_t, 256> table;
-        for (int i = 0; i < 256; ++i) {
-            table[i] = static_cast<uint8_t>(std::clamp(
-                    static_cast<int>(std::lround(128 + (i - 128) * kSaturation)), 16, 240));
-        }
-        return table;
-    }();
-    const size_t chroma = static_cast<size_t>(out->uv_stride()) * ((h + 1) / 2);
-    for (uint8_t* plane : {out->u(), out->v()}) {
-        for (size_t i = 0; i < chroma; ++i) plane[i] = kChroma[plane[i]];
-    }
+    DenoiseChroma(out);
     return true;
 }
 

@@ -46,7 +46,9 @@ Commit subject prefix: `mainline/common: intf/camera/mainline: ...`.
 | `session/RequestSettings.*`       | Per-request settings (zoom, fps range, locks, test pattern, flash), result metadata |
 | `session/FlashControl.*`          | When a session lights the flash (torch / single / auto / always, pre-flash), AE and flash states |
 | `isp/BayerFormat.*`               | Raw Bayer pixel formats the ISP reads: pattern, bit depth, packing, unpacking |
-| `isp/SoftIsp.*`                   | CPU ISP: per-colour LUTs (black level, WB, gain, gamma), bilinear demosaic, I420, statistics |
+| `isp/SoftIsp.*`                   | CPU ISP: black level, lens shading, WB, gain, demosaic, CCM, tone curve, I420, sharpening, chroma denoise, statistics |
+| `isp/IspTuning.*`                 | Tuning files of the software ISP, sensor gain models |
+| `isp/ThreadPool.*`                | Worker threads the ISP spreads its bands over |
 | `isp/Isp3A.*`                     | Gray world AWB, AE on sensor exposure / analogue gain, then digital gain |
 | `flash/FlashLed.*`                | One flash LED: LED class device (sysfs) or V4L2 flash sub-device; listing flash LEDs |
 | `flash/Flash.*`                   | A camera's flash: torch state and levels, taken over by the open session, torch status listener |

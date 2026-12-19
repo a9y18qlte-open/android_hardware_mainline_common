@@ -51,14 +51,14 @@ bool SameInterval(const Fraction& a, const Fraction& b) {
 
 CaptureStream::CaptureStream(std::unique_ptr<VideoDevice> device,
                              std::unique_ptr<PipelineController> pipeline,
-                             std::optional<int> black_level)
+                             IspTuning tuning)
     : device_(std::move(device)),
       pipeline_(std::move(pipeline)),
       sensor_(pipeline_ != nullptr ? pipeline_->sensor()
                                    : static_cast<ControlDevice*>(device_.get())),
       controls_(sensor_),
-      isp_(black_level),
-      isp_3a_(sensor_) {}
+      isp_(std::move(tuning)),
+      isp_3a_(sensor_, isp_.tuning().gain_model) {}
 
 CaptureStream::~CaptureStream() {
     Stop();

@@ -82,6 +82,9 @@ struct Properties {
         // Black level of a raw Bayer sensor, in its bit depth (e.g. 64 of
         // 1023 at 10 bit) for the software ISP.
         std::optional<int> black_level;
+        // Tuning file of the software ISP (see isp/IspTuning.h), an absolute
+        // path. Its black level gives way to black_level.
+        std::optional<std::string> tuning;
     };
 
     static Properties Load();

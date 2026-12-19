@@ -55,6 +55,11 @@ std::optional<int> ParseBlackLevel(const std::string& value) {
     return level;
 }
 
+std::optional<std::string> ParsePath(const std::string& value) {
+    if (value.empty() || value[0] != '/') return std::nullopt;
+    return value;
+}
+
 std::optional<std::vector<std::string>> ParseLedNames(const std::string& value) {
     if (value == "none") return std::vector<std::string>{};
     std::vector<std::string> names;
@@ -135,6 +140,7 @@ Properties::DeviceProperties Properties::LoadDeviceProperties(
         Merge(&merged.advertise_rgb, prefix, "advertise_rgb", get, ParseOptionalBool);
         Merge(&merged.flash_led, prefix, "flash_led", get, ParseLedNames);
         Merge(&merged.black_level, prefix, "black_level", get, ParseBlackLevel);
+        Merge(&merged.tuning, prefix, "tuning", get, ParsePath);
     }
     return merged;
 }

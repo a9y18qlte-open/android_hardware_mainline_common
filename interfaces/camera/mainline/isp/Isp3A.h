@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "isp/IspTuning.h"
 #include "isp/SoftIsp.h"
 #include "v4l2/Controls.h"
 
@@ -35,7 +36,8 @@ class Isp3A {
 
     // `sensor` gets the exposure / gain controls; may be null, then only
     // digital gain is used.
-    explicit Isp3A(ControlDevice* sensor) : sensor_(sensor) {}
+    explicit Isp3A(ControlDevice* sensor, GainModel gain_model = {})
+        : sensor_(sensor), gain_model_(gain_model) {}
 
     // When streaming starts: reads the sensor's current exposure and gain,
     // and their ranges.
@@ -53,6 +55,7 @@ class Isp3A {
     void Expose(double ratio);
 
     ControlDevice* const sensor_;
+    const GainModel gain_model_;
     IspParams params_;
     bool ae_lock_ = false;
     bool awb_lock_ = false;

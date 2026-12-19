@@ -45,7 +45,9 @@ void Isp3A::Start() {
     for (const uint32_t id : {V4L2_CID_ANALOGUE_GAIN, V4L2_CID_GAIN}) {
         const auto range = sensor_->GetControlRange(id);
         const auto gain = sensor_->GetControl(id);
-        if (range.has_value() && gain.has_value() && range->minimum > 0) {
+        if (range.has_value() && gain.has_value() && range->maximum > range->minimum &&
+            gain_model_.Factor(range->minimum, range->minimum).has_value() &&
+            gain_model_.Factor(range->maximum, range->minimum).has_value()) {
             gain_id_ = id;
             gain_range_ = range;
             gain_ = *gain;
@@ -97,7 +99,8 @@ void Isp3A::Update(const IspStats& stats) {
 void Isp3A::Expose(double ratio) {
     // Everything relative to the minimum gain (1x).
     const double exposure = exposure_range_ ? std::max(exposure_, 1) : 1.0;
-    const double gain = gain_range_ ? static_cast<double>(gain_) / gain_range_->minimum : 1.0;
+    const double gain =
+            gain_range_ ? gain_model_.Factor(gain_, gain_range_->minimum).value_or(1.0) : 1.0;
     double target = exposure * gain * params_.digital_gain * ratio;
 
     int32_t new_exposure = exposure_;
@@ -111,14 +114,14 @@ void Isp3A::Expose(double ratio) {
     }
     int32_t new_gain = gain_;
     if (gain_range_) {
-        const double factor = std::clamp(
-                target, 1.0, static_cast<double>(gain_range_->maximum) / gain_range_->minimum);
+        const int32_t minimum = gain_range_->minimum;
+        const double max_factor =
+                gain_model_.Factor(gain_range_->maximum, minimum).value_or(1.0);
+        const double factor = std::clamp(target, 1.0, max_factor);
         const int32_t step = std::max(gain_range_->step, 1);
-        new_gain = gain_range_->minimum +
-                   static_cast<int32_t>(std::lround((factor - 1.0) * gain_range_->minimum / step)) *
-                           step;
-        new_gain = std::clamp(new_gain, gain_range_->minimum, gain_range_->maximum);
-        target /= static_cast<double>(new_gain) / gain_range_->minimum;
+        new_gain = minimum + (gain_model_.Value(factor, minimum) - minimum) / step * step;
+        new_gain = std::clamp(new_gain, minimum, gain_range_->maximum);
+        target /= gain_model_.Factor(new_gain, minimum).value_or(1.0);
     }
     // Without sensor controls digital gain may also go below 1.
     const double min_digital = exposure_range_ || gain_range_ ? 1.0 : 1.0 / kMaxDigitalGain;
