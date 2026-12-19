@@ -314,7 +314,10 @@ Capture modes are picked as for other cameras. When a configuration has a
 still capture (BLOB) stream that needs a larger mode than the other streams,
 those run from the smaller mode (usually binned), and requests with a BLOB
 output switch to the larger one; the exposure carries over, scaled by the
-modes' `sensitivity`. A mode is processed at half resolution when every
+modes' `sensitivity`. When it is too dark for the larger mode (AE already
+uses digital gain, and the larger mode would need more than the maximum),
+still captures stay in the smaller mode, processed at full resolution and
+scaled up. A mode is processed at half resolution when every
 output it serves, cropped to its aspect ratio, is at most 10% larger than
 half the frame.
 

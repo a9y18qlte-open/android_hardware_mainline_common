@@ -50,6 +50,9 @@ class CaptureStream {
     // Applies the settings of a request, (re)starting streaming if needed
     // (e.g. the frame interval or the capture mode has to change). The
     // exposure carries over a mode change, scaled by the modes' sensitivity.
+    // Still captures stay in the preview mode (at full resolution) when it
+    // is too dark for the still mode, i.e. it would need more than the
+    // maximum digital gain.
     ::android::base::Result<void> Prepare(const RequestSettings& settings, bool still = false);
 
     // Waits for the next usable frame and converts it into `image`. Returns

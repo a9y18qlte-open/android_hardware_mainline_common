@@ -82,7 +82,19 @@ Size CaptureStream::size() const {
 }
 
 Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still) {
-    const CapturePlan& plan = still && still_.has_value() ? *still_ : preview_;
+    CapturePlan plan = still && still_.has_value() ? *still_ : preview_;
+    if (still && still_.has_value() && raw_ && device_->IsStreaming() &&
+        mode_.size == preview_.mode.size && mode_.fourcc == preview_.mode.fourcc) {
+        // Too dark for the still mode: AE already uses digital gain, which
+        // the still mode would need more of than there is.
+        const IspTuning& tuning = isp_.tuning();
+        const double ratio =
+                tuning.Sensitivity(preview_.mode.size.width, preview_.mode.size.height) /
+                tuning.Sensitivity(still_->mode.size.width, still_->mode.size.height);
+        if (isp_3a_.params().digital_gain * ratio > Isp3A::kMaxDigitalGain) {
+            plan = {preview_.mode, false};
+        }
+    }
     if (plan.mode.fourcc != mode_.fourcc || plan.mode.size != mode_.size) {
         if (raw_ && device_->IsStreaming()) {
             carried_exposure_ = isp_3a_.TotalExposure() *
