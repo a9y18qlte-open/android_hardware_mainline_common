@@ -196,6 +196,7 @@ TEST(IspTuningTest, Parse) {
             "sharpen 0.5 3\n"
             "chroma_denoise 2\n"
             "sensitivity 2880 2154 2.04\n"
+            "af_range 100 600\n"
             "unknown 1\n",
             "test");
     ASSERT_TRUE(tuning.has_value());
@@ -213,6 +214,9 @@ TEST(IspTuningTest, Parse) {
     EXPECT_EQ(tuning->chroma_denoise, 2);
     EXPECT_DOUBLE_EQ(tuning->Sensitivity(2880, 2154), 2.04);
     EXPECT_DOUBLE_EQ(tuning->Sensitivity(5760, 4312), 1.0);
+    ASSERT_TRUE(tuning->focus_range.has_value());
+    EXPECT_EQ(tuning->focus_range->infinity, 100);
+    EXPECT_EQ(tuning->focus_range->macro, 600);
 }
 
 TEST(GainModelTest, Sony) {

@@ -135,6 +135,11 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             ok = static_cast<bool>(in >> mode.width >> mode.height >> mode.factor) &&
                  mode.width > 0 && mode.height > 0 && mode.factor > 0.0;
             if (ok) tuning.mode_sensitivity.push_back(mode);
+        } else if (key == "af_range") {
+            FocusRange range;
+            ok = static_cast<bool>(in >> range.infinity >> range.macro) &&
+                 range.infinity != range.macro;
+            if (ok) tuning.focus_range = range;
         } else {
             LOG(WARNING) << name << ":" << number << ": unknown key " << key;
             continue;

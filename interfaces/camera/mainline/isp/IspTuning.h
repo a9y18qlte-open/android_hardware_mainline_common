@@ -49,6 +49,13 @@ struct ModeSensitivity {
     double factor = 1.0;
 };
 
+// Lens positions (V4L2_CID_FOCUS_ABSOLUTE) of a camera module's voice coil
+// lens: focused at infinity and at the minimum focus distance.
+struct FocusRange {
+    int32_t infinity = 0;
+    int32_t macro = 0;
+};
+
 // Tuning of the software ISP for one camera module. Everything is optional;
 // unset values keep the generic behaviour.
 struct IspTuning {
@@ -73,6 +80,7 @@ struct IspTuning {
     // Radius of the chroma denoise filter, in chroma samples (0 = off).
     int32_t chroma_denoise = 0;
     std::vector<ModeSensitivity> mode_sensitivity;
+    std::optional<FocusRange> focus_range;
 
     // Sensitivity of the mode of that size, 1 when not listed.
     double Sensitivity(int32_t width, int32_t height) const;
@@ -88,6 +96,7 @@ struct IspTuning {
 //   saturation <n>   contrast <n>   sharpen <amount> [threshold]
 //   chroma_denoise <radius>
 //   sensitivity <width> <height> <factor>   (one line per mode)
+//   af_range <infinity> <macro>   (lens positions)
 // Unknown keys and malformed lines are logged and skipped.
 std::optional<IspTuning> LoadIspTuning(const std::string& path);
 std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::string& name);

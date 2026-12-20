@@ -67,6 +67,7 @@ cc_library_static {
         "device/StreamPlanner.cpp",
         "flash/Flash.cpp",
         "flash/FlashLed.cpp",
+        "isp/Autofocus.cpp",
         "isp/BayerFormat.cpp",
         "isp/Isp3A.cpp",
         "isp/IspTuning.cpp",
@@ -110,6 +111,7 @@ cc_test {
     name: "camera_provider_mainline_test",
     defaults: ["android.hardware.camera.provider-service.mainline_defaults"],
     srcs: [
+        "tests/AutofocusTest.cpp",
         "tests/CameraDescriptionTest.cpp",
         "tests/CameraHwdbTest.cpp",
         "tests/CameraIdAllocatorTest.cpp",
