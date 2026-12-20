@@ -144,32 +144,33 @@ DemosaicPairFn GetDemosaicPair(const BayerFormat& bayer) {
 // levels of it, weighted by closeness (3x3 binomial in space).
 void DenoiseRow(const uint8_t* above, const uint8_t* row, const uint8_t* below, int width,
                 int threshold, uint8_t* out) {
-    auto filter = [&](int left, int x, int right) {
-        const int n[8] = {above[left], above[x], above[right], row[left],
-                          row[right],  below[left], below[x], below[right]};
-        constexpr int kSpatial[8] = {1, 2, 1, 2, 2, 1, 2, 1};
-        int lowest = n[0];
-        int highest = n[0];
-        for (int k = 1; k < 8; ++k) {
-            lowest = std::min(lowest, n[k]);
-            highest = std::max(highest, n[k]);
-        }
-        const int center = std::clamp(static_cast<int>(row[x]), lowest, highest);
-        int sum = 4 * threshold * center;
-        int weights = 4 * threshold;
-        for (int k = 0; k < 8; ++k) {
-            const int difference = n[k] - center;
-            const int weight =
-                    std::max(threshold - (difference < 0 ? -difference : difference), 0) *
-                    kSpatial[k];
-            sum += weight * n[k];
-            weights += weight;
-        }
-        return static_cast<uint8_t>((sum + weights / 2) / weights);
+    auto filter = [threshold](int a0, int a1, int a2, int r0, int r1, int r2, int b0, int b1,
+                              int b2) {
+        const int lowest = std::min(std::min(std::min(a0, a1), std::min(a2, r0)),
+                                    std::min(std::min(r2, b0), std::min(b1, b2)));
+        const int highest = std::max(std::max(std::max(a0, a1), std::max(a2, r0)),
+                                     std::max(std::max(r2, b0), std::max(b1, b2)));
+        const int center = std::min(std::max(r1, lowest), highest);
+        auto weight = [&](int n) {
+            const int difference = n - center;
+            return std::max(threshold - (difference < 0 ? -difference : difference), 0);
+        };
+        const int w0 = weight(a0), w1 = 2 * weight(a1), w2 = weight(a2), w3 = 2 * weight(r0);
+        const int w5 = 2 * weight(r2), w6 = weight(b0), w7 = 2 * weight(b1), w8 = weight(b2);
+        const int sum = 4 * threshold * center + w0 * a0 + w1 * a1 + w2 * a2 + w3 * r0 +
+                        w5 * r2 + w6 * b0 + w7 * b1 + w8 * b2;
+        const int weights = 4 * threshold + w0 + w1 + w2 + w3 + w5 + w6 + w7 + w8;
+        return static_cast<uint8_t>(static_cast<float>(sum) / static_cast<float>(weights) + 0.5f);
     };
-    out[0] = filter(0, 0, 1);
-    for (int x = 1; x < width - 1; ++x) out[x] = filter(x - 1, x, x + 1);
-    out[width - 1] = filter(width - 2, width - 1, width - 1);
+    out[0] = filter(above[0], above[0], above[1], row[0], row[0], row[1], below[0], below[0],
+                    below[1]);
+    for (int x = 1; x < width - 1; ++x) {
+        out[x] = filter(above[x - 1], above[x], above[x + 1], row[x - 1], row[x], row[x + 1],
+                        below[x - 1], below[x], below[x + 1]);
+    }
+    const int x = width - 1;
+    out[x] = filter(above[x - 1], above[x], above[x], row[x - 1], row[x], row[x], below[x - 1],
+                    below[x], below[x]);
 }
 
 }  // namespace
