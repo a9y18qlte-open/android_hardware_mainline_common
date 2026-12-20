@@ -51,6 +51,34 @@ bool SameInterval(const Fraction& a, const Fraction& b) {
            static_cast<uint64_t>(b.numerator) * a.denominator;
 }
 
+Autofocus::SceneHint BuildSceneHint(const IspStats& stats, bool ae_settled) {
+    Autofocus::SceneHint hint;
+    hint.ae_settled = ae_settled;
+    constexpr size_t kExpected = IspStats::kZoneColumns * IspStats::kZoneRows;
+    if (!stats.valid || stats.zones.size() != kExpected) return hint;
+    double mean = 0.0;
+    for (int ry = 0; ry < 3; ++ry) {
+        for (int rx = 0; rx < 4; ++rx) {
+            double sum = 0.0;
+            for (int dy = 0; dy < 4; ++dy) {
+                for (int dx = 0; dx < 4; ++dx) {
+                    const int row = ry * 4 + dy;
+                    const int col = rx * 4 + dx;
+                    sum += stats.zones[row * IspStats::kZoneColumns + col].green;
+                }
+            }
+            const double avg = sum / 16.0;
+            hint.zones[ry * 4 + rx] = avg;
+            mean += avg;
+        }
+    }
+    mean /= Autofocus::SceneHint::kZones;
+    if (mean <= 1e-6) return hint;
+    for (double& zone : hint.zones) zone /= mean;
+    hint.has_zones = true;
+    return hint;
+}
+
 }  // namespace
 
 CaptureStream::CaptureStream(std::unique_ptr<VideoDevice> device,
@@ -248,7 +276,8 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                     isp_.FocusMeasure(*format_, *frame, isp_3a_.params(), window);
             if (sharpness.has_value()) {
                 af_.Update(*sharpness, frame->timestamp_ns, interval_.ToNanoseconds(),
-                           Now(CLOCK_MONOTONIC), WindowExposed(frame->timestamp_ns, window));
+                           Now(CLOCK_MONOTONIC), WindowExposed(frame->timestamp_ns, window),
+                           BuildSceneHint(isp_.stats(), isp_3a_.ae_settled()));
                 measured = true;
             }
         }

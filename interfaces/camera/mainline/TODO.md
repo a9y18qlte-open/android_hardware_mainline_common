@@ -69,9 +69,10 @@ Quality, mostly for the phones (CAMSS + software ISP):
    temperature (one fixed matrix now); flicker (50 / 60 Hz) aware exposure;
    advertise longer minimum frame durations for raw modes where processing
    is slower than the sensor.
-4. Autofocus: lens sub-devices (VCM) through ancillary links,
-   `V4L2_CID_FOCUS_ABSOLUTE`, a contrast AF algorithm on ISP statistics, and
-   the AF modes / states / triggers. Everything is fixed focus now.
+4. Autofocus tuning: verify calm continuous AF with hill climbing on real
+   close-range scenes and add DW9808 ringing control if needed. Basic
+   contrast detection AF (VCM ancillary links, modes/states/triggers, raw
+   focus measure) is implemented and verified on rear `imx576`.
 5. Exposure compensation (`AE_COMPENSATION_RANGE` is 0 now), through the
    ISP's AE target or V4L2 exposure controls.
 6. Flash: real flash current through the LED flash class strobe

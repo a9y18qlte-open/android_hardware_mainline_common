@@ -30,6 +30,22 @@ ControlDevice* UsableLens(ControlDevice* lens) {
     return lens;
 }
 
+bool RegionChanged(const Rect& a, const Rect& b) {
+    const bool a_empty = a.width <= 0 || a.height <= 0;
+    const bool b_empty = b.width <= 0 || b.height <= 0;
+    if (a_empty != b_empty) return true;
+    if (a_empty) return false;
+    const int64_t max_w = std::max(a.width, b.width);
+    const int64_t max_h = std::max(a.height, b.height);
+    if (std::abs(a.width - b.width) * 10 >= max_w ||
+        std::abs(a.height - b.height) * 10 >= max_h) {
+        return true;
+    }
+    const int64_t dx2 = std::abs((2LL * a.x + a.width) - (2LL * b.x + b.width));
+    const int64_t dy2 = std::abs((2LL * a.y + a.height) - (2LL * b.y + b.height));
+    return dx2 * 10 >= max_w || dy2 * 10 >= max_h;
+}
+
 }  // namespace
 
 int32_t FocusMeasureScale(int32_t width) {
@@ -93,6 +109,7 @@ Autofocus::Autofocus(ControlDevice* lens, std::optional<FocusRange> range,
                      std::optional<int64_t> settle_ns)
     : lens_(UsableLens(lens)), state_(ANDROID_CONTROL_AF_STATE_INACTIVE) {
     settle_ns_ = settle_ns.value_or(kSettleNs);
+    effective_settle_ns_ = settle_ns_;
     if (lens_ == nullptr) return;
     const auto control = lens_->GetControlRange(V4L2_CID_FOCUS_ABSOLUTE);
     minimum_ = control->minimum;
@@ -125,13 +142,13 @@ void Autofocus::Apply(const Request& request, int64_t now_ns) {
         lock_after_scan_ = false;
         state_ = ANDROID_CONTROL_AF_STATE_INACTIVE;
         if (Continuous()) {
-            StartScan(now_ns);
+            StartScan(now_ns, "mode");
             state_ = ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN;
         }
-    } else if (!(request.region == region_)) {
+    } else if (RegionChanged(request.region, region_)) {
         region_ = request.region;
         if (Continuous() && !locked_ && !lock_after_scan_) {
-            StartScan(now_ns);
+            StartScan(now_ns, "region");
             state_ = ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN;
         }
     }
@@ -140,7 +157,7 @@ void Autofocus::Apply(const Request& request, int64_t now_ns) {
         case ANDROID_CONTROL_AF_MODE_AUTO:
         case ANDROID_CONTROL_AF_MODE_MACRO:
             if (request.trigger == ANDROID_CONTROL_AF_TRIGGER_START) {
-                StartScan(now_ns);
+                StartScan(now_ns, "trigger");
                 state_ = ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN;
             } else if (request.trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL) {
                 StopScan();
@@ -166,7 +183,11 @@ void Autofocus::Apply(const Request& request, int64_t now_ns) {
                 lock_after_scan_ = false;
                 state_ = ANDROID_CONTROL_AF_STATE_INACTIVE;
                 cancelled_ = true;
-                StartScan(now_ns);
+                if (focused_) {
+                    StartHillClimb(now_ns, "cancel");
+                } else {
+                    StartScan(now_ns, "cancel");
+                }
             }
             break;
         default:
@@ -179,19 +200,17 @@ void Autofocus::Apply(const Request& request, int64_t now_ns) {
 }
 
 void Autofocus::Update(double sharpness, int64_t frame_ns, int64_t interval_ns, int64_t now_ns,
-                       std::optional<int64_t> window_exposed_ns) {
+                       std::optional<int64_t> window_exposed_ns, const SceneHint& scene) {
     if (lens_ == nullptr) return;
     if (moving() && Continuous() && !cancelled_ &&
         state_ == ANDROID_CONTROL_AF_STATE_INACTIVE) {
         state_ = ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN;
     }
-    // Whether the frame may end before it started is unknown: it has to
-    // start a whole frame after the lens settled.
     if (window_exposed_ns.has_value()) {
-        if (*window_exposed_ns < moved_ns_ + settle_ns_) return;
+        if (*window_exposed_ns < moved_ns_ + effective_settle_ns_) return;
     } else {
         const int64_t start_ns = frame_ns > 0 ? frame_ns : now_ns - interval_ns;
-        if (start_ns < moved_ns_ + settle_ns_ + interval_ns) return;
+        if (start_ns < moved_ns_ + effective_settle_ns_ + interval_ns) return;
     }
 
     switch (phase_) {
@@ -236,9 +255,12 @@ void Autofocus::Update(double sharpness, int64_t frame_ns, int64_t interval_ns, 
             samples_.push_back({position_, sharpness});
             Step(now_ns);
             break;
+        case Phase::kClimb:
+            StepClimb(sharpness, now_ns);
+            break;
         case Phase::kFocused:
         case Phase::kChanged:
-            Monitor(sharpness, now_ns);
+            Monitor(sharpness, scene, now_ns);
             break;
         case Phase::kIdle:
             break;
@@ -252,10 +274,8 @@ float Autofocus::distance() const {
     return std::clamp(share, 0.0f, 1.0f) * kMacroDiopters;
 }
 
-void Autofocus::StartScan(int64_t now_ns) {
+void Autofocus::StartScan(int64_t now_ns, const char* reason) {
     const int32_t span = range_.macro - range_.infinity;
-    // A little beyond both ends: gravity shifts the lens with the
-    // orientation of the camera.
     const int32_t first = std::clamp(range_.infinity - span / 10, minimum_, maximum_);
     const int32_t last = std::clamp(range_.macro + span / 10, minimum_, maximum_);
     const int32_t step = (last - first) / kCoarseSteps;
@@ -274,7 +294,124 @@ void Autofocus::StartScan(int64_t now_ns) {
     focused_ = false;
     reference_.reset();
     phase_ = Phase::kCoarse;
+    LOG(DEBUG) << "scan start: " << reason;
     Step(now_ns);
+}
+
+void Autofocus::StartHillClimb(int64_t now_ns, const char* reason) {
+    if (position_ < 0) {
+        StartScan(now_ns, reason);
+        return;
+    }
+    const int32_t span = std::abs(range_.macro - range_.infinity);
+    climb_min_ = std::clamp(std::min(range_.infinity, range_.macro) - span / 10, minimum_, maximum_);
+    climb_max_ = std::clamp(std::max(range_.infinity, range_.macro) + span / 10, minimum_, maximum_);
+    climb_step_ = std::max(1, span / (2 * kCoarseSteps));
+    climb_origin_ = std::clamp(position_, climb_min_, climb_max_);
+    climb_dir_ = 0;
+    climb_pos_ = climb_origin_;
+
+    targets_.clear();
+    targets_.push_back(climb_origin_);
+    const int32_t minus = std::clamp(climb_origin_ - climb_step_, climb_min_, climb_max_);
+    const int32_t plus = std::clamp(climb_origin_ + climb_step_, climb_min_, climb_max_);
+    if (minus != climb_origin_) targets_.push_back(minus);
+    if (plus != climb_origin_ && plus != minus) targets_.push_back(plus);
+
+    next_target_ = 0;
+    samples_.clear();
+    drops_ = 0;
+    reference_.reset();
+    phase_ = Phase::kClimb;
+    LOG(DEBUG) << "climb start: " << reason << " origin=" << climb_origin_
+               << " step=" << climb_step_;
+    Move(targets_[next_target_++], now_ns);
+}
+
+void Autofocus::StepClimb(double sharpness, int64_t now_ns) {
+    samples_.push_back({position_, sharpness});
+    if (climb_dir_ == 0) {
+        if (next_target_ < targets_.size()) {
+            Move(targets_[next_target_++], now_ns);
+            return;
+        }
+        double s0 = 0.0;
+        double sm = 0.0;
+        double sp = 0.0;
+        bool has_minus = false;
+        bool has_plus = false;
+        double s_max = 0.0;
+        double s_min = 0.0;
+        for (const auto& sample : samples_) {
+            if (sample.position == climb_origin_) {
+                s0 = sample.sharpness;
+            } else if (sample.position < climb_origin_) {
+                sm = sample.sharpness;
+                has_minus = true;
+            } else {
+                sp = sample.sharpness;
+                has_plus = true;
+            }
+            s_max = std::max(s_max, sample.sharpness);
+            s_min = (s_min == 0.0) ? sample.sharpness : std::min(s_min, sample.sharpness);
+        }
+        if (s_max < kMinSharpness || s_max < kClimbMinGradient * s_min) {
+            StartScan(now_ns, "climb-escalate");
+            return;
+        }
+        const bool peak_at_origin = (!has_minus || s0 >= sm) && (!has_plus || s0 >= sp);
+        if (peak_at_origin) {
+            int32_t peak = PeakPosition(climb_origin_);
+            if (std::abs(peak - climb_origin_) <= std::max(1, climb_step_ / 2)) {
+                peak = climb_origin_;
+            }
+            FinishClimb(peak, s0, s_min, now_ns);
+            return;
+        }
+        climb_dir_ = (has_plus && (!has_minus || sp >= sm)) ? climb_step_ : -climb_step_;
+        climb_pos_ = climb_origin_ + climb_dir_;
+        drops_ = 0;
+        const int32_t next = std::clamp(climb_pos_ + climb_dir_, climb_min_, climb_max_);
+        if (next == climb_pos_) {
+            FinishClimb(climb_pos_, s_max, s_min, now_ns);
+            return;
+        }
+        climb_pos_ = next;
+        Move(climb_pos_, now_ns);
+        return;
+    }
+
+    double best = 0.0;
+    double dullest = 0.0;
+    int32_t best_pos = position_;
+    for (const auto& sample : samples_) {
+        if (sample.sharpness > best) {
+            best = sample.sharpness;
+            best_pos = sample.position;
+        }
+        if (dullest == 0.0 || sample.sharpness < dullest) dullest = sample.sharpness;
+    }
+    if (sharpness >= best) {
+        drops_ = 0;
+    } else if (sharpness < kPeakFall * best) {
+        drops_ = 2;
+    } else if (sharpness < kPeakDrop * best) {
+        ++drops_;
+    } else {
+        drops_ = 0;
+    }
+    const int32_t next = std::clamp(climb_pos_ + climb_dir_, climb_min_, climb_max_);
+    if (drops_ >= 2 || next == climb_pos_) {
+        const bool at_edge = best_pos == climb_min_ || best_pos == climb_max_;
+        if (best < kMinSharpness || (at_edge && best < kClimbMinGradient * dullest)) {
+            StartScan(now_ns, "climb-escalate");
+            return;
+        }
+        FinishClimb(PeakPosition(best_pos), best, dullest, now_ns);
+        return;
+    }
+    climb_pos_ = next;
+    Move(climb_pos_, now_ns);
 }
 
 void Autofocus::StopScan() {
@@ -287,6 +424,41 @@ void Autofocus::Step(int64_t now_ns) {
     } else if (phase_ == Phase::kFine || targets_.empty()) {
         FinishScan(now_ns);
     }
+}
+
+void Autofocus::FinishFocus(int64_t now_ns) {
+    phase_ = Phase::kFocused;
+    focused_ns_ = now_ns;
+    reference_.reset();
+    ref_sum_ = 0.0;
+    ref_count_ = 0;
+    ref_zones_sum_.fill(0.0);
+    ref_zones_count_ = 0;
+    has_ref_zones_ = false;
+    ae_holdoff_ = 0;
+    count_ = 0;
+
+    if (!Continuous()) {
+        state_ = focused_ ? ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED
+                          : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+    } else if (lock_after_scan_ || locked_) {
+        lock_after_scan_ = false;
+        locked_ = true;
+        state_ = focused_ ? ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED
+                          : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+    } else {
+        state_ = focused_ ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED
+                          : ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED;
+    }
+}
+
+void Autofocus::FinishClimb(int32_t position, double best, double dullest, int64_t now_ns) {
+    focused_ = true;
+    LOG(DEBUG) << "climb: " << samples_.size() << " positions, best " << position << " ("
+               << best << " vs " << dullest << ")";
+    Move(position, now_ns);
+    effective_settle_ns_ = std::max(effective_settle_ns_, 2 * settle_ns_);
+    FinishFocus(now_ns);
 }
 
 void Autofocus::FinishScan(int64_t now_ns) {
@@ -309,22 +481,8 @@ void Autofocus::FinishScan(int64_t now_ns) {
     LOG(DEBUG) << "scan: " << samples_.size() << " positions, best " << position << " ("
                << best << " vs " << dullest << ")" << (focused_ ? "" : ", no peak");
     Move(position, now_ns);
-    phase_ = Phase::kFocused;
-    reference_.reset();
-    count_ = 0;
-
-    if (!Continuous()) {
-        state_ = focused_ ? ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED
-                          : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
-    } else if (lock_after_scan_ || locked_) {
-        lock_after_scan_ = false;
-        locked_ = true;
-        state_ = focused_ ? ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED
-                          : ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
-    } else {
-        state_ = focused_ ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED
-                          : ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED;
-    }
+    effective_settle_ns_ = std::max(effective_settle_ns_, 2 * settle_ns_);
+    FinishFocus(now_ns);
 }
 
 int32_t Autofocus::PeakPosition(int32_t best) const {
@@ -356,33 +514,108 @@ int32_t Autofocus::PeakPosition(int32_t best) const {
     return best + static_cast<int32_t>(std::lround(vertex));
 }
 
-void Autofocus::Monitor(double sharpness, int64_t now_ns) {
+void Autofocus::Monitor(double sharpness, const SceneHint& scene, int64_t now_ns) {
     if (!Continuous() || locked_) return;
-    if (phase_ == Phase::kFocused) {
-        if (!reference_.has_value()) {
-            reference_ = sharpness;
+    if (!scene.ae_settled) {
+        ae_holdoff_ = kAeHoldoffFrames;
+        count_ = 0;
+        return;
+    }
+    if (ae_holdoff_ > 0) {
+        --ae_holdoff_;
+        count_ = 0;
+        return;
+    }
+    if (!reference_.has_value()) {
+        ref_sum_ += sharpness;
+        if (scene.has_zones) {
+            for (int i = 0; i < SceneHint::kZones; ++i) ref_zones_sum_[i] += scene.zones[i];
+            ++ref_zones_count_;
+        }
+        if (++ref_count_ >= kRefFrames) {
+            reference_ = ref_sum_ / ref_count_;
+            if (ref_zones_count_ > 0) {
+                for (int i = 0; i < SceneHint::kZones; ++i) {
+                    ref_zones_[i] = ref_zones_sum_[i] / ref_zones_count_;
+                }
+                has_ref_zones_ = true;
+            }
             count_ = 0;
+            LOG(VERBOSE) << "monitor ref: " << *reference_ << " zones=" << has_ref_zones_;
+        }
+        return;
+    }
+
+    const bool compare_zones = scene.has_zones && has_ref_zones_;
+    double zone_diff = 0.0;
+    if (compare_zones) {
+        for (int i = 0; i < SceneHint::kZones; ++i) {
+            zone_diff += std::abs(scene.zones[i] - ref_zones_[i]);
+        }
+        zone_diff /= SceneHint::kZones;
+    }
+
+    if (phase_ == Phase::kFocused) {
+        if (focused_) {
+            if (sharpness >= *reference_) {
+                count_ = 0;
+                *reference_ += (sharpness - *reference_) * 0.2;
+                if (compare_zones) {
+                    for (int i = 0; i < SceneHint::kZones; ++i) {
+                        ref_zones_[i] += (scene.zones[i] - ref_zones_[i]) * 0.1;
+                    }
+                }
+                return;
+            }
+            const double drop = 1.0 - sharpness / std::max(*reference_, 1e-9);
+            const bool triggered =
+                    compare_zones
+                            ? ((zone_diff >= kSceneChange && drop > kChangedRatio) ||
+                               drop > kStillDropRatio)
+                            : (drop > kChangedRatio);
+            if (triggered) {
+                if (++count_ >= kChangedFrames) {
+                    phase_ = Phase::kChanged;
+                    count_ = 0;
+                    last_ = sharpness;
+                    LOG(VERBOSE) << "monitor: changed drop=" << drop << " zdiff=" << zone_diff;
+                }
+            } else {
+                count_ = 0;
+            }
             return;
         }
-        const double change = std::abs(sharpness / std::max(*reference_, 1e-9) - 1.0);
-        if (change > kChangedRatio) {
+        const bool detail_appeared =
+                sharpness >= kMinSharpness && sharpness > *reference_ * (1.0 + kChangedRatio);
+        const bool scene_shifted = compare_zones && zone_diff >= kSceneChange;
+        if (detail_appeared || scene_shifted) {
             if (++count_ >= kChangedFrames) {
                 phase_ = Phase::kChanged;
                 count_ = 0;
                 last_ = sharpness;
+                LOG(VERBOSE) << "monitor: unfocused changed s=" << sharpness
+                             << " zdiff=" << zone_diff;
             }
         } else {
             count_ = 0;
-            *reference_ += (sharpness - *reference_) * 0.1;
         }
         return;
     }
-    // Phase::kChanged: wait for the scene to settle.
+
+    if (focused_ && 1.0 - sharpness / std::max(*reference_, 1e-9) < kChangedRatio * 0.5) {
+        phase_ = Phase::kFocused;
+        count_ = 0;
+        return;
+    }
     const double change = std::abs(sharpness / std::max(last_, 1e-9) - 1.0);
     count_ = change < kSettledChange ? count_ + 1 : 0;
     last_ = sharpness;
-    if (count_ >= kSettledFrames) {
-        StartScan(now_ns);
+    if (count_ >= kSettledFrames && now_ns - focused_ns_ >= kMinRescanIntervalNs) {
+        if (focused_) {
+            StartHillClimb(now_ns, "monitor-climb");
+        } else {
+            StartScan(now_ns, "monitor-full");
+        }
         state_ = ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN;
     }
 }
@@ -391,6 +624,14 @@ void Autofocus::Move(int32_t position, int64_t now_ns) {
     position = std::clamp(position, minimum_, maximum_);
     if (position == position_) return;
     if (!lens_->SetControl(V4L2_CID_FOCUS_ABSOLUTE, position)) return;
+    const int32_t delta = position_ >= 0 ? std::abs(position - position_) : 0;
+    const int32_t coarse_step = std::max(1, std::abs(range_.macro - range_.infinity) / kCoarseSteps);
+    if (delta > coarse_step) {
+        const int64_t scaled = settle_ns_ + settle_ns_ * (delta - coarse_step) / coarse_step;
+        effective_settle_ns_ = std::min(scaled, std::max(3 * settle_ns_, int64_t{30'000'000}));
+    } else {
+        effective_settle_ns_ = settle_ns_;
+    }
     position_ = position;
     moved_ns_ = now_ns;
     LOG(VERBOSE) << "lens at " << position;

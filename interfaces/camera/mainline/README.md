@@ -218,7 +218,12 @@ Everything is derived from what the capture node offers:
 * AE target fps ranges: a fixed range for every frame rate the device offers,
   plus a variable one from 15 fps up.
 * Digital zoom up to 4x, center crop only.
-* Fixed focus, no manual sensor or post processing controls.
+* Contrast detection autofocus (`AUTO`, `MACRO`, `CONTINUOUS_PICTURE`,
+  `CONTINUOUS_VIDEO` and manual focus distance in `OFF`) when the sensor has
+  a lens sub-device linked in the media graph. Passive continuous AF waits for
+  AE to settle and uses a multi-frame reference, asymmetric drop detection
+  with scene-change gating, a rescan cooldown, and local hill climbing before
+  falling back to a full sweep. No manual sensor or post processing controls.
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
   the AE modes `ON_AUTO_FLASH` and `ON_ALWAYS_FLASH`, and torch strength
   levels when the LEDs have more than one.

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -55,17 +56,30 @@ class Autofocus {
     // A peak below this sharpness is blur from outside the window on a
     // featureless one: unfocused.
     static constexpr double kMinSharpness = 0.005;
-    // Continuous AF: the scene changed when the sharpness differs by this
-    // much for kChangedFrames frames, and settled when it then changes by
-    // less than kSettledChange for kSettledFrames frames.
+    // Continuous AF: the scene changed when sharpness drops past
+    // kChangedRatio (with a scene change) or kStillDropRatio (without) for
+    // kChangedFrames frames, and settled after kSettledFrames calmer frames.
     static constexpr double kChangedRatio = 0.3;
-    static constexpr int kChangedFrames = 6;
+    static constexpr double kStillDropRatio = 0.45;
+    static constexpr double kSceneChange = 0.15;
+    static constexpr double kClimbMinGradient = 1.05;
+    static constexpr int kChangedFrames = 8;
     static constexpr double kSettledChange = 0.1;
-    static constexpr int kSettledFrames = 4;
+    static constexpr int kSettledFrames = 5;
+    static constexpr int kRefFrames = 3;
+    static constexpr int kAeHoldoffFrames = 2;
+    static constexpr int64_t kMinRescanIntervalNs = 800'000'000;
     // Time the lens takes to settle after a move, unless the tuning says.
     static constexpr int64_t kSettleNs = 15'000'000;
     // Focus distance of the macro position, in diopters.
     static constexpr float kMacroDiopters = 10.0f;
+
+    struct SceneHint {
+        bool ae_settled = true;
+        static constexpr int kZones = 12;
+        std::array<double, kZones> zones{};
+        bool has_zones = false;
+    };
 
     struct Request {
         // ANDROID_CONTROL_AF_MODE / AF_TRIGGER.
@@ -94,18 +108,24 @@ class Autofocus {
     // window started its exposure; the lens has to have settled by then.
     // Otherwise the frame has to start a whole frame after that.
     void Update(double sharpness, int64_t frame_ns, int64_t interval_ns, int64_t now_ns,
-                std::optional<int64_t> window_exposed_ns = std::nullopt);
+                std::optional<int64_t> window_exposed_ns, const SceneHint& scene);
+    void Update(double sharpness, int64_t frame_ns, int64_t interval_ns, int64_t now_ns,
+                std::optional<int64_t> window_exposed_ns = std::nullopt) {
+        Update(sharpness, frame_ns, interval_ns, now_ns, window_exposed_ns, SceneHint{});
+    }
 
     // ANDROID_CONTROL_AF_STATE.
     uint8_t state() const { return state_; }
     // The lens is moving (scanning).
-    bool moving() const { return phase_ == Phase::kCoarse || phase_ == Phase::kFine; }
+    bool moving() const {
+        return phase_ == Phase::kCoarse || phase_ == Phase::kFine || phase_ == Phase::kClimb;
+    }
     // ANDROID_LENS_FOCUS_DISTANCE of the current position, in diopters.
     float distance() const;
     int32_t position() const { return position_; }
 
   private:
-    enum class Phase { kIdle, kCoarse, kFine, kFocused, kChanged };
+    enum class Phase { kIdle, kCoarse, kFine, kClimb, kFocused, kChanged };
 
     struct Sample {
         int32_t position = 0;
@@ -113,16 +133,20 @@ class Autofocus {
     };
 
     bool Continuous() const;
-    void StartScan(int64_t now_ns);
+    void StartScan(int64_t now_ns, const char* reason);
+    void StartHillClimb(int64_t now_ns, const char* reason);
     void StopScan();
     void Move(int32_t position, int64_t now_ns);
     // Measures the next position of the scan, or ends it.
     void Step(int64_t now_ns);
+    void StepClimb(double sharpness, int64_t now_ns);
     void FinishScan(int64_t now_ns);
+    void FinishClimb(int32_t position, double best, double dullest, int64_t now_ns);
+    void FinishFocus(int64_t now_ns);
     // Lens position of the top of the sharpness curve around the best
     // sampled one.
     int32_t PeakPosition(int32_t best) const;
-    void Monitor(double sharpness, int64_t now_ns);
+    void Monitor(double sharpness, const SceneHint& scene, int64_t now_ns);
     int32_t ToPosition(float diopters) const;
 
     ControlDevice* const lens_;
@@ -130,6 +154,7 @@ class Autofocus {
     int32_t maximum_ = 0;
     FocusRange range_;
     int64_t settle_ns_ = kSettleNs;
+    int64_t effective_settle_ns_ = kSettleNs;
 
     uint8_t mode_ = 0;
     uint8_t state_ = 0;
@@ -145,13 +170,28 @@ class Autofocus {
 
     int32_t position_ = -1;
     int64_t moved_ns_ = 0;
+    int64_t focused_ns_ = 0;
     std::vector<int32_t> targets_;
     size_t next_target_ = 0;
     std::vector<Sample> samples_;
     int drops_ = 0;
 
+    int32_t climb_origin_ = 0;
+    int32_t climb_step_ = 1;
+    int32_t climb_dir_ = 0;
+    int32_t climb_min_ = 0;
+    int32_t climb_max_ = 0;
+    int32_t climb_pos_ = 0;
+
     // Continuous monitoring after a scan.
     std::optional<double> reference_;
+    double ref_sum_ = 0.0;
+    int ref_count_ = 0;
+    std::array<double, SceneHint::kZones> ref_zones_{};
+    std::array<double, SceneHint::kZones> ref_zones_sum_{};
+    int ref_zones_count_ = 0;
+    bool has_ref_zones_ = false;
+    int ae_holdoff_ = 0;
     double last_ = 0.0;
     int count_ = 0;
 };
