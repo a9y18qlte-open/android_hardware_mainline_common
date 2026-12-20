@@ -11,6 +11,10 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include <android-base/logging.h>
 
 namespace aidl::android::hardware::camera::mainline {
@@ -145,6 +149,79 @@ DemosaicPairFn GetDemosaicPair(const BayerFormat& bayer) {
     }
 }
 
+#if defined(__aarch64__)
+// DenoiseRow on 16 samples at a time from x = 1; returns the first sample
+// left for the scalar code. Needs threshold <= 64.
+int DenoiseRowNeon(const uint8_t* above, const uint8_t* row, const uint8_t* below, int width,
+                   int threshold, uint8_t* out) {
+    const uint8x16_t limit = vdupq_n_u8(static_cast<uint8_t>(threshold));
+    const uint16_t center_weight = static_cast<uint16_t>(4 * threshold);
+    const uint16x8_t base = vdupq_n_u16(center_weight);
+    const float32x4_t half = vdupq_n_f32(0.5f);
+    auto divide = [half](uint32x4_t sum, uint32x4_t weights) {
+        const float32x4_t q = vaddq_f32(vdivq_f32(vcvtq_f32_u32(sum), vcvtq_f32_u32(weights)), half);
+        return vmovn_u32(vcvtq_u32_f32(q));
+    };
+    int x = 1;
+    for (; x + 16 <= width - 1; x += 16) {
+        const uint8x16_t a0 = vld1q_u8(above + x - 1), a1 = vld1q_u8(above + x),
+                         a2 = vld1q_u8(above + x + 1);
+        const uint8x16_t r0 = vld1q_u8(row + x - 1), r1 = vld1q_u8(row + x),
+                         r2 = vld1q_u8(row + x + 1);
+        const uint8x16_t b0 = vld1q_u8(below + x - 1), b1 = vld1q_u8(below + x),
+                         b2 = vld1q_u8(below + x + 1);
+        const uint8x16_t lowest = vminq_u8(vminq_u8(vminq_u8(a0, a1), vminq_u8(a2, r0)),
+                                           vminq_u8(vminq_u8(r2, b0), vminq_u8(b1, b2)));
+        const uint8x16_t highest = vmaxq_u8(vmaxq_u8(vmaxq_u8(a0, a1), vmaxq_u8(a2, r0)),
+                                            vmaxq_u8(vmaxq_u8(r2, b0), vmaxq_u8(b1, b2)));
+        const uint8x16_t c = vminq_u8(vmaxq_u8(r1, lowest), highest);
+        auto weight = [&](uint8x16_t n) { return vqsubq_u8(limit, vabdq_u8(n, c)); };
+        const uint8x16_t w0 = weight(a0), w1 = vshlq_n_u8(weight(a1), 1), w2 = weight(a2);
+        const uint8x16_t w3 = vshlq_n_u8(weight(r0), 1), w5 = vshlq_n_u8(weight(r2), 1);
+        const uint8x16_t w6 = weight(b0), w7 = vshlq_n_u8(weight(b1), 1), w8 = weight(b2);
+
+        const uint16x8_t c_lo = vmull_u8(vget_low_u8(c), vdup_n_u8(1));
+        const uint16x8_t c_hi = vmull_high_u8(c, vdupq_n_u8(1));
+        uint16x8_t p_lo[5], p_hi[5];
+        p_lo[0] = vmulq_n_u16(c_lo, center_weight);
+        p_hi[0] = vmulq_n_u16(c_hi, center_weight);
+        p_lo[1] = vmlal_u8(vmull_u8(vget_low_u8(w0), vget_low_u8(a0)), vget_low_u8(w1),
+                           vget_low_u8(a1));
+        p_hi[1] = vmlal_high_u8(vmull_high_u8(w0, a0), w1, a1);
+        p_lo[2] = vmlal_u8(vmull_u8(vget_low_u8(w2), vget_low_u8(a2)), vget_low_u8(w3),
+                           vget_low_u8(r0));
+        p_hi[2] = vmlal_high_u8(vmull_high_u8(w2, a2), w3, r0);
+        p_lo[3] = vmlal_u8(vmull_u8(vget_low_u8(w5), vget_low_u8(r2)), vget_low_u8(w6),
+                           vget_low_u8(b0));
+        p_hi[3] = vmlal_high_u8(vmull_high_u8(w5, r2), w6, b0);
+        p_lo[4] = vmlal_u8(vmull_u8(vget_low_u8(w7), vget_low_u8(b1)), vget_low_u8(w8),
+                           vget_low_u8(b2));
+        p_hi[4] = vmlal_high_u8(vmull_high_u8(w7, b1), w8, b2);
+        uint32x4_t s0 = vmovl_u16(vget_low_u16(p_lo[0])), s1 = vmovl_high_u16(p_lo[0]);
+        uint32x4_t s2 = vmovl_u16(vget_low_u16(p_hi[0])), s3 = vmovl_high_u16(p_hi[0]);
+        for (int i = 1; i < 5; ++i) {
+            s0 = vaddw_u16(s0, vget_low_u16(p_lo[i]));
+            s1 = vaddw_high_u16(s1, p_lo[i]);
+            s2 = vaddw_u16(s2, vget_low_u16(p_hi[i]));
+            s3 = vaddw_high_u16(s3, p_hi[i]);
+        }
+
+        uint16x8_t n_lo = vaddw_u8(base, vget_low_u8(w0));
+        uint16x8_t n_hi = vaddw_high_u8(base, w0);
+        for (const uint8x16_t w : {w1, w2, w3, w5, w6, w7, w8}) {
+            n_lo = vaddw_u8(n_lo, vget_low_u8(w));
+            n_hi = vaddw_high_u8(n_hi, w);
+        }
+        const uint16x8_t q_lo = vcombine_u16(divide(s0, vmovl_u16(vget_low_u16(n_lo))),
+                                             divide(s1, vmovl_high_u16(n_lo)));
+        const uint16x8_t q_hi = vcombine_u16(divide(s2, vmovl_u16(vget_low_u16(n_hi))),
+                                             divide(s3, vmovl_high_u16(n_hi)));
+        vst1q_u8(out + x, vcombine_u8(vmovn_u16(q_lo), vmovn_u16(q_hi)));
+    }
+    return x;
+}
+#endif
+
 // One row of the edge preserving luma denoise: each sample clamped to the
 // range of its 8 neighbours, then averaged with those within `threshold`
 // levels of it, weighted by closeness (3x3 binomial in space).
@@ -170,7 +247,11 @@ void DenoiseRow(const uint8_t* above, const uint8_t* row, const uint8_t* below, 
     };
     out[0] = filter(above[0], above[0], above[1], row[0], row[0], row[1], below[0], below[0],
                     below[1]);
-    for (int x = 1; x < width - 1; ++x) {
+    int start = 1;
+#if defined(__aarch64__)
+    if (threshold <= 64) start = DenoiseRowNeon(above, row, below, width, threshold, out);
+#endif
+    for (int x = start; x < width - 1; ++x) {
         out[x] = filter(above[x - 1], above[x], above[x + 1], row[x - 1], row[x], row[x + 1],
                         below[x - 1], below[x], below[x + 1]);
     }
