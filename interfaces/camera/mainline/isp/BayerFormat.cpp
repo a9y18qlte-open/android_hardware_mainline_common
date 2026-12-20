@@ -7,6 +7,10 @@
 
 #include <linux/videodev2.h>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace aidl::android::hardware::camera::mainline {
 
 namespace {
@@ -110,6 +114,27 @@ void UnpackBayerRow(const BayerFormat& format, const uint8_t* src, uint32_t widt
             // of each (first sample in the lowest bits).
             {
                 uint32_t x = 0;
+#if defined(__aarch64__)
+                static const uint8_t kHigh[16] = {0, 1, 2, 3, 5, 6, 7, 8,
+                                                  10, 11, 12, 13, 27, 28, 29, 30};
+                static const uint8_t kLow[16] = {4, 4, 4, 4, 9, 9, 9, 9,
+                                                 14, 14, 14, 14, 31, 31, 31, 31};
+                static const int8_t kShift[16] = {0, -2, -4, -6, 0, -2, -4, -6,
+                                                  0, -2, -4, -6, 0, -2, -4, -6};
+                const uint8x16_t high_index = vld1q_u8(kHigh);
+                const uint8x16_t low_index = vld1q_u8(kLow);
+                const int8x16_t shift = vld1q_s8(kShift);
+                const uint8x16_t mask = vdupq_n_u8(3);
+                for (; x + 16 <= width; x += 16, src += 20) {
+                    const uint8x16x2_t bytes = {vld1q_u8(src), vld1q_u8(src + 4)};
+                    const uint8x16_t high = vqtbl2q_u8(bytes, high_index);
+                    const uint8x16_t low =
+                            vandq_u8(vshlq_u8(vqtbl2q_u8(bytes, low_index), shift), mask);
+                    vst1q_u16(dst + x, vaddw_u8(vshll_n_u8(vget_low_u8(high), 2),
+                                                vget_low_u8(low)));
+                    vst1q_u16(dst + x + 8, vaddw_high_u8(vshll_high_n_u8(high, 2), low));
+                }
+#endif
                 for (; x + 4 <= width; x += 4, src += 5) {
                     const uint32_t low = src[4];
                     dst[x] = static_cast<uint16_t>((src[0] << 2) | (low & 3));
