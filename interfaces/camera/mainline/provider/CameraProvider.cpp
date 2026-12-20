@@ -103,6 +103,13 @@ bool CameraProvider::Rescan() {
                       if (a.internal && a.facing != b.facing) return a.facing == Facing::kBack;
                       return a.key < b.key;
                   });
+        const auto first_front = std::find_if(added.begin(), added.end(), [](const CameraCandidate& c) {
+            return c.internal && c.facing == Facing::kFront;
+        });
+        if (first_front != added.end() && first_front - added.begin() > 1 &&
+            added.front().internal && added.front().facing == Facing::kBack) {
+            std::rotate(added.begin() + 1, first_front, first_front + 1);
+        }
         for (auto& candidate : added) {
             auto flash = candidate.flash_leds.empty() ? nullptr : Flash::Open(candidate.flash_leds);
             auto description = CameraDescription::Create(candidate, flash ? flash->max_level() : 0);

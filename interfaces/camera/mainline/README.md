@@ -158,8 +158,9 @@ registers. Set `wait_internal_count` if some internal camera probes late.
 
 An internal camera is listed at boot, faces front or back and reports the
 hardware level `LIMITED`; an external one is announced when it appears, faces
-"external" and reports the hardware level `EXTERNAL`. Back facing internal
-cameras get the lower IDs.
+"external" and reports the hardware level `EXTERNAL`. When both back and front
+internal cameras are present, the first back camera gets ID 0 and the first
+front camera gets ID 1, followed by any remaining back and front cameras.
 
 Where a camera is, is decided from the most to the least authoritative
 source:
