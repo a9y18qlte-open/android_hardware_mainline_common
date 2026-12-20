@@ -184,6 +184,8 @@ void Autofocus::Update(double sharpness, int64_t frame_ns, int64_t interval_ns, 
             for (const auto& sample : samples_) best = std::max(best, sample.sharpness);
             if (sharpness >= best) {
                 drops_ = 0;
+            } else if (sharpness < kPeakFall * best) {
+                drops_ = 2;
             } else if (sharpness < kPeakDrop * best) {
                 ++drops_;
             } else {
@@ -282,6 +284,7 @@ void Autofocus::FinishScan(int64_t now_ns) {
         if (dullest == 0.0 || sample.sharpness < dullest) dullest = sample.sharpness;
     }
     focused_ = best >= kMinSharpness && best >= kMinContrast * dullest;
+    if (focused_) position = PeakPosition(position);
     if (!focused_) {
         // About a metre away: most of a scene is acceptably sharp.
         position = ToPosition(1.0f);
@@ -305,6 +308,35 @@ void Autofocus::FinishScan(int64_t now_ns) {
         state_ = focused_ ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED
                           : ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED;
     }
+}
+
+int32_t Autofocus::PeakPosition(int32_t best) const {
+    const Sample* left = nullptr;
+    const Sample* right = nullptr;
+    const Sample* top = nullptr;
+    for (const auto& sample : samples_) {
+        if (sample.position == best) {
+            top = &sample;
+        } else if (sample.position < best) {
+            if (left == nullptr || sample.position > left->position) left = &sample;
+        } else if (right == nullptr || sample.position < right->position) {
+            right = &sample;
+        }
+    }
+    if (top == nullptr || left == nullptr || right == nullptr || left->sharpness <= 0.0 ||
+        right->sharpness <= 0.0) {
+        return best;
+    }
+    const double x0 = left->position - best;
+    const double x2 = right->position - best;
+    const double y0 = std::log(left->sharpness / top->sharpness);
+    const double y2 = std::log(right->sharpness / top->sharpness);
+    // y = a x^2 + b x through (x0, y0), (0, 0), (x2, y2).
+    const double a = (y0 / x0 - y2 / x2) / (x0 - x2);
+    const double b = y0 / x0 - a * x0;
+    if (a >= 0.0) return best;
+    const double vertex = std::clamp(-b / (2 * a), x0 / 2, x2 / 2);
+    return best + static_cast<int32_t>(std::lround(vertex));
 }
 
 void Autofocus::Monitor(double sharpness, int64_t now_ns) {

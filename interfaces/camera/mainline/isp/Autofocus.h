@@ -29,15 +29,19 @@ double FocusMeasure(const I420Image& image, const Rect& window);
 //   CONTINUOUS_PICTURE, - scans whenever the scene changed and settled;
 //   CONTINUOUS_VIDEO      AF_TRIGGER_START locks.
 // A scan steps the lens from infinity towards macro until the sharpness
-// clearly dropped past a peak, then measures around the peak more finely.
+// clearly dropped past a peak, then measures around the peak more finely
+// and settles on the top of a parabola through the best position and its
+// neighbours (in log sharpness: a Gaussian).
 // Sharpness is only taken from frames that started after the lens settled.
 class Autofocus {
   public:
     // Coarse scan steps over the focus range, and fine steps per coarse one.
-    static constexpr int kCoarseSteps = 14;
-    static constexpr int kFineSteps = 3;
-    // The coarse scan ends this far below the best sharpness, twice.
+    static constexpr int kCoarseSteps = 9;
+    static constexpr int kFineSteps = 2;
+    // The coarse scan ends this far below the best sharpness, twice, or
+    // kPeakFall below it once.
     static constexpr double kPeakDrop = 0.7;
+    static constexpr double kPeakFall = 0.5;
     // A peak less than this much sharper than the dullest position is no
     // peak (flat or dark scene): unfocused.
     static constexpr double kMinContrast = 1.25;
@@ -103,6 +107,9 @@ class Autofocus {
     // Measures the next position of the scan, or ends it.
     void Step(int64_t now_ns);
     void FinishScan(int64_t now_ns);
+    // Lens position of the top of the sharpness curve around the best
+    // sampled one.
+    int32_t PeakPosition(int32_t best) const;
     void Monitor(double sharpness, int64_t now_ns);
     int32_t ToPosition(float diopters) const;
 
