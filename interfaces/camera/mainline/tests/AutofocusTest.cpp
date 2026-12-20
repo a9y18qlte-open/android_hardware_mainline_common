@@ -238,5 +238,18 @@ TEST_F(AutofocusTest, FramesBeforeTheMoveAreIgnored) {
     EXPECT_EQ(position(), first);
 }
 
+TEST_F(AutofocusTest, WindowExposedAfterTheLensSettled) {
+    Frame(ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_TRIGGER_START);
+    const int32_t first = position();
+    const int64_t moved = now_;
+    now_ += kInterval;
+    // Exposed before the lens settled.
+    af_.Update(Sharpness(first), now_, kInterval, now_, moved + 10'000'000);
+    EXPECT_EQ(position(), first);
+    // Within the frame right after the move, but once settled.
+    af_.Update(Sharpness(first), now_, kInterval, now_, moved + 16'000'000);
+    EXPECT_NE(position(), first);
+}
+
 }  // namespace
 }  // namespace aidl::android::hardware::camera::mainline

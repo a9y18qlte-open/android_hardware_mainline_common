@@ -176,7 +176,8 @@ void Autofocus::Apply(const Request& request, int64_t now_ns) {
     }
 }
 
-void Autofocus::Update(double sharpness, int64_t frame_ns, int64_t interval_ns, int64_t now_ns) {
+void Autofocus::Update(double sharpness, int64_t frame_ns, int64_t interval_ns, int64_t now_ns,
+                       std::optional<int64_t> window_exposed_ns) {
     if (lens_ == nullptr) return;
     if (moving() && Continuous() && !cancelled_ &&
         state_ == ANDROID_CONTROL_AF_STATE_INACTIVE) {
@@ -184,8 +185,12 @@ void Autofocus::Update(double sharpness, int64_t frame_ns, int64_t interval_ns, 
     }
     // Whether the frame may end before it started is unknown: it has to
     // start a whole frame after the lens settled.
-    const int64_t start_ns = frame_ns > 0 ? frame_ns : now_ns - interval_ns;
-    if (start_ns < moved_ns_ + kSettleNs + interval_ns) return;
+    if (window_exposed_ns.has_value()) {
+        if (*window_exposed_ns < moved_ns_ + kSettleNs) return;
+    } else {
+        const int64_t start_ns = frame_ns > 0 ? frame_ns : now_ns - interval_ns;
+        if (start_ns < moved_ns_ + kSettleNs + interval_ns) return;
+    }
 
     switch (phase_) {
         case Phase::kCoarse: {

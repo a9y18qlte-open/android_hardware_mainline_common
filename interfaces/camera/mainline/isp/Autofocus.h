@@ -88,7 +88,11 @@ class Autofocus {
     void Apply(const Request& request, int64_t now_ns);
     // Feeds the sharpness of a frame that started at `frame_ns`
     // (CLOCK_MONOTONIC, 0 if unknown), with frames `interval_ns` apart.
-    void Update(double sharpness, int64_t frame_ns, int64_t interval_ns, int64_t now_ns);
+    // `window_exposed_ns`, when known, is when the first row of the measured
+    // window started its exposure; the lens has to have settled by then.
+    // Otherwise the frame has to start a whole frame after that.
+    void Update(double sharpness, int64_t frame_ns, int64_t interval_ns, int64_t now_ns,
+                std::optional<int64_t> window_exposed_ns = std::nullopt);
 
     // ANDROID_CONTROL_AF_STATE.
     uint8_t state() const { return state_; }
