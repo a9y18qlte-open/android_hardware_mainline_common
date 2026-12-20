@@ -58,8 +58,8 @@ struct IspParams {
 // all cores:
 //   1. black level, lens shading, white balance and digital gain, to 14 bit
 //      linear samples;
-//   2. demosaicing (Malvar-He-Cutler), or at half resolution one RGB pixel
-//      per 2x2 block;
+//   2. demosaicing (Malvar-He-Cutler), or below full resolution one RGB
+//      pixel per 2x2 block;
 //   3. colour correction matrix and tone curve (sRGB gamma, optional
 //      contrast);
 //   4. RGB to I420 (BT.601), saturation, luma denoise and sharpening,
@@ -75,10 +75,23 @@ class SoftIsp {
     explicit SoftIsp(std::optional<int> black_level);
     ~SoftIsp();
 
-    // Produce half the frame's width and height, one pixel per 2x2 Bayer
-    // block: much faster, for outputs no larger than that.
-    void SetHalfResolution(bool half) { half_ = half; }
-    bool half_resolution() const { return half_; }
+    // Size of the output relative to the frame, from 1/2 to 1.
+    struct Scale {
+        uint32_t numerator = 1;
+        uint32_t denominator = 1;
+        bool operator==(const Scale&) const = default;
+    };
+    static constexpr Scale kHalf = {1, 2};
+    static constexpr Scale kFull = {1, 1};
+    static uint32_t Scaled(uint32_t size, Scale scale) {
+        return size * scale.numerator / scale.denominator;
+    }
+
+    // Below 1, every output pixel comes from the 2x2 Bayer block nearest to
+    // it instead of being demosaiced: much faster, for outputs no larger
+    // than that.
+    void SetScale(Scale scale) { scale_ = scale; }
+    Scale scale() const { return scale_; }
 
     // Processes one frame of `format` (a Bayer format, see IsIspPixelFormat())
     // into `out`, and gathers its statistics. False if the frame is unusable.
@@ -86,9 +99,9 @@ class SoftIsp {
                  I420Image* out);
 
     // FocusMeasure() of `window` (in pixels of the output) of the image
-    // Process() would make at half resolution, estimated from the frame's
-    // samples without processing it. Nullopt when not at half resolution or
-    // when the frame is unusable.
+    // Process() would make, estimated from the frame's samples without
+    // processing it. Nullopt at full resolution or when the frame is
+    // unusable.
     std::optional<double> FocusMeasure(const CaptureFormat& format, const CapturedFrame& frame,
                                        const IspParams& params, const Rect& window);
 
@@ -117,12 +130,17 @@ class SoftIsp {
                      int y1, I420Image* out, Band* band);
     void ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y0,
                          int y1, I420Image* out, Band* band);
+    void ProcessBandScaled(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,
+                           int y0, int y1, I420Image* out, Band* band);
     void EmitRows(Band* band, int rows, int y_first, int y0, int y1, int width, I420Image* out);
     void DenoiseChroma(I420Image* out);
 
     const IspTuning tuning_;
     std::unique_ptr<ThreadPool> pool_;
-    bool half_ = false;
+    Scale scale_;
+    // Per BayerColor: the column of its sample in the 2x2 block of each
+    // output column, below full resolution.
+    std::array<std::vector<int32_t>, 4> block_columns_;
     // Threshold of the luma denoise for the current frame (0 = off).
     int denoise_ = 0;
     IspStats stats_;

@@ -93,15 +93,17 @@ void CaptureStream::Configure(const CapturePlan& preview, std::optional<CaptureP
 }
 
 Size CaptureStream::size() const {
-    if (!raw_ || !isp_.half_resolution()) return frame_size_;
-    return {frame_size_.width / 2, frame_size_.height / 2};
+    if (!raw_) return frame_size_;
+    const SoftIsp::Scale scale = isp_.scale();
+    return {static_cast<int32_t>(SoftIsp::Scaled(frame_size_.width, scale)),
+            static_cast<int32_t>(SoftIsp::Scaled(frame_size_.height, scale))};
 }
 
 Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still) {
     Settle();
     if (still) prefetched_.reset();
     prefetch_ = !still;
-    const bool half = isp_.half_resolution();
+    const SoftIsp::Scale scale = isp_.scale();
     CapturePlan plan = still && still_.has_value() ? *still_ : preview_;
     if (still && still_.has_value() && raw_ && device_->IsStreaming() &&
         mode_.size == preview_.mode.size && mode_.fourcc == preview_.mode.fourcc) {
@@ -112,7 +114,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
                 tuning.Sensitivity(preview_.mode.size.width, preview_.mode.size.height) /
                 tuning.Sensitivity(still_->mode.size.width, still_->mode.size.height);
         if (isp_3a_.params().digital_gain * ratio > Isp3A::kMaxDigitalGain) {
-            plan = {preview_.mode, false};
+            plan = {preview_.mode, SoftIsp::kFull};
         }
     }
     if (plan.mode.fourcc != mode_.fourcc || plan.mode.size != mode_.size) {
@@ -127,8 +129,8 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
         raw_ = IsIspPixelFormat(mode_.fourcc);
         if (!raw_) carried_exposure_.reset();
     }
-    isp_.SetHalfResolution(raw_ && plan.half);
-    if (isp_.half_resolution() != half) prefetched_.reset();
+    isp_.SetScale(raw_ ? plan.scale : SoftIsp::kFull);
+    if (isp_.scale() != scale) prefetched_.reset();
 
     const Fraction target = ChooseFrameInterval(mode_.intervals, settings.fps_range[1]);
 

@@ -273,8 +273,8 @@ over all cores:
 
 1. Black level, lens shading correction, white balance and digital gain on
    the linear samples.
-2. Malvar-He-Cutler demosaicing, or one RGB pixel per 2x2 block at half
-   resolution when every output fits (see below).
+2. Malvar-He-Cutler demosaicing, or one RGB pixel per 2x2 block at half or
+   two thirds of the resolution when every output fits (see below).
 3. Colour correction matrix, then a tone curve (sRGB gamma with optional
    contrast).
 4. RGB to I420 (BT.601, limited range), with luma sharpening and chroma
@@ -320,9 +320,9 @@ output switch to the larger one; the exposure carries over, scaled by the
 modes' `sensitivity`. When it is too dark for the larger mode (AE already
 uses digital gain, and the larger mode would need more than the maximum),
 still captures stay in the smaller mode, processed at full resolution and
-scaled up. A mode is processed at half resolution when every
-output it serves, cropped to its aspect ratio, is at most 10% larger than
-half the frame.
+scaled up. A mode is processed at half, or else two thirds, of its
+resolution when every output it serves, cropped to its aspect ratio, is at
+most 10% larger than the processed frame.
 
 ## Flash and torch
 

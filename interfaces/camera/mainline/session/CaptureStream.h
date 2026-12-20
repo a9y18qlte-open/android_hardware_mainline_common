@@ -26,9 +26,8 @@ namespace aidl::android::hardware::camera::mainline {
 // A capture mode and how its frames are processed.
 struct CapturePlan {
     CaptureMode mode;
-    // Raw Bayer frames are processed at half the width and height (see
-    // SoftIsp::SetHalfResolution).
-    bool half = false;
+    // Size of the processed raw Bayer frames (see SoftIsp::SetScale).
+    SoftIsp::Scale scale = SoftIsp::kFull;
 };
 
 // AF state as of a captured frame.

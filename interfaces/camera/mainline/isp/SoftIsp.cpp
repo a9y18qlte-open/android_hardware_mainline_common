@@ -47,6 +47,13 @@ double SrgbGamma(double linear) {
     return linear <= 0.0031308 ? 12.92 * linear : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
 }
 
+int BlockStart(int i, SoftIsp::Scale scale, int size) {
+    const int start = static_cast<int>(((2 * i + 1) * scale.denominator + scale.numerator) /
+                                       (2 * scale.numerator)) -
+                      1;
+    return std::clamp(start, 0, size - 2);
+}
+
 int Reflect(int i, int n) {
     return i < 0 ? -i : i >= n ? 2 * n - 2 - i : i;
 }
@@ -665,6 +672,67 @@ void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uin
     EmitRows(band, out_rows, p0, y0, y1, out_width, out);
 }
 
+void SoftIsp::ProcessBandScaled(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,
+                                int y0, int y1, I420Image* out, Band* band) {
+    const int width = static_cast<int>(width_);
+    const int height = static_cast<int>(height_);
+    const int padded = width + 2 * kMargin;
+    const int out_width = out->width();
+    const int out_height = out->height();
+    const int p0 = std::max(y0 - kLumaMargin, 0);
+    const int p1 = std::min(y1 + kLumaMargin, out_height);
+    const int out_rows = p1 - p0;
+    band->linear.resize(static_cast<size_t>(2) * padded);
+    band->rgb.resize(static_cast<size_t>(out_rows) * out_width * 3);
+    band->linear_rgb.resize(static_cast<size_t>(out_width) * 3);
+
+    int parity[4];
+    for (int i = 0; i < 4; ++i) parity[static_cast<int>(bayer.pattern[i])] = i / 2;
+    const uint16_t* rows[2] = {band->linear.data() + kMargin,
+                               band->linear.data() + padded + kMargin};
+    const uint16_t* red = rows[parity[static_cast<int>(BayerColor::kRed)]];
+    const uint16_t* green_red = rows[parity[static_cast<int>(BayerColor::kGreenRed)]];
+    const uint16_t* green_blue = rows[parity[static_cast<int>(BayerColor::kGreenBlue)]];
+    const uint16_t* blue = rows[parity[static_cast<int>(BayerColor::kBlue)]];
+    const int32_t* __restrict red_x = block_columns_[static_cast<int>(BayerColor::kRed)].data();
+    const int32_t* __restrict green_red_x =
+            block_columns_[static_cast<int>(BayerColor::kGreenRed)].data();
+    const int32_t* __restrict green_blue_x =
+            block_columns_[static_cast<int>(BayerColor::kGreenBlue)].data();
+    const int32_t* __restrict blue_x = block_columns_[static_cast<int>(BayerColor::kBlue)].data();
+    const ColorPipeline color{ccm_.data(), identity_ccm_, tone_.data()};
+
+    const int stats0 = BlockStart(y0, scale_, height);
+    const int stats1 = y1 < out_height ? BlockStart(y1, scale_, height) : height;
+    int held[2] = {-1, -1};
+    for (int oy = p0; oy < p1; ++oy) {
+        const int block = BlockStart(oy, scale_, height);
+        for (int y = block; y < block + 2; ++y) {
+            if (held[y & 1] == y) continue;
+            held[y & 1] = y;
+            UnpackRow(bayer, data, stride, y, band,
+                      band->linear.data() + static_cast<size_t>(y & 1) * padded + kMargin,
+                      y >= stats0 && y < stats1 && (y / 2) % kStatsStep == 0);
+        }
+        uint8_t* __restrict rgb = band->rgb.data() + static_cast<size_t>(oy - p0) * out_width * 3;
+        uint16_t* __restrict lr = band->linear_rgb.data();
+        uint16_t* __restrict lg = lr + out_width;
+        uint16_t* __restrict lb = lg + out_width;
+        for (int ox = 0; ox < out_width; ++ox) {
+            int r = red[red_x[ox]];
+            int g = (green_red[green_red_x[ox]] + green_blue[green_blue_x[ox]] + 1) >> 1;
+            int b = blue[blue_x[ox]];
+            color.Correct(&r, &g, &b);
+            lr[ox] = static_cast<uint16_t>(r);
+            lg[ox] = static_cast<uint16_t>(g);
+            lb[ox] = static_cast<uint16_t>(b);
+        }
+        const uint8_t* __restrict tone = color.tone;
+        for (int i = 0; i < 3 * out_width; ++i) rgb[i] = tone[lr[i]];
+    }
+    EmitRows(band, out_rows, p0, y0, y1, out_width, out);
+}
+
 void SoftIsp::DenoiseChroma(I420Image* out) {
     const int radius = tuning_.chroma_denoise;
     if (radius <= 0) return;
@@ -748,18 +816,26 @@ std::optional<SoftIsp::Layout> SoftIsp::GetLayout(const CaptureFormat& format,
 std::optional<double> SoftIsp::FocusMeasure(const CaptureFormat& format,
                                             const CapturedFrame& frame, const IspParams& params,
                                             const Rect& window) {
-    if (!half_) return std::nullopt;
+    if (scale_.numerator >= scale_.denominator) return std::nullopt;
     const auto layout = GetLayout(format, frame);
     if (!layout.has_value()) return std::nullopt;
     Prepare(layout->bayer, layout->width, layout->height, params);
+    const auto to_half = [this](int32_t value) {
+        return static_cast<int32_t>(static_cast<int64_t>(value) * scale_.denominator /
+                                    (2 * scale_.numerator));
+    };
+    const Rect half_window = {to_half(window.x), to_half(window.y), to_half(window.width),
+                              to_half(window.height)};
 
     const int32_t out_width = static_cast<int32_t>(layout->width / 2);
     const int32_t out_height = static_cast<int32_t>(layout->height / 2);
     const int32_t scale = FocusMeasureScale(out_width);
-    const int32_t x0 = std::clamp(window.x, 0, out_width);
-    const int32_t y0 = std::clamp(window.y, 0, out_height);
-    const int32_t columns = (std::clamp(window.x + window.width, x0, out_width) - x0) / scale;
-    const int32_t rows = (std::clamp(window.y + window.height, y0, out_height) - y0) / scale;
+    const int32_t x0 = std::clamp(half_window.x, 0, out_width);
+    const int32_t y0 = std::clamp(half_window.y, 0, out_height);
+    const int32_t columns =
+            (std::clamp(half_window.x + half_window.width, x0, out_width) - x0) / scale;
+    const int32_t rows =
+            (std::clamp(half_window.y + half_window.height, y0, out_height) - y0) / scale;
     if (columns < 2 || rows < 2) return 0.0;
 
     // Luma of a grey of the white balanced 2x2 block's mean: the tone
@@ -823,17 +899,33 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
     Prepare(bayer, width, height, params);
 
-    const bool half = half_;
+    const Scale scale = scale_;
+    const bool blocks = scale.numerator < scale.denominator;
     denoise_ = 0;
     if (tuning_.luma_denoise > 0.0f) {
-        // Half resolution averages 2x2 samples: half the noise.
+        // Below full resolution every pixel averages 2x2 samples: half the
+        // noise.
         const double gain = std::max(params.analogue_gain * params.digital_gain, 1.0);
         denoise_ = static_cast<int>(std::clamp(
-                std::lround(tuning_.luma_denoise * std::sqrt(gain) * (half ? 1 : 2)), 1L, 64L));
+                std::lround(tuning_.luma_denoise * std::sqrt(gain) * (blocks ? 1 : 2)), 1L, 64L));
     }
-    const int out_height = static_cast<int>(half ? height / 2 : height);
-    out->Resize(static_cast<int32_t>(half ? width / 2 : width), out_height);
+    const int out_width = static_cast<int>(blocks ? Scaled(width, scale) : width);
+    const int out_height = static_cast<int>(blocks ? Scaled(height, scale) : height);
+    out->Resize(out_width, out_height);
     out->full_range = false;
+
+    if (blocks && scale != kHalf) {
+        for (int i = 0; i < 4; ++i) {
+            const int color = static_cast<int>(bayer.pattern[i]);
+            const int parity = i % 2;
+            auto& columns = block_columns_[color];
+            columns.resize(out_width);
+            for (int x = 0; x < out_width; ++x) {
+                const int start = BlockStart(x, scale, static_cast<int>(width));
+                columns[x] = start + ((parity - start) & 1);
+            }
+        }
+    }
 
     const int tasks = (out_height + kBandRows - 1) / kBandRows;
     while (bands_.size() < static_cast<size_t>(tasks)) bands_.push_back(std::make_unique<Band>());
@@ -843,8 +935,10 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
         band->ResetStats();
         const int y0 = task * kBandRows;
         const int y1 = std::min(y0 + kBandRows, out_height);
-        if (half) {
+        if (scale == kHalf) {
             ProcessBandHalf(bayer, data, stride, y0, y1, out, band);
+        } else if (blocks) {
+            ProcessBandScaled(bayer, data, stride, y0, y1, out, band);
         } else {
             ProcessBand(bayer, data, stride, y0, y1, out, band);
         }

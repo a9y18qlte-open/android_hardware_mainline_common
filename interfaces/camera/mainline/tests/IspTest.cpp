@@ -156,9 +156,9 @@ TEST(SoftIspZoneTest, Zones) {
     format.planes = {{kWidth, kWidth * kHeight}};
     CapturedFrame frame;
     frame.planes = {{data.data(), data.size()}};
-    for (const bool half : {false, true}) {
+    for (const SoftIsp::Scale scale : {SoftIsp::kFull, SoftIsp::kHalf, SoftIsp::Scale{2, 3}}) {
         SoftIsp isp;
-        isp.SetHalfResolution(half);
+        isp.SetScale(scale);
         I420Image image;
         ASSERT_TRUE(isp.Process(format, frame, {}, &image));
         const IspStats& stats = isp.stats();
@@ -269,10 +269,20 @@ TEST_F(SoftIspTest, ShortFrame) {
 }
 
 TEST_F(SoftIspTest, HalfResolution) {
-    isp_.SetHalfResolution(true);
+    isp_.SetScale(SoftIsp::kHalf);
     Run(128, 128, 128);
     EXPECT_EQ(image_.width(), kWidth / 2);
     EXPECT_EQ(image_.height(), kHeight / 2);
+    EXPECT_NEAR(isp_.stats().green, 0.4686, 0.001);
+    EXPECT_NEAR(image_.u()[0], 128, 2);
+    EXPECT_NEAR(image_.v()[0], 128, 2);
+}
+
+TEST_F(SoftIspTest, TwoThirdsResolution) {
+    isp_.SetScale({2, 3});
+    Run(128, 128, 128);
+    EXPECT_EQ(image_.width(), kWidth * 2 / 3);
+    EXPECT_EQ(image_.height(), kHeight * 2 / 3);
     EXPECT_NEAR(isp_.stats().green, 0.4686, 0.001);
     EXPECT_NEAR(image_.u()[0], 128, 2);
     EXPECT_NEAR(image_.v()[0], 128, 2);
@@ -298,7 +308,7 @@ TEST(SoftIspFocusTest, RawMatchesProcessed) {
         CapturedFrame frame;
         frame.planes = {{data.data(), data.size()}};
         SoftIsp isp;
-        isp.SetHalfResolution(half);
+        isp.SetScale(half ? SoftIsp::kHalf : SoftIsp::kFull);
         const Rect window = {180, 135, 360, 270};
         const auto raw = isp.FocusMeasure(format, frame, params, window);
         I420Image image;

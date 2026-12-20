@@ -79,16 +79,18 @@ IspTuning LoadTuning(const Properties::DeviceProperties& properties) {
     return tuning;
 }
 
-// Whether every output can be scaled from half the capture size, after
-// cropping to its aspect ratio, without enlarging it by more than 10%.
-bool FitsHalf(const Size& capture, const std::vector<Size>& outputs) {
+// Whether every output can be scaled from the capture size times `scale`,
+// after cropping to its aspect ratio, without enlarging it by more than 10%.
+bool Fits(const Size& size, SoftIsp::Scale scale, const std::vector<Size>& outputs) {
+    const Size capture = {static_cast<int32_t>(SoftIsp::Scaled(size.width, scale)),
+                          static_cast<int32_t>(SoftIsp::Scaled(size.height, scale))};
     for (const auto& output : outputs) {
         const int64_t crop_width = std::min<int64_t>(
                 capture.width, static_cast<int64_t>(capture.height) * output.width / output.height);
         const int64_t crop_height = std::min<int64_t>(
                 capture.height, static_cast<int64_t>(capture.width) * output.height / output.width);
-        if (20 * static_cast<int64_t>(output.width) > 11 * crop_width ||
-            20 * static_cast<int64_t>(output.height) > 11 * crop_height) {
+        if (10 * static_cast<int64_t>(output.width) > 11 * crop_width ||
+            10 * static_cast<int64_t>(output.height) > 11 * crop_height) {
             return false;
         }
     }
@@ -96,11 +98,15 @@ bool FitsHalf(const Size& capture, const std::vector<Size>& outputs) {
 }
 
 CapturePlan MakePlan(const CaptureMode& mode, const std::vector<Size>& outputs) {
-    return {mode, IsIspPixelFormat(mode.fourcc) && FitsHalf(mode.size, outputs)};
+    if (!IsIspPixelFormat(mode.fourcc)) return {mode};
+    for (const SoftIsp::Scale scale : {SoftIsp::kHalf, SoftIsp::Scale{2, 3}}) {
+        if (Fits(mode.size, scale, outputs)) return {mode, scale};
+    }
+    return {mode};
 }
 
 bool SamePlan(const CapturePlan& a, const CapturePlan& b) {
-    return a.mode.fourcc == b.mode.fourcc && a.mode.size == b.mode.size && a.half == b.half;
+    return a.mode.fourcc == b.mode.fourcc && a.mode.size == b.mode.size && a.scale == b.scale;
 }
 
 }  // namespace
@@ -274,9 +280,10 @@ bool CameraDeviceSession::IsClosed() {
         capture_.Configure(preview, still);
     }
     LOG(INFO) << name_ << ": capture " << preview.mode.size.width << "x"
-              << preview.mode.size.height << (preview.half ? " (half)" : "") << ", still "
-              << still.mode.size.width << "x" << still.mode.size.height
-              << (still.half ? " (half)" : "");
+              << preview.mode.size.height << " at " << preview.scale.numerator << "/"
+              << preview.scale.denominator << ", still " << still.mode.size.width << "x"
+              << still.mode.size.height << " at " << still.scale.numerator << "/"
+              << still.scale.denominator;
     return ::ndk::ScopedAStatus::ok();
 }
 
