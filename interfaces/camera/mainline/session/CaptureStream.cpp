@@ -51,14 +51,16 @@ bool SameInterval(const Fraction& a, const Fraction& b) {
 
 CaptureStream::CaptureStream(std::unique_ptr<VideoDevice> device,
                              std::unique_ptr<PipelineController> pipeline,
-                             IspTuning tuning)
+                             IspTuning tuning, Size active_array)
     : device_(std::move(device)),
       pipeline_(std::move(pipeline)),
       sensor_(pipeline_ != nullptr ? pipeline_->sensor()
                                    : static_cast<ControlDevice*>(device_.get())),
       controls_(sensor_),
       isp_(std::move(tuning)),
-      isp_3a_(sensor_, isp_.tuning().gain_model) {}
+      isp_3a_(sensor_, isp_.tuning().gain_model),
+      af_(pipeline_ != nullptr ? pipeline_->lens() : nullptr, isp_.tuning().focus_range),
+      active_array_(active_array) {}
 
 CaptureStream::~CaptureStream() {
     Stop();
@@ -154,6 +156,14 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
                   << target.denominator / std::max(target.numerator, 1u) << " fps";
     }
 
+    af_.Apply({.mode = settings.af_mode,
+               .trigger = settings.af_trigger,
+               .distance = settings.focus_distance,
+               .region = settings.af_region},
+              Now(CLOCK_MONOTONIC));
+    af_region_ = settings.af_region;
+    af_frames_ = mode_.fourcc == preview_.mode.fourcc && mode_.size == preview_.mode.size;
+
     controls_.SetConstantFrameRate(settings.fps_range[0] == settings.fps_range[1]);
     controls_.SetAeLock(settings.ae_lock);
     controls_.SetAwbLock(settings.awb_lock);
@@ -186,6 +196,11 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) 
         const bool converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image)
                                     : ConvertToI420(*format_, *frame, image);
         if (raw_ && converted) isp_3a_.Update(isp_.stats());
+        if (converted && af_.available() && af_frames_ && active_array_.width > 0) {
+            const Rect window = ToCaptureCoordinates(af_region_, active_array_, size());
+            af_.Update(FocusMeasure(*image, window), frame->timestamp_ns,
+                       interval_.ToNanoseconds(), Now(CLOCK_MONOTONIC));
+        }
         int64_t timestamp = Now(CLOCK_BOOTTIME);
         if (frame->timestamp_ns > 0) {
             // V4L2 uses CLOCK_MONOTONIC, Android CLOCK_BOOTTIME.

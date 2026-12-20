@@ -153,7 +153,7 @@ CameraDeviceSession::CameraDeviceSession(std::string name,
       buffers_(std::move(buffers)),
       flash_(std::move(flash)),
       capture_(std::move(device), std::move(pipeline),
-               LoadTuning(description_->candidate().properties)),
+               LoadTuning(description_->candidate().properties), description_->active_array()),
       flash_control_(flash_ != nullptr) {
     jpeg_context_.characteristics = &description_->characteristics();
     jpeg_context_.make = ::android::base::GetProperty("ro.product.manufacturer", "");
@@ -566,6 +566,13 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     Metadata metadata = BuildResult(*request.settings, parsed, timestamp, pipeline_depth);
     metadata.SetU8(ANDROID_CONTROL_AE_STATE, flash.ae_state);
     metadata.SetU8(ANDROID_FLASH_STATE, flash.flash_state);
+    if (description_->has_lens()) {
+        const Autofocus& af = capture_.autofocus();
+        metadata.SetU8(ANDROID_CONTROL_AF_STATE, af.state());
+        metadata.SetU8(ANDROID_LENS_STATE,
+                       af.moving() ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY);
+        metadata.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance());
+    }
     SendResult(std::move(result), &metadata);
 }
 

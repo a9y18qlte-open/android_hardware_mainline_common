@@ -19,8 +19,31 @@ namespace {
 // Zoom ratios this close to 1 are no zoom.
 constexpr float kZoomEpsilon = 1e-4f;
 
+// Share of the field of view's width and height the default AF window
+// covers.
+constexpr int32_t kAfWindowPercent = 40;
+
 Rect Centered(Size array, int32_t width, int32_t height) {
     return {(array.width - width) / 2, (array.height - height) / 2, width, height};
+}
+
+// The first AF region with a weight, clamped to the array; the middle of
+// `field` if there is none.
+Rect AfRegion(const Metadata& settings, Size array, const Rect& field) {
+    const auto regions = settings.GetI32s(ANDROID_CONTROL_AF_REGIONS);
+    for (size_t i = 0; i + 5 <= regions.size(); i += 5) {
+        const int32_t left = std::clamp(regions[i], 0, array.width);
+        const int32_t top = std::clamp(regions[i + 1], 0, array.height);
+        const int32_t right = std::clamp(regions[i + 2], 0, array.width);
+        const int32_t bottom = std::clamp(regions[i + 3], 0, array.height);
+        if (regions[i + 4] > 0 && right > left && bottom > top) {
+            return {left, top, right - left, bottom - top};
+        }
+    }
+    const int32_t width = field.width * kAfWindowPercent / 100;
+    const int32_t height = field.height * kAfWindowPercent / 100;
+    return {field.x + (field.width - width) / 2, field.y + (field.height - height) / 2, width,
+            height};
 }
 
 }  // namespace
@@ -47,6 +70,12 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     parsed.still_capture = settings.GetU8(ANDROID_CONTROL_CAPTURE_INTENT) ==
                            ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
 
+    parsed.af_mode = settings.GetU8(ANDROID_CONTROL_AF_MODE).value_or(ANDROID_CONTROL_AF_MODE_OFF);
+    parsed.af_trigger = settings.GetU8(ANDROID_CONTROL_AF_TRIGGER)
+                                .value_or(ANDROID_CONTROL_AF_TRIGGER_IDLE);
+    parsed.focus_distance = std::max(settings.GetFloat(ANDROID_LENS_FOCUS_DISTANCE).value_or(0.0f),
+                                     0.0f);
+
     const auto pattern = settings.GetI32(ANDROID_SENSOR_TEST_PATTERN_MODE);
     parsed.black = pattern == ANDROID_SENSOR_TEST_PATTERN_MODE_SOLID_COLOR ||
                    pattern == ANDROID_SENSOR_TEST_PATTERN_MODE_BLACK;
@@ -61,6 +90,7 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
                                  static_cast<int32_t>(array.height / zoom));
         parsed.result_crop_region = {0, 0, array.width, array.height};
         parsed.result_zoom_ratio = zoom;
+        parsed.af_region = AfRegion(settings, array, parsed.region);
         return parsed;
     }
 
@@ -79,6 +109,7 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     parsed.region = crop;
     parsed.result_crop_region = {crop.x, crop.y, crop.width, crop.height};
     parsed.result_zoom_ratio = 1.0f;
+    parsed.af_region = AfRegion(settings, array, parsed.region);
     return parsed;
 }
 

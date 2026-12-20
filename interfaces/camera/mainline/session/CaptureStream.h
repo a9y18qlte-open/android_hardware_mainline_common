@@ -12,6 +12,7 @@
 
 #include "convert/Image.h"
 #include "device/StreamPlanner.h"
+#include "isp/Autofocus.h"
 #include "isp/Isp3A.h"
 #include "isp/SoftIsp.h"
 #include "session/DeviceControls.h"
@@ -35,11 +36,12 @@ class CaptureStream {
   public:
     // `pipeline` is set for a sensor behind a media controller; the pipeline
     // is configured before the video node, and the sensor gets the camera
-    // controls. Raw Bayer capture modes go through the software ISP, with
-    // `tuning`.
+    // controls, and its lens (if any) is focused by contrast detection AF.
+    // Raw Bayer capture modes go through the software ISP, with `tuning`.
+    // AF regions are in coordinates of `active_array`.
     CaptureStream(std::unique_ptr<VideoDevice> device,
                   std::unique_ptr<PipelineController> pipeline = nullptr,
-                  IspTuning tuning = {});
+                  IspTuning tuning = {}, Size active_array = {});
     ~CaptureStream();
 
     // Sets the capture plans for the next frames: `preview` for most
@@ -67,6 +69,9 @@ class CaptureStream {
     // Size of the images Capture() produces.
     Size size() const;
 
+    // State of AF after the last frame.
+    const Autofocus& autofocus() const { return af_; }
+
   private:
     std::unique_ptr<VideoDevice> device_;
     std::unique_ptr<PipelineController> pipeline_;
@@ -75,6 +80,12 @@ class CaptureStream {
     // For raw Bayer capture modes.
     SoftIsp isp_;
     Isp3A isp_3a_;
+    Autofocus af_;
+    const Size active_array_;
+    Rect af_region_;
+    // Frames of the current mode are measured for AF (the preview mode;
+    // still captures in another mode are not comparable).
+    bool af_frames_ = false;
     bool raw_ = false;
     // Differs from the mode's size when a pipeline stage scales.
     Size frame_size_;

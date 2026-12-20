@@ -44,6 +44,10 @@ class CameraDescription {
 
     bool internal() const { return candidate_.internal; }
     bool has_flash() const { return flash_levels_ > 0; }
+    // The sensor has a focusing lens.
+    bool has_lens() const {
+        return candidate_.pipeline != nullptr && !candidate_.pipeline->lens_subdev.empty();
+    }
     // The full field of view: ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE.
     Size active_array() const { return planner_.MaxSize(); }
     float max_zoom() const { return max_zoom_; }

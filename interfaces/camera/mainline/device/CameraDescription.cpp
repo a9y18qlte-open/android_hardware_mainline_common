@@ -21,6 +21,8 @@
 #include <android-base/stringprintf.h>
 #include <system/camera_metadata.h>
 
+#include "isp/Autofocus.h"
+
 namespace aidl::android::hardware::camera::mainline {
 
 namespace {
@@ -39,6 +41,8 @@ constexpr float kMaxDigitalZoom = 4.0f;
 constexpr float kNominalSensorWidthMm = 3.6f;
 constexpr float kNominalHorizontalFovDegrees = 70.0f;
 constexpr float kNominalAperture = 2.0f;
+// Hyperfocal distance reported for a focusing lens, in diopters.
+constexpr float kHyperfocalDiopters = 0.5f;
 
 // Time the JPEG encoder is assumed to take per pixel, for the stall
 // duration of JPEG streams.
@@ -174,7 +178,13 @@ void CameraDescription::BuildCharacteristics() {
     m.Set(ANDROID_CONTROL_AE_COMPENSATION_RANGE, std::vector<int32_t>{0, 0});
     m.Set(ANDROID_CONTROL_AE_COMPENSATION_STEP, std::vector<camera_metadata_rational_t>{{1, 2}});
     m.SetU8(ANDROID_CONTROL_AE_LOCK_AVAILABLE, ANDROID_CONTROL_AE_LOCK_AVAILABLE_TRUE);
-    m.Set(ANDROID_CONTROL_AF_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_AF_MODE_OFF});
+    std::vector<uint8_t> af_modes = {ANDROID_CONTROL_AF_MODE_OFF};
+    if (has_lens()) {
+        af_modes.insert(af_modes.end(), {ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_MODE_MACRO,
+                                         ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+                                         ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE});
+    }
+    m.Set(ANDROID_CONTROL_AF_AVAILABLE_MODES, af_modes);
     m.Set(ANDROID_CONTROL_AVAILABLE_EFFECTS, std::vector<uint8_t>{ANDROID_CONTROL_EFFECT_MODE_OFF});
     m.Set(ANDROID_CONTROL_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_MODE_AUTO});
     m.Set(ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
@@ -183,7 +193,8 @@ void CameraDescription::BuildCharacteristics() {
           std::vector<uint8_t>{ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
     m.Set(ANDROID_CONTROL_AWB_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_AWB_MODE_AUTO});
     m.SetU8(ANDROID_CONTROL_AWB_LOCK_AVAILABLE, ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE);
-    m.Set(ANDROID_CONTROL_MAX_REGIONS, std::vector<int32_t>{0, 0, 0});
+    // AE, AWB, AF.
+    m.Set(ANDROID_CONTROL_MAX_REGIONS, std::vector<int32_t>{0, 0, has_lens() ? 1 : 0});
     m.Set(ANDROID_CONTROL_ZOOM_RATIO_RANGE, std::vector<float>{1.0f, max_zoom_});
 
     // android.edge, android.hotPixel, android.noiseReduction, android.shading
@@ -224,9 +235,15 @@ void CameraDescription::BuildCharacteristics() {
           std::vector<uint8_t>{ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
     m.SetU8(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
             ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED);
-    // Fixed focus.
-    m.SetFloat(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, 0.0f);
-    m.SetFloat(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, 0.0f);
+    if (has_lens()) {
+        // Nominal: the lens positions are not calibrated to distances.
+        m.SetFloat(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, kHyperfocalDiopters);
+        m.SetFloat(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, Autofocus::kMacroDiopters);
+    } else {
+        // Fixed focus.
+        m.SetFloat(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, 0.0f);
+        m.SetFloat(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, 0.0f);
+    }
 
     // android.request
     m.Set(ANDROID_REQUEST_AVAILABLE_CAPABILITIES,
@@ -236,8 +253,13 @@ void CameraDescription::BuildCharacteristics() {
           std::vector<int32_t>{0, kMaxProcessedStreams, kMaxStallingStreams});
     m.SetI32(ANDROID_REQUEST_PARTIAL_RESULT_COUNT, 1);
     m.SetU8(ANDROID_REQUEST_PIPELINE_MAX_DEPTH, kPipelineMaxDepth);
-    m.Set(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, kRequestKeys);
-    std::vector<int32_t> result_keys = kRequestKeys;
+    std::vector<int32_t> request_keys = kRequestKeys;
+    if (has_lens()) {
+        request_keys.push_back(ANDROID_CONTROL_AF_REGIONS);
+        request_keys.push_back(ANDROID_LENS_FOCUS_DISTANCE);
+    }
+    m.Set(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, request_keys);
+    std::vector<int32_t> result_keys = request_keys;
     result_keys.insert(result_keys.end(), kResultOnlyKeys.begin(), kResultOnlyKeys.end());
     m.Set(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, result_keys);
 

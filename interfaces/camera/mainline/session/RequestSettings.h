@@ -32,6 +32,15 @@ struct RequestSettings {
     uint8_t precapture_trigger = 0;
     bool still_capture = false;
 
+    // ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_TRIGGER and, for AF_MODE_OFF,
+    // ANDROID_LENS_FOCUS_DISTANCE.
+    uint8_t af_mode = 0;
+    uint8_t af_trigger = 0;
+    float focus_distance = 0.0f;
+    // Window AF looks at, in active array coordinates: the request's AF
+    // region, or the middle of the field of view.
+    Rect af_region;
+
     // Field of view to output, in active array coordinates.
     Rect region;
     // What the result reports for it.
