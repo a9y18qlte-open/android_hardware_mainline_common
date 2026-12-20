@@ -41,6 +41,9 @@ class Autofocus {
     // A peak less than this much sharper than the dullest position is no
     // peak (flat or dark scene): unfocused.
     static constexpr double kMinContrast = 1.25;
+    // A peak below this sharpness is blur from outside the window on a
+    // featureless one: unfocused.
+    static constexpr double kMinSharpness = 0.005;
     // Continuous AF: the scene changed when the sharpness differs by this
     // much for kChangedFrames frames, and settled when it then changes by
     // less than kSettledChange for kSettledFrames frames.

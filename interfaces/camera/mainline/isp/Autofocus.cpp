@@ -281,7 +281,7 @@ void Autofocus::FinishScan(int64_t now_ns) {
         }
         if (dullest == 0.0 || sample.sharpness < dullest) dullest = sample.sharpness;
     }
-    focused_ = best > 0.0 && best >= kMinContrast * dullest;
+    focused_ = best >= kMinSharpness && best >= kMinContrast * dullest;
     if (!focused_) {
         // About a metre away: most of a scene is acceptably sharp.
         position = ToPosition(1.0f);

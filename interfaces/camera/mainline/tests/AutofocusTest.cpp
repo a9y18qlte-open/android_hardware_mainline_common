@@ -61,7 +61,7 @@ class AutofocusTest : public ::testing::Test {
     double Sharpness(int32_t position) const {
         if (flat_) return 0.01;
         const double d = (position - peak_) / 60.0;
-        return 0.002 + 0.02 * std::exp(-d * d);
+        return detail_ * (0.002 + 0.02 * std::exp(-d * d));
     }
 
     // One request and its frame.
@@ -87,6 +87,7 @@ class AutofocusTest : public ::testing::Test {
     int64_t now_ = 1'000'000'000;
     int32_t peak_ = 230;
     bool flat_ = false;
+    double detail_ = 1.0;
     Rect region_ = {0, 0, 100, 100};
 };
 
@@ -133,6 +134,14 @@ TEST_F(AutofocusTest, ScanStopsPastThePeak) {
     EXPECT_NEAR(position(), peak_, 15);
     // Far fewer than all coarse and fine positions, with two frames each.
     EXPECT_LT(frames, 2 * (Autofocus::kCoarseSteps / 2 + 2 * Autofocus::kFineSteps));
+}
+
+TEST_F(AutofocusTest, FaintPeakIsNotFocused) {
+    detail_ = 0.15;
+    Frame(ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_TRIGGER_START);
+    ASSERT_TRUE(Settle(ANDROID_CONTROL_AF_MODE_AUTO));
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
+    EXPECT_NEAR(af_.distance(), 1.0f, 0.05f);
 }
 
 TEST_F(AutofocusTest, FlatSceneIsNotFocused) {
