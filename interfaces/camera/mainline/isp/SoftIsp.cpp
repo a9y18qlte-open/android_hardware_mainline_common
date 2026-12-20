@@ -139,6 +139,39 @@ DemosaicPairFn GetDemosaicPair(const BayerFormat& bayer) {
     }
 }
 
+// One row of the edge preserving luma denoise: each sample clamped to the
+// range of its 8 neighbours, then averaged with those within `threshold`
+// levels of it, weighted by closeness (3x3 binomial in space).
+void DenoiseRow(const uint8_t* above, const uint8_t* row, const uint8_t* below, int width,
+                int threshold, uint8_t* out) {
+    auto filter = [&](int left, int x, int right) {
+        const int n[8] = {above[left], above[x], above[right], row[left],
+                          row[right],  below[left], below[x], below[right]};
+        constexpr int kSpatial[8] = {1, 2, 1, 2, 2, 1, 2, 1};
+        int lowest = n[0];
+        int highest = n[0];
+        for (int k = 1; k < 8; ++k) {
+            lowest = std::min(lowest, n[k]);
+            highest = std::max(highest, n[k]);
+        }
+        const int center = std::clamp(static_cast<int>(row[x]), lowest, highest);
+        int sum = 4 * threshold * center;
+        int weights = 4 * threshold;
+        for (int k = 0; k < 8; ++k) {
+            const int difference = n[k] - center;
+            const int weight =
+                    std::max(threshold - (difference < 0 ? -difference : difference), 0) *
+                    kSpatial[k];
+            sum += weight * n[k];
+            weights += weight;
+        }
+        return static_cast<uint8_t>((sum + weights / 2) / weights);
+    };
+    out[0] = filter(0, 0, 1);
+    for (int x = 1; x < width - 1; ++x) out[x] = filter(x - 1, x, x + 1);
+    out[width - 1] = filter(width - 2, width - 1, width - 1);
+}
+
 }  // namespace
 
 struct SoftIsp::Band {
@@ -149,6 +182,7 @@ struct SoftIsp::Band {
     // 8 bit RGB of the rows being emitted, then their luma.
     std::vector<uint8_t> rgb;
     std::vector<uint8_t> luma;
+    std::vector<uint8_t> smooth;
     double sums[4] = {};
     uint64_t samples = 0;
     uint64_t clipped = 0;
@@ -380,11 +414,27 @@ void SoftIsp::EmitRows(Band* band, int rows, int y_first, int y0, int y1, int wi
     }
 
     const int height = out->height();
+    const uint8_t* source = luma;
+    if (denoise_ > 0 && width >= 3) {
+        band->smooth.resize(static_cast<size_t>(rows) * width);
+        const int first = std::max(y0 - 1, y_first);
+        const int last = std::min(y1 + 1, y_first + rows);
+        for (int y = first; y < last; ++y) {
+            const int i = y - y_first;
+            const uint8_t* row = luma + static_cast<size_t>(i) * width;
+            const uint8_t* above = y > 0 && i > 0 ? row - width : row;
+            const uint8_t* below = y + 1 < height && i + 1 < rows ? row + width : row;
+            DenoiseRow(above, row, below, width, denoise_,
+                       band->smooth.data() + static_cast<size_t>(i) * width);
+        }
+        source = band->smooth.data();
+    }
+
     const int scale = static_cast<int>(std::lround(tuning_.sharpen * 256));
-    const int threshold = tuning_.sharpen_threshold;
+    const int threshold = std::max(tuning_.sharpen_threshold, denoise_ / 6);
     for (int y = y0; y < y1; ++y) {
         const int i = y - y_first;
-        const uint8_t* row = luma + static_cast<size_t>(i) * width;
+        const uint8_t* row = source + static_cast<size_t>(i) * width;
         uint8_t* dst = out->y() + static_cast<size_t>(y) * out->y_stride();
         if (scale <= 0 || width < 3) {
             std::memcpy(dst, row, width);
@@ -553,6 +603,13 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     Prepare(*bayer, width, height, params);
 
     const bool half = half_;
+    denoise_ = 0;
+    if (tuning_.luma_denoise > 0.0f) {
+        // Half resolution averages 2x2 samples: half the noise.
+        const double gain = std::max(params.analogue_gain * params.digital_gain, 1.0);
+        denoise_ = static_cast<int>(std::clamp(
+                std::lround(tuning_.luma_denoise * std::sqrt(gain) * (half ? 1 : 2)), 1L, 64L));
+    }
     const int out_height = static_cast<int>(half ? height / 2 : height);
     out->Resize(static_cast<int32_t>(half ? width / 2 : width), out_height);
     out->full_range = false;

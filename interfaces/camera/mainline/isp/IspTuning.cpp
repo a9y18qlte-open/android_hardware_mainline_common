@@ -127,6 +127,9 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             int threshold;
             if (ok && in >> threshold) tuning.sharpen_threshold = std::max(threshold, 0);
             tuning.sharpen = std::clamp(tuning.sharpen, 0.0f, 4.0f);
+        } else if (key == "luma_denoise") {
+            ok = static_cast<bool>(in >> tuning.luma_denoise) && tuning.luma_denoise >= 0.0f;
+            tuning.luma_denoise = std::clamp(tuning.luma_denoise, 0.0f, 64.0f);
         } else if (key == "chroma_denoise") {
             ok = static_cast<bool>(in >> tuning.chroma_denoise);
             tuning.chroma_denoise = std::clamp(tuning.chroma_denoise, 0, 8);

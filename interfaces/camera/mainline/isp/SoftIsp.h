@@ -48,6 +48,8 @@ struct IspParams {
     double red_gain = 1.0;
     double blue_gain = 1.0;
     double digital_gain = 1.0;
+    // Of the sensor, for the noise level.
+    double analogue_gain = 1.0;
 
     bool operator==(const IspParams&) const = default;
 };
@@ -60,7 +62,8 @@ struct IspParams {
 //      per 2x2 block;
 //   3. colour correction matrix and tone curve (sRGB gamma, optional
 //      contrast);
-//   4. RGB to I420 (BT.601), saturation, luma sharpening, chroma denoise.
+//   4. RGB to I420 (BT.601), saturation, luma denoise and sharpening,
+//      chroma denoise.
 // Lens shading, the matrix, sharpening and denoising come from the IspTuning.
 class SoftIsp {
   public:
@@ -104,6 +107,8 @@ class SoftIsp {
     const IspTuning tuning_;
     std::unique_ptr<ThreadPool> pool_;
     bool half_ = false;
+    // Threshold of the luma denoise for the current frame (0 = off).
+    int denoise_ = 0;
     IspStats stats_;
 
     int bits_ = 0;

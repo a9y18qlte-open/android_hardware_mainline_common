@@ -167,6 +167,7 @@ void Isp3A::Start() {
             gain_id_ = id;
             gain_range_ = range;
             gain_ = *gain;
+            params_.analogue_gain = gain_model_.Factor(gain_, range->minimum).value_or(1.0);
             break;
         }
     }
@@ -260,6 +261,7 @@ void Isp3A::Expose(double ratio) {
     if (gain_range_ && new_gain != gain_) {
         if (sensor_->SetControl(gain_id_, new_gain)) {
             gain_ = new_gain;
+            params_.analogue_gain = gain_model_.Factor(gain_, gain_range_->minimum).value_or(1.0);
             changed = true;
         }
     }

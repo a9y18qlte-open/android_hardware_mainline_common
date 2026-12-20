@@ -6,6 +6,7 @@
 #include <linux/videodev2.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 #include <gtest/gtest.h>
@@ -179,6 +180,58 @@ TEST(SoftIspZoneTest, Zones) {
     }
 }
 
+TEST(SoftIspDenoiseTest, SmoothsNoiseKeepsEdges) {
+    // Dark left half, bright right half, with noise.
+    constexpr int kWidth = 128;
+    constexpr int kHeight = 96;
+    std::vector<uint8_t> data(kWidth * kHeight);
+    uint32_t seed = 1;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            seed = seed * 1103515245 + 12345;
+            const int noise = static_cast<int>((seed >> 16) % 25) - 12;
+            data[y * kWidth + x] = static_cast<uint8_t>((x < kWidth / 2 ? 60 : 180) + noise);
+        }
+    }
+    CaptureFormat format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG8;
+    format.width = kWidth;
+    format.height = kHeight;
+    format.planes = {{kWidth, kWidth * kHeight}};
+    CapturedFrame frame;
+    frame.planes = {{data.data(), data.size()}};
+    IspParams params;
+    params.analogue_gain = 4.0;
+
+    auto run = [&](float denoise, double* noise, double* step) {
+        IspTuning tuning;
+        tuning.luma_denoise = denoise;
+        SoftIsp isp(tuning);
+        I420Image image;
+        ASSERT_TRUE(isp.Process(format, frame, params, &image));
+        double sum = 0.0, squares = 0.0, left = 0.0, right = 0.0;
+        int count = 0;
+        for (int y = 8; y < kHeight - 8; ++y) {
+            const uint8_t* row = image.y() + y * image.y_stride();
+            for (int x = 8; x < kWidth / 2 - 8; ++x) {
+                sum += row[x];
+                squares += row[x] * row[x];
+                ++count;
+            }
+            left += row[kWidth / 2 - 4];
+            right += row[kWidth / 2 + 3];
+        }
+        const double mean = sum / count;
+        *noise = std::sqrt(squares / count - mean * mean);
+        *step = (right - left) / (kHeight - 16);
+    };
+    double noise, step, raw_noise, raw_step;
+    run(0.0f, &raw_noise, &raw_step);
+    run(4.0f, &noise, &step);
+    EXPECT_LT(noise, raw_noise * 0.8);
+    EXPECT_NEAR(step, raw_step, raw_step * 0.05);
+}
+
 TEST_F(SoftIspTest, WhiteBalanceGains) {
     // Too red and not blue enough, until balanced.
     Run(200, 100, 50);
@@ -241,6 +294,7 @@ TEST(IspTuningTest, Parse) {
             "sensitivity 2880 2154 2.04\n"
             "af_range 100 600\n"
             "awb_locus 0.86 0.30 0.47 0.57 0.60 0.36\n"
+            "luma_denoise 3.5\n"
             "unknown 1\n",
             "test");
     ASSERT_TRUE(tuning.has_value());
@@ -261,6 +315,7 @@ TEST(IspTuningTest, Parse) {
     ASSERT_TRUE(tuning->focus_range.has_value());
     EXPECT_EQ(tuning->focus_range->infinity, 100);
     EXPECT_EQ(tuning->focus_range->macro, 600);
+    EXPECT_FLOAT_EQ(tuning->luma_denoise, 3.5f);
     ASSERT_EQ(tuning->white_locus.size(), 3u);
     EXPECT_DOUBLE_EQ(tuning->white_locus[0].red, 0.47);
     EXPECT_DOUBLE_EQ(tuning->white_locus[2].blue, 0.30);
@@ -404,6 +459,7 @@ TEST_F(Isp3ATest, DarkRaisesExposureThenGain) {
     for (int i = 0; i < 20; ++i) Step(Stats(0.001));
     EXPECT_EQ(exposure(), 1000);
     EXPECT_EQ(gain(), 1024);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().analogue_gain, 1024.0 / 128.0);
     EXPECT_DOUBLE_EQ(isp_3a_.params().digital_gain, Isp3A::kMaxDigitalGain);
 }
 

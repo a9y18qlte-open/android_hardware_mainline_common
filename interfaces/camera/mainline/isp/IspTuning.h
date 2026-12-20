@@ -83,6 +83,10 @@ struct IspTuning {
     // nothing is sharpened (8 bit levels).
     float sharpen = 0.0f;
     int32_t sharpen_threshold = 2;
+    // Edge preserving luma denoise: neighbours closer than this many 8 bit
+    // levels at 1x gain in half resolution count, scaled by the square root
+    // of the total gain (0 = off).
+    float luma_denoise = 0.0f;
     // Radius of the chroma denoise filter, in chroma samples (0 = off).
     int32_t chroma_denoise = 0;
     std::vector<ModeSensitivity> mode_sensitivity;
@@ -103,7 +107,7 @@ struct IspTuning {
 //   lsc_r | lsc_gr | lsc_gb | lsc_b <columns x rows numbers>
 //   lsc_luma <0-1>
 //   saturation <n>   contrast <n>   sharpen <amount> [threshold]
-//   chroma_denoise <radius>
+//   chroma_denoise <radius>   luma_denoise <levels>
 //   sensitivity <width> <height> <factor>   (one line per mode)
 //   af_range <infinity> <macro>   (lens positions)
 //   awb_locus <r/g> <b/g> [<r/g> <b/g>...]   (gray under 2+ light sources)
