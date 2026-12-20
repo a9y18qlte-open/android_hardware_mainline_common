@@ -7,6 +7,7 @@
 
 #include "session/CaptureStream.h"
 
+#include <linux/videodev2.h>
 #include <time.h>
 
 #include <algorithm>
@@ -155,6 +156,12 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
         }
         interval_ = target;
         // Sensor controls set now apply from the first frame.
+        frame_lines_ = 0;
+        if (raw_ && sensor_ != nullptr) {
+            if (auto blanking = sensor_->GetControl(V4L2_CID_VBLANK); blanking.has_value()) {
+                frame_lines_ = frame_size_.height + *blanking;
+            }
+        }
         if (raw_) {
             isp_3a_.Start();
             if (carried_exposure_.has_value()) {
@@ -187,6 +194,22 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     return {};
 }
 
+std::optional<int64_t> CaptureStream::WindowExposed(int64_t frame_ns,
+                                                    const Rect& window) const {
+    const auto exposure = isp_3a_.exposure_lines();
+    const Size image = size();
+    if (frame_ns <= 0 || frame_lines_ <= 0 || !exposure.has_value() || image.height <= 0) {
+        return std::nullopt;
+    }
+    const int64_t line_ns = interval_.ToNanoseconds() / frame_lines_;
+    // The timestamp is the end of the readout.
+    const int64_t first_row =
+            static_cast<int64_t>(frame_size_.height) * std::clamp(window.y, 0, image.height) /
+            image.height;
+    const int64_t rows_after = frame_size_.height - first_row;
+    return frame_ns - (rows_after + *exposure) * line_ns;
+}
+
 Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                                                         int64_t not_before_ns) {
     if (!format_.has_value() || !device_->IsStreaming()) {
@@ -210,11 +233,24 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             continue;
         }
 
+        const bool focus = af_.available() && af_frames_ && active_array_.width > 0;
+        const Rect window =
+                focus ? ToCaptureCoordinates(af_region_, active_array_, size()) : Rect{};
+        bool measured = false;
+        if (focus && raw_) {
+            // From the raw frame: the lens moves on before the ISP runs.
+            const auto sharpness =
+                    isp_.FocusMeasure(*format_, *frame, isp_3a_.params(), window);
+            if (sharpness.has_value()) {
+                af_.Update(*sharpness, frame->timestamp_ns, interval_.ToNanoseconds(),
+                           Now(CLOCK_MONOTONIC), WindowExposed(frame->timestamp_ns, window));
+                measured = true;
+            }
+        }
         const bool converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image)
                                     : ConvertToI420(*format_, *frame, image);
         if (raw_ && converted) isp_3a_.Update(isp_.stats());
-        if (converted && af_.available() && af_frames_ && active_array_.width > 0) {
-            const Rect window = ToCaptureCoordinates(af_region_, active_array_, size());
+        if (converted && focus && !measured) {
             af_.Update(FocusMeasure(*image, window), frame->timestamp_ns,
                        interval_.ToNanoseconds(), Now(CLOCK_MONOTONIC));
         }

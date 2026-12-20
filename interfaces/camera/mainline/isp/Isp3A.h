@@ -53,6 +53,10 @@ class Isp3A {
     void Update(const IspStats& stats);
 
     const IspParams& params() const { return params_; }
+    // Exposure in sensor lines, when the sensor has the control.
+    std::optional<int32_t> exposure_lines() const {
+        return exposure_range_ ? std::optional<int32_t>(exposure_) : std::nullopt;
+    }
 
     // Exposure lines x analogue gain factor x digital gain.
     double TotalExposure() const;

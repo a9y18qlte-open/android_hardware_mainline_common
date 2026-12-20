@@ -90,6 +90,9 @@ class CaptureStream {
     ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns);
     void Settle();
     void Discard();
+    // When the first row of `window` (in pixels of the image) of a frame
+    // read out by `frame_ns` started its exposure, if known.
+    std::optional<int64_t> WindowExposed(int64_t frame_ns, const Rect& window) const;
 
     std::unique_ptr<VideoDevice> device_;
     std::unique_ptr<PipelineController> pipeline_;
@@ -116,6 +119,8 @@ class CaptureStream {
     std::optional<double> carried_exposure_;
     std::optional<CaptureFormat> format_;
     Fraction interval_;
+    // Lines of a frame including vertical blanking (0 if unknown).
+    int32_t frame_lines_ = 0;
     FocusState focus_;
     I420Image next_;
     std::future<::android::base::Result<Frame>> pending_;
