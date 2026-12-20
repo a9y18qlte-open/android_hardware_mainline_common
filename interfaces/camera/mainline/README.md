@@ -322,7 +322,9 @@ uses digital gain, and the larger mode would need more than the maximum),
 still captures stay in the smaller mode, processed at full resolution and
 scaled up. A mode is processed at half, or else two thirds, of its
 resolution when every output it serves, cropped to its aspect ratio, is at
-most 10% larger than the processed frame.
+most 35% larger than the processed frame. The limit lets 1080p video come
+from half of a 12 MP binned mode: the software ISP can't process two thirds
+of it at 30 fps.
 
 ## Flash and torch
 

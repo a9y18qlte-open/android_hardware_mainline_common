@@ -80,7 +80,9 @@ IspTuning LoadTuning(const Properties::DeviceProperties& properties) {
 }
 
 // Whether every output can be scaled from the capture size times `scale`,
-// after cropping to its aspect ratio, without enlarging it by more than 10%.
+// after cropping to its aspect ratio, without enlarging it by more than 35%,
+// so that 1080p video comes from the half size capture: the software ISP
+// can't process two thirds of the binned frame at 30 fps.
 bool Fits(const Size& size, SoftIsp::Scale scale, const std::vector<Size>& outputs) {
     const Size capture = {static_cast<int32_t>(SoftIsp::Scaled(size.width, scale)),
                           static_cast<int32_t>(SoftIsp::Scaled(size.height, scale))};
@@ -89,8 +91,8 @@ bool Fits(const Size& size, SoftIsp::Scale scale, const std::vector<Size>& outpu
                 capture.width, static_cast<int64_t>(capture.height) * output.width / output.height);
         const int64_t crop_height = std::min<int64_t>(
                 capture.height, static_cast<int64_t>(capture.width) * output.height / output.width);
-        if (10 * static_cast<int64_t>(output.width) > 11 * crop_width ||
-            10 * static_cast<int64_t>(output.height) > 11 * crop_height) {
+        if (20 * static_cast<int64_t>(output.width) > 27 * crop_width ||
+            20 * static_cast<int64_t>(output.height) > 27 * crop_height) {
             return false;
         }
     }
