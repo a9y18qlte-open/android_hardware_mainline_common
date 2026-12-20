@@ -34,6 +34,8 @@ constexpr int kBandRows = 64;
 constexpr int kMargin = 2;
 // Extra output rows computed above and below a band for sharpening.
 constexpr int kLumaMargin = 2;
+// Rows that share lens shading gains: a small part of a shading grid cell.
+constexpr int kGainRows = 8;
 
 double SrgbGamma(double linear) {
     return linear <= 0.0031308 ? 12.92 * linear : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
@@ -179,7 +181,10 @@ struct SoftIsp::Band {
     // Linear rows with kMargin samples of padding on both sides.
     std::vector<uint16_t> linear;
     std::vector<uint16_t> unpacked;
-    std::vector<uint32_t> gains;
+    // Gains of the even and odd rows of a group of kGainRows rows.
+    std::vector<uint32_t> gains[2];
+    int gains_group[2] = {-1, -1};
+    uint64_t gains_generation[2] = {0, 0};
     // 8 bit RGB of the rows being emitted, then their luma.
     std::vector<uint8_t> rgb;
     std::vector<uint8_t> luma;
@@ -288,6 +293,7 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
         black_ = std::clamp(tuning_.black_level.value_or(16 << (bits_ - 8)), 0, white - 1);
         clipped_ = static_cast<int>(white * kClipped);
         BuildShading(width, height);
+        ++gains_generation_;
         zone_column_.resize(width);
         for (uint32_t x = 0; x < width; ++x) {
             zone_column_[x] = static_cast<uint8_t>(x * IspStats::kZoneColumns / width);
@@ -303,6 +309,7 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
             stats_scale_[color] = 1.0 / (gain_[color] / 256.0 / scale);
         }
         params_ = params;
+        ++gains_generation_;
     }
 
     if (tone_.empty()) {
@@ -332,14 +339,22 @@ void SoftIsp::UnpackRow(const BayerFormat& bayer, const uint8_t* data, uint32_t 
                         Band* band, uint16_t* dst, bool stats) {
     const uint32_t width = width_;
     band->unpacked.resize(width);
-    band->gains.resize(width);
     UnpackBayerRow(bayer, data + static_cast<size_t>(y) * stride, width, band->unpacked.data());
     const int color_even = static_cast<int>(bayer.ColorAt(0, y));
     const int color_odd = static_cast<int>(bayer.ColorAt(1, y));
-    RowGains(y, color_even, color_odd, band->gains.data());
+    const int parity = y & 1;
+    const int group = y / kGainRows;
+    if (band->gains_group[parity] != group || band->gains_generation[parity] != gains_generation_) {
+        band->gains[parity].resize(width);
+        const int middle = std::min(group * kGainRows + kGainRows / 2 + parity,
+                                    static_cast<int>(height_) - 1);
+        RowGains(middle, color_even, color_odd, band->gains[parity].data());
+        band->gains_group[parity] = group;
+        band->gains_generation[parity] = gains_generation_;
+    }
 
     const uint16_t* raw = band->unpacked.data();
-    const uint32_t* gains = band->gains.data();
+    const uint32_t* gains = band->gains[parity].data();
     const int black = black_;
     for (uint32_t x = 0; x < width; ++x) {
         const int sample = raw[x] - black;

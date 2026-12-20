@@ -121,6 +121,8 @@ class SoftIsp {
     // balance and digital gain.
     std::array<uint32_t, 4> gain_{};
     std::array<double, 4> stats_scale_{};
+    // Changes whenever gain_ or the shading does.
+    uint64_t gains_generation_ = 1;
     std::vector<uint8_t> zone_column_;
     // Lens shading per BayerColor: the grid resampled to the frame's columns
     // (one row of the grid after another), Q12.
