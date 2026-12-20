@@ -42,6 +42,8 @@ TEST(StreamPlannerTest, OutputSizesIncludeStandardSizes) {
     // Standard sizes that fit.
     EXPECT_TRUE(planner.IsOutputSize({320, 240}));
     EXPECT_TRUE(planner.IsOutputSize({176, 144}));
+    EXPECT_TRUE(planner.IsOutputSize({1440, 1080}));
+    EXPECT_TRUE(planner.IsOutputSize({1280, 960}));
     EXPECT_FALSE(planner.IsOutputSize({2560, 1440}));
     EXPECT_FALSE(planner.IsOutputSize({100, 100}));
 

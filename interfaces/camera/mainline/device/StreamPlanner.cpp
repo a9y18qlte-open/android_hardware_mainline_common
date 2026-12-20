@@ -21,7 +21,8 @@ namespace {
 // Sizes offered in addition to the capture sizes when they fit into the
 // largest one: the sizes apps and CTS commonly ask for.
 constexpr Size kStandardSizes[] = {
-        {1920, 1080}, {1280, 720}, {640, 480}, {320, 240}, {176, 144},
+        {1920, 1080}, {1440, 1080}, {1280, 960}, {1280, 720}, {1024, 768},
+        {800, 600},   {640, 480},   {320, 240},  {176, 144},
 };
 
 // Frame rate up to which a higher one is preferred over a smaller size.
