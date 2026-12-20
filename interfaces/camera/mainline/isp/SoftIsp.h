@@ -19,15 +19,28 @@
 
 namespace aidl::android::hardware::camera::mainline {
 
-// Statistics of a raw frame, gathered on a grid of 2x2 blocks: mean linear
-// values (0-1, black level removed, lens shading corrected, before any other
-// gain) per colour, and the fraction of clipped samples.
+// Mean linear values of a region of a raw frame (0-1, black level removed,
+// lens shading corrected, before any other gain) per colour, and the
+// fraction of clipped samples.
+struct IspZone {
+    double red = 0.0;
+    double green = 0.0;
+    double blue = 0.0;
+    double saturated = 0.0;
+};
+
+// Statistics of a raw frame, gathered on a grid of 2x2 blocks: the whole
+// frame, and kZoneColumns x kZoneRows zones of it (row major).
 struct IspStats {
+    static constexpr int kZoneColumns = 16;
+    static constexpr int kZoneRows = 12;
+
     bool valid = false;
     double red = 0.0;
     double green = 0.0;
     double blue = 0.0;
     double saturated = 0.0;
+    std::vector<IspZone> zones;
 };
 
 // What 3A tells the ISP to apply.
@@ -103,6 +116,7 @@ class SoftIsp {
     // balance and digital gain.
     std::array<uint32_t, 4> gain_{};
     std::array<double, 4> stats_scale_{};
+    std::vector<uint8_t> zone_column_;
     // Lens shading per BayerColor: the grid resampled to the frame's columns
     // (one row of the grid after another), Q12.
     std::array<std::vector<uint16_t>, 4> shading_;

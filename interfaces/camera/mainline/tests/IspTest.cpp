@@ -5,6 +5,7 @@
 
 #include <linux/videodev2.h>
 
+#include <algorithm>
 #include <cstdlib>
 
 #include <gtest/gtest.h>
@@ -134,6 +135,48 @@ TEST_F(SoftIspTest, Gray) {
     // Gray: neutral chroma.
     EXPECT_NEAR(image_.u()[0], 128, 2);
     EXPECT_NEAR(image_.v()[0], 128, 2);
+}
+
+TEST(SoftIspZoneTest, Zones) {
+    // Red on the left half, gray on the right; 16x16 pixels per zone.
+    constexpr int kWidth = 256;
+    constexpr int kHeight = 192;
+    const BayerFormat bayer = *GetBayerFormat(V4L2_PIX_FMT_SGRBG8);
+    auto data = Mosaic(bayer, kWidth, kHeight, 128, 128, 128);
+    const auto red = Mosaic(bayer, kWidth, kHeight, 255, 128, 128);
+    for (int y = 0; y < kHeight; ++y) {
+        std::copy_n(red.begin() + y * kWidth, kWidth / 2, data.begin() + y * kWidth);
+    }
+    CaptureFormat format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG8;
+    format.width = kWidth;
+    format.height = kHeight;
+    format.planes = {{kWidth, kWidth * kHeight}};
+    CapturedFrame frame;
+    frame.planes = {{data.data(), data.size()}};
+    for (const bool half : {false, true}) {
+        SoftIsp isp;
+        isp.SetHalfResolution(half);
+        I420Image image;
+        ASSERT_TRUE(isp.Process(format, frame, {}, &image));
+        const IspStats& stats = isp.stats();
+        ASSERT_EQ(stats.zones.size(),
+                  static_cast<size_t>(IspStats::kZoneColumns * IspStats::kZoneRows));
+        for (int row = 0; row < IspStats::kZoneRows; ++row) {
+            for (int column = 0; column < IspStats::kZoneColumns; ++column) {
+                const IspZone& zone = stats.zones[row * IspStats::kZoneColumns + column];
+                EXPECT_NEAR(zone.green, 0.4686, 0.001) << row << "," << column;
+                if (column < IspStats::kZoneColumns / 2) {
+                    EXPECT_EQ(zone.saturated, 0.25) << row << "," << column;
+                    EXPECT_NEAR(zone.red, 1.0, 0.001) << row << "," << column;
+                } else {
+                    EXPECT_EQ(zone.saturated, 0.0) << row << "," << column;
+                    EXPECT_NEAR(zone.red, 0.4686, 0.001) << row << "," << column;
+                }
+            }
+        }
+        EXPECT_NEAR(stats.red, (1.0 + 0.4686) / 2, 0.001);
+    }
 }
 
 TEST_F(SoftIspTest, WhiteBalanceGains) {
