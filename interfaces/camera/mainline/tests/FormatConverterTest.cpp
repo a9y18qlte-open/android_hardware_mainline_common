@@ -219,6 +219,36 @@ TEST_F(ScaleTest, ToPlanarAndSemiPlanar) {
     EXPECT_FALSE(ScaleToYuv(source_, {0, 0, 16, 8}, out, odd, &scratch_));
 }
 
+TEST_F(ScaleTest, NearlyFittingOutputRepeatsEdges) {
+    I420Image source;
+    source.Resize(200, 100);
+    for (int y = 0; y < 100; ++y) {
+        for (int x = 0; x < 200; ++x) source.y()[y * source.y_stride() + x] = static_cast<uint8_t>(x + y);
+    }
+    std::fill_n(source.u(), source.uv_stride() * 50, 100);
+    std::fill_n(source.v(), source.uv_stride() * 50, 150);
+
+    const Size out = {202, 101};
+    std::vector<uint8_t> y(202 * 101), u(101 * 51), v(101 * 51);
+    ASSERT_TRUE(ScaleToYuv(source, {0, 0, 200, 100}, out,
+                           {y.data(), u.data(), v.data(), 202, 101, 1}, &scratch_));
+    EXPECT_EQ(y[0 * 202 + 0], 0);
+    EXPECT_EQ(y[0 * 202 + 1], 0);
+    EXPECT_EQ(y[0 * 202 + 201], 199);
+    EXPECT_EQ(y[100 * 202 + 1], 99);
+    EXPECT_EQ(y[50 * 202 + 101], 150);
+    EXPECT_EQ(u[50 * 101 + 100], 100);
+    EXPECT_EQ(v[0], 150);
+
+    std::vector<uint8_t> nv(202 * 101 + 202 * 51);
+    ASSERT_TRUE(ScaleToYuv(source, {0, 0, 200, 100}, out,
+                           {nv.data(), nv.data() + 202 * 101, nv.data() + 202 * 101 + 1, 202, 202, 2},
+                           &scratch_));
+    EXPECT_EQ(nv[50 * 202 + 101], 150);
+    EXPECT_EQ(nv[202 * 101], 100);
+    EXPECT_EQ(nv[202 * 101 + 1], 150);
+}
+
 TEST_F(ScaleTest, ToRgba) {
     std::vector<uint8_t> rgba(4 * 4 * 4, 0);
     ASSERT_TRUE(ScaleToRgba(source_, {0, 0, 8, 8}, {4, 4}, {rgba.data(), 16}, &scratch_));

@@ -10,6 +10,7 @@
 #include <linux/videodev2.h>
 
 #include <algorithm>
+#include <cstring>
 
 #include <android-base/logging.h>
 #include <libyuv/convert.h>
@@ -230,6 +231,37 @@ Planes CropPlanes(const I420Image& image, const Rect& crop) {
             image.v() + static_cast<size_t>(crop.y / 2) * image.uv_stride() + crop.x / 2};
 }
 
+bool NearlyFits(const Rect& crop, Size output) {
+    return output.width >= crop.width && output.height >= crop.height &&
+           100 * (output.width - crop.width) <= output.width &&
+           100 * (output.height - crop.height) <= output.height;
+}
+
+void PadPlane(const uint8_t* src, int src_stride, int width, int height, uint8_t* dst,
+              int dst_stride, int out_width, int out_height) {
+    const int left = (out_width - width) / 2;
+    const int top = (out_height - height) / 2;
+    for (int y = 0; y < out_height; ++y) {
+        const uint8_t* in = src + static_cast<size_t>(std::clamp(y - top, 0, height - 1)) * src_stride;
+        uint8_t* out = dst + static_cast<size_t>(y) * dst_stride;
+        std::memset(out, in[0], left);
+        std::memcpy(out + left, in, width);
+        std::memset(out + left + width, in[width - 1], out_width - left - width);
+    }
+}
+
+void PadToI420(const I420Image& source, const Rect& crop, I420Image* destination) {
+    const Planes src = CropPlanes(source, crop);
+    PadPlane(src.y, source.y_stride(), crop.width, crop.height, destination->y(),
+             destination->y_stride(), destination->width(), destination->height());
+    const int cw = (destination->width() + 1) / 2;
+    const int ch = (destination->height() + 1) / 2;
+    PadPlane(src.u, source.uv_stride(), crop.width / 2, crop.height / 2, destination->u(),
+             destination->uv_stride(), cw, ch);
+    PadPlane(src.v, source.uv_stride(), crop.width / 2, crop.height / 2, destination->v(),
+             destination->uv_stride(), cw, ch);
+}
+
 // Crops and scales `source` into `scratch` resized to `output`, or returns the
 // crop of `source` itself when no scaling is needed.
 Planes CropScale(const I420Image& source, const Rect& crop, Size output, I420Image* scratch,
@@ -241,7 +273,11 @@ Planes CropScale(const I420Image& source, const Rect& crop, Size output, I420Ima
     }
     scratch->Resize(output.width, output.height);
     scratch->full_range = source.full_range;
-    ScaleToI420(source, crop, scratch);
+    if (NearlyFits(crop, output)) {
+        PadToI420(source, crop, scratch);
+    } else {
+        ScaleToI420(source, crop, scratch);
+    }
     *y_stride = scratch->y_stride();
     *uv_stride = scratch->uv_stride();
     return {scratch->y(), scratch->u(), scratch->v()};
@@ -266,6 +302,15 @@ bool ScaleToYuv(const I420Image& source, const Rect& crop, Size output,
     if (destination.c_step == 1) {
         // Planar: scale straight into the buffer.
         const Planes src = CropPlanes(source, crop);
+        if (NearlyFits(crop, output)) {
+            PadPlane(src.y, source.y_stride(), crop.width, crop.height, destination.y,
+                     destination.y_stride, output.width, output.height);
+            PadPlane(src.u, source.uv_stride(), crop.width / 2, crop.height / 2, destination.cb,
+                     destination.c_stride, cw, ch);
+            PadPlane(src.v, source.uv_stride(), crop.width / 2, crop.height / 2, destination.cr,
+                     destination.c_stride, cw, ch);
+            return true;
+        }
         libyuv::I420Scale(src.y, source.y_stride(), src.u, source.uv_stride(), src.v,
                           source.uv_stride(), crop.width, crop.height, destination.y,
                           destination.y_stride, destination.cb, destination.c_stride,
