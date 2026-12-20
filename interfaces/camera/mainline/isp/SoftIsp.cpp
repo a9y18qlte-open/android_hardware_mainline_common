@@ -748,9 +748,7 @@ std::optional<SoftIsp::Layout> SoftIsp::GetLayout(const CaptureFormat& format,
 std::optional<double> SoftIsp::FocusMeasure(const CaptureFormat& format,
                                             const CapturedFrame& frame, const IspParams& params,
                                             const Rect& window) {
-    // Above this the noise the ISP would remove dominates.
-    constexpr double kMaxGain = 6.0;
-    if (!half_ || params.analogue_gain * params.digital_gain > kMaxGain) return std::nullopt;
+    if (!half_) return std::nullopt;
     const auto layout = GetLayout(format, frame);
     if (!layout.has_value()) return std::nullopt;
     Prepare(layout->bayer, layout->width, layout->height, params);
@@ -805,7 +803,11 @@ std::optional<double> SoftIsp::FocusMeasure(const CaptureFormat& format,
             }
         }
     }
-    return mainline::FocusMeasure(blocks, columns, rows, scale);
+    // Without the ISP's denoise: a floor rising with the gain keeps the
+    // measure close to that of the processed image (imx576, 1x to 22x).
+    const double gain = std::max(params.analogue_gain * params.digital_gain, 1.0);
+    const double noise = std::max(1.0, std::pow(gain / 4.0, 0.35));
+    return mainline::FocusMeasure(blocks, columns, rows, scale, noise);
 }
 
 bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,

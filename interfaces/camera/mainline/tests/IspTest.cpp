@@ -316,9 +316,11 @@ TEST(SoftIspFocusTest, RawMatchesProcessed) {
     EXPECT_NEAR(*soft, processed, processed * 0.1);
     EXPECT_GT(*sharp, 2 * *soft);
     EXPECT_FALSE(measure(60, false, &processed).has_value());
-    IspParams noisy;
-    noisy.analogue_gain = 8.0;
-    EXPECT_FALSE(measure(60, true, &processed, noisy).has_value());
+    IspParams gained;
+    gained.analogue_gain = 16.0;
+    const auto high = measure(60, true, &processed, gained);
+    ASSERT_TRUE(high.has_value());
+    EXPECT_GT(*high, 0.0);
 }
 
 TEST(IspTuningTest, Parse) {

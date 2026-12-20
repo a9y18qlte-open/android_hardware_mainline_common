@@ -63,11 +63,11 @@ double FocusMeasure(const I420Image& image, const Rect& window) {
 }
 
 double FocusMeasure(const std::vector<int32_t>& blocks, int32_t columns, int32_t rows,
-                    int32_t scale) {
+                    int32_t scale, double noise) {
     if (columns < 2 || rows < 2 || blocks.size() < static_cast<size_t>(columns) * rows) {
         return 0.0;
     }
-    const int32_t floor = kNoiseFloor * scale * scale;
+    const auto floor = static_cast<int32_t>(std::lround(kNoiseFloor * noise * scale * scale));
     int64_t total = 0;
     int64_t gradient = 0;
     for (int32_t row = 0; row < rows; ++row) {

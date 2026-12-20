@@ -87,9 +87,8 @@ class SoftIsp {
 
     // FocusMeasure() of `window` (in pixels of the output) of the image
     // Process() would make at half resolution, estimated from the frame's
-    // samples without processing it. Nullopt when not at half resolution,
-    // at high gains (noise the ISP would remove dominates) or when the frame
-    // is unusable.
+    // samples without processing it. Nullopt when not at half resolution or
+    // when the frame is unusable.
     std::optional<double> FocusMeasure(const CaptureFormat& format, const CapturedFrame& frame,
                                        const IspParams& params, const Rect& window);
 
