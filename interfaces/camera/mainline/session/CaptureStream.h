@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <future>
 #include <memory>
 #include <optional>
 
@@ -28,6 +29,13 @@ struct CapturePlan {
     // Raw Bayer frames are processed at half the width and height (see
     // SoftIsp::SetHalfResolution).
     bool half = false;
+};
+
+// AF state as of a captured frame.
+struct FocusState {
+    uint8_t state = 0;
+    bool moving = false;
+    float distance = 0.0f;
 };
 
 // The capture device of a session: streams in the capture mode of the
@@ -61,7 +69,8 @@ class CaptureStream {
     // its CLOCK_BOOTTIME timestamp. Frames the driver flags as corrupt or
     // that fail to decode are skipped, and so are frames that started before
     // `not_before_ns` (CLOCK_MONOTONIC, e.g. before the flash came on).
-    // ENODEV means the device is gone.
+    // ENODEV means the device is gone. While the session handles a frame, the
+    // next one is converted in the background.
     ::android::base::Result<int64_t> Capture(I420Image* image, int64_t not_before_ns = 0);
 
     void Stop();
@@ -69,10 +78,19 @@ class CaptureStream {
     // Size of the images Capture() produces.
     Size size() const;
 
-    // State of AF after the last frame.
-    const Autofocus& autofocus() const { return af_; }
+    // State of AF after the last frame Capture() returned.
+    const FocusState& focus() const { return focus_; }
 
   private:
+    struct Frame {
+        int64_t timestamp_ns;
+        int64_t monotonic_ns;
+    };
+
+    ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns);
+    void Settle();
+    void Discard();
+
     std::unique_ptr<VideoDevice> device_;
     std::unique_ptr<PipelineController> pipeline_;
     ControlDevice* const sensor_;
@@ -86,6 +104,7 @@ class CaptureStream {
     // Frames of the current mode are measured for AF (the preview mode;
     // still captures in another mode are not comparable).
     bool af_frames_ = false;
+    bool prefetch_ = false;
     bool raw_ = false;
     // Differs from the mode's size when a pipeline stage scales.
     Size frame_size_;
@@ -97,6 +116,10 @@ class CaptureStream {
     std::optional<double> carried_exposure_;
     std::optional<CaptureFormat> format_;
     Fraction interval_;
+    FocusState focus_;
+    I420Image next_;
+    std::future<::android::base::Result<Frame>> pending_;
+    std::optional<::android::base::Result<Frame>> prefetched_;
 };
 
 }  // namespace aidl::android::hardware::camera::mainline

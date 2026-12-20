@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <utility>
 
 #include <android-base/logging.h>
 
@@ -66,6 +67,15 @@ CaptureStream::~CaptureStream() {
     Stop();
 }
 
+void CaptureStream::Settle() {
+    if (pending_.valid()) prefetched_ = pending_.get();
+}
+
+void CaptureStream::Discard() {
+    Settle();
+    prefetched_.reset();
+}
+
 void CaptureStream::Configure(const CapturePlan& preview, std::optional<CapturePlan> still) {
     Stop();
     preview_ = preview;
@@ -84,6 +94,10 @@ Size CaptureStream::size() const {
 }
 
 Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still) {
+    Settle();
+    if (still) prefetched_.reset();
+    prefetch_ = !still;
+    const bool half = isp_.half_resolution();
     CapturePlan plan = still && still_.has_value() ? *still_ : preview_;
     if (still && still_.has_value() && raw_ && device_->IsStreaming() &&
         mode_.size == preview_.mode.size && mode_.fourcc == preview_.mode.fourcc) {
@@ -110,10 +124,12 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
         if (!raw_) carried_exposure_.reset();
     }
     isp_.SetHalfResolution(raw_ && plan.half);
+    if (isp_.half_resolution() != half) prefetched_.reset();
 
     const Fraction target = ChooseFrameInterval(mode_.intervals, settings.fps_range[1]);
 
     if (!device_->IsStreaming() || !SameInterval(target, interval_)) {
+        prefetched_.reset();
         device_->StopStreaming();
         if (!format_.has_value()) {
             frame_size_ = mode_.size;
@@ -171,7 +187,8 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     return {};
 }
 
-Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) {
+Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
+                                                        int64_t not_before_ns) {
     if (!format_.has_value() || !device_->IsStreaming()) {
         return Error(EINVAL) << device_->Info().name << ": not streaming";
     }
@@ -211,12 +228,35 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) 
             if (queued.error().code().value() == ENODEV) return queued.error();
             LOG(WARNING) << queued.error().message();
         }
-        if (converted) return timestamp;
+        if (converted) return Frame{timestamp, frame->timestamp_ns};
     }
     return Error(EIO) << device_->Info().name << ": no usable frame";
 }
 
+Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) {
+    Settle();
+    std::optional<Result<Frame>> ready = std::exchange(prefetched_, std::nullopt);
+    if (ready.has_value() && ready->ok()) {
+        const int64_t age = Now(CLOCK_MONOTONIC) - (*ready)->monotonic_ns;
+        if ((*ready)->monotonic_ns <= 0 || (*ready)->monotonic_ns < not_before_ns ||
+            age > 3 * interval_.ToNanoseconds()) {
+            ready.reset();
+        } else {
+            std::swap(*image, next_);
+        }
+    }
+    if (!ready.has_value()) ready = CaptureFrame(image, not_before_ns);
+    if (!ready->ok()) return ready->error();
+
+    focus_ = {.state = af_.state(), .moving = af_.moving(), .distance = af_.distance()};
+    if (prefetch_ && af_frames_) {
+        pending_ = std::async(std::launch::async, [this] { return CaptureFrame(&next_, 0); });
+    }
+    return (*ready)->timestamp_ns;
+}
+
 void CaptureStream::Stop() {
+    Discard();
     device_->StopStreaming();
 }
 

@@ -567,11 +567,11 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     metadata.SetU8(ANDROID_CONTROL_AE_STATE, flash.ae_state);
     metadata.SetU8(ANDROID_FLASH_STATE, flash.flash_state);
     if (description_->has_lens()) {
-        const Autofocus& af = capture_.autofocus();
-        metadata.SetU8(ANDROID_CONTROL_AF_STATE, af.state());
+        const FocusState& af = capture_.focus();
+        metadata.SetU8(ANDROID_CONTROL_AF_STATE, af.state);
         metadata.SetU8(ANDROID_LENS_STATE,
-                       af.moving() ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY);
-        metadata.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance());
+                       af.moving ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY);
+        metadata.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance);
     }
     SendResult(std::move(result), &metadata);
 }
