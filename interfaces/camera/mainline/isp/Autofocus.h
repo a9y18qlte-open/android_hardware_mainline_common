@@ -48,14 +48,12 @@ class Autofocus {
     static constexpr int kFineSteps = 2;
     // The coarse scan ends this far below the best sharpness, twice, or
     // kPeakFall below it once.
-    static constexpr double kPeakDrop = 0.7;
-    static constexpr double kPeakFall = 0.5;
-    // A peak less than this much sharper than the dullest position is no
-    // peak (flat or dark scene): unfocused.
+    static constexpr double kPeakDrop = 0.8;
+    static constexpr double kPeakFall = 0.55;
     static constexpr double kMinContrast = 1.25;
-    // A peak below this sharpness is blur from outside the window on a
-    // featureless one: unfocused.
+    static constexpr double kStrongContrast = 2.0;
     static constexpr double kMinSharpness = 0.005;
+    static constexpr double kMinLowContrastSharpness = 0.002;
     // Continuous AF: the scene changed when sharpness drops past
     // kChangedRatio (with a scene change) or kStillDropRatio (without) for
     // kChangedFrames frames, and settled after kSettledFrames calmer frames.
@@ -167,6 +165,7 @@ class Autofocus {
     // INACTIVE although the next scan started.
     bool cancelled_ = false;
     bool focused_ = false;
+    bool positioned_ = false;
 
     int32_t position_ = -1;
     int64_t moved_ns_ = 0;

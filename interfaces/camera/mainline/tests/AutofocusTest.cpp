@@ -139,7 +139,7 @@ TEST_F(AutofocusTest, ScanStopsPastThePeak) {
 }
 
 TEST_F(AutofocusTest, FaintPeakIsNotFocused) {
-    detail_ = 0.15;
+    detail_ = 0.08;
     Frame(ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_TRIGGER_START);
     ASSERT_TRUE(Settle(ANDROID_CONTROL_AF_MODE_AUTO));
     EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
@@ -399,18 +399,97 @@ TEST(AutofocusSettleTest, LargeMoveUsesLongerSettle) {
     FakeVideoDevice lens(FakeVideoDevice::UvcInfo("v4l-subdev1", "/sys/devices/test"), {});
     lens.controls()[V4L2_CID_FOCUS_ABSOLUTE] = 0;
     lens.ranges()[V4L2_CID_FOCUS_ABSOLUTE] = {0, 1023, 1, 0};
-    Autofocus af(&lens, FocusRange{100, 600}, 6'000'000);
+    Autofocus af(&lens, FocusRange{300, 800}, 6'000'000);
     const int64_t t0 = 1'000'000'000;
-    af.Apply({.mode = ANDROID_CONTROL_AF_MODE_OFF, .distance = 10.0f}, t0);
-    EXPECT_EQ(*lens.GetControl(V4L2_CID_FOCUS_ABSOLUTE), 600);
     af.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .trigger = ANDROID_CONTROL_AF_TRIGGER_START},
              t0 + 1'000'000);
     const int32_t first = *lens.GetControl(V4L2_CID_FOCUS_ABSOLUTE);
-    EXPECT_EQ(first, 50);
+    EXPECT_EQ(first, 250);
     af.Update(0.01, t0 + kInterval, kInterval, t0 + kInterval, t0 + 1'000'000 + 15'000'000);
     EXPECT_EQ(*lens.GetControl(V4L2_CID_FOCUS_ABSOLUTE), first);
     af.Update(0.01, t0 + kInterval, kInterval, t0 + kInterval, t0 + 1'000'000 + 31'000'000);
     EXPECT_NE(*lens.GetControl(V4L2_CID_FOCUS_ABSOLUTE), first);
+}
+
+TEST_F(AutofocusTest, AutoToContinuousKeepsFocusWithoutRescan) {
+    Frame(ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_TRIGGER_START);
+    ASSERT_TRUE(Settle(ANDROID_CONTROL_AF_MODE_AUTO));
+    ASSERT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    const int32_t focused = position();
+
+    Frame(ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+    EXPECT_FALSE(af_.moving());
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED);
+    EXPECT_EQ(position(), focused);
+}
+
+TEST_F(AutofocusTest, RetapAtSameDepthHillClimbsWithoutDroppingToInfinity) {
+    peak_ = 500;
+    Frame(ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_TRIGGER_START);
+    ASSERT_TRUE(Settle(ANDROID_CONTROL_AF_MODE_AUTO));
+    ASSERT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    ASSERT_NEAR(position(), 500, 15);
+
+    region_ = {120, 120, 100, 100};
+    int32_t lowest = position();
+    Frame(ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_TRIGGER_START);
+    lowest = std::min(lowest, position());
+    for (int i = 0; i < 60 && af_.moving(); ++i) {
+        Frame(ANDROID_CONTROL_AF_MODE_AUTO);
+        lowest = std::min(lowest, position());
+    }
+    EXPECT_FALSE(af_.moving());
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    EXPECT_NEAR(position(), 500, 15);
+    EXPECT_GT(lowest, 400);
+}
+
+TEST_F(AutofocusTest, LowTextureHighContrastHandPeakIsFocused) {
+    auto hand_sharpness = [](int32_t pos) {
+        const double d = (pos - 250) / 60.0;
+        return 0.000022 + 0.0036 * std::exp(-d * d);
+    };
+    now_ += kInterval;
+    af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO,
+               .trigger = ANDROID_CONTROL_AF_TRIGGER_START,
+               .region = region_},
+              now_);
+    for (int i = 0; i < 200 && af_.moving(); ++i) {
+        now_ += kInterval;
+        af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .region = region_}, now_);
+        af_.Update(hand_sharpness(position()), now_, kInterval, now_);
+    }
+    EXPECT_FALSE(af_.moving());
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    EXPECT_NEAR(position(), 250, 15);
+}
+
+TEST_F(AutofocusTest, WallBleedLowContrastPeakIsNotFocused) {
+    auto wall_sharpness = [](int32_t pos) {
+        const double d = (pos - 250) / 60.0;
+        return 0.0023 + 0.00074 * std::exp(-d * d);
+    };
+    now_ += kInterval;
+    af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO,
+               .trigger = ANDROID_CONTROL_AF_TRIGGER_START,
+               .region = region_},
+              now_);
+    for (int i = 0; i < 200 && af_.moving(); ++i) {
+        now_ += kInterval;
+        af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .region = region_}, now_);
+        af_.Update(wall_sharpness(position()), now_, kInterval, now_);
+    }
+    EXPECT_FALSE(af_.moving());
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
+    EXPECT_NEAR(af_.distance(), 1.0f, 0.05f);
+}
+
+TEST_F(AutofocusTest, FullSweepStartsFromCloserEnd) {
+    Frame(ANDROID_CONTROL_AF_MODE_OFF, ANDROID_CONTROL_AF_TRIGGER_IDLE, Autofocus::kMacroDiopters);
+    EXPECT_EQ(position(), 600);
+    Frame(ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN);
+    EXPECT_EQ(position(), 650);
 }
 
 }  // namespace
