@@ -596,39 +596,46 @@ void SoftIsp::DenoiseChroma(I420Image* out) {
     const int reciprocal = (1 << 16) / window;
 
     const int tasks = (height + kBandRows - 1) / kBandRows;
-    pool_->Run(2 * tasks, [&](int task) {
+    auto average = [reciprocal](uint32_t sum) {
+        return static_cast<uint8_t>((sum * static_cast<uint32_t>(reciprocal) + (1u << 15)) >> 16);
+    };
+    uint8_t* const temp = scratch_.data();
+    pool_->Run(2 * tasks, [=](int task) {
         const int p = task % 2;
         const int y0 = (task / 2) * kBandRows;
         const int y1 = std::min(y0 + kBandRows, height);
+        std::vector<uint16_t> storage(width);
+        uint16_t* __restrict sums = storage.data();
         for (int y = y0; y < y1; ++y) {
-            const uint8_t* src = planes[p] + static_cast<size_t>(y) * stride;
-            uint8_t* dst = scratch_.data() + p * plane + static_cast<size_t>(y) * stride;
-            int sum = 0;
-            for (int i = -radius; i <= radius; ++i) sum += src[Reflect(i, width)];
-            for (int x = 0; x < width; ++x) {
-                dst[x] = static_cast<uint8_t>((sum * reciprocal + (1 << 15)) >> 16);
-                sum += src[Reflect(x + radius + 1, width)] - src[Reflect(x - radius, width)];
+            const uint8_t* __restrict src = planes[p] + static_cast<size_t>(y) * stride;
+            uint8_t* __restrict dst = temp + p * plane + static_cast<size_t>(y) * stride;
+            std::fill(sums, sums + width, 0);
+            for (int i = -radius; i <= radius; ++i) {
+                for (int x = radius; x < width - radius; ++x) sums[x] += src[x + i];
             }
+            for (int x = 0; x < width; ++x) {
+                if (x == radius) x = std::max(width - radius, radius);
+                for (int i = -radius; i <= radius; ++i) sums[x] += src[Reflect(x + i, width)];
+            }
+            for (int x = 0; x < width; ++x) dst[x] = average(sums[x]);
         }
     });
-    pool_->Run(2 * tasks, [&](int task) {
+    pool_->Run(2 * tasks, [=](int task) {
         const int p = task % 2;
         const int y0 = (task / 2) * kBandRows;
         const int y1 = std::min(y0 + kBandRows, height);
-        const uint8_t* src = scratch_.data() + p * plane;
-        std::vector<int32_t> sums(width, 0);
-        for (int i = -radius; i <= radius; ++i) {
-            const uint8_t* row = src + static_cast<size_t>(Reflect(y0 + i, height)) * stride;
-            for (int x = 0; x < width; ++x) sums[x] += row[x];
-        }
+        const uint8_t* src = temp + p * plane;
+        std::vector<uint16_t> storage(width);
+        uint16_t* __restrict sums = storage.data();
         for (int y = y0; y < y1; ++y) {
-            uint8_t* dst = planes[p] + static_cast<size_t>(y) * stride;
-            const uint8_t* add = src + static_cast<size_t>(Reflect(y + radius + 1, height)) * stride;
-            const uint8_t* remove = src + static_cast<size_t>(Reflect(y - radius, height)) * stride;
-            for (int x = 0; x < width; ++x) {
-                dst[x] = static_cast<uint8_t>((sums[x] * reciprocal + (1 << 15)) >> 16);
-                sums[x] += add[x] - remove[x];
+            std::fill(sums, sums + width, 0);
+            for (int i = -radius; i <= radius; ++i) {
+                const uint8_t* __restrict row =
+                        src + static_cast<size_t>(Reflect(y + i, height)) * stride;
+                for (int x = 0; x < width; ++x) sums[x] += row[x];
             }
+            uint8_t* __restrict dst = planes[p] + static_cast<size_t>(y) * stride;
+            for (int x = 0; x < width; ++x) dst[x] = average(sums[x]);
         }
     });
 }
