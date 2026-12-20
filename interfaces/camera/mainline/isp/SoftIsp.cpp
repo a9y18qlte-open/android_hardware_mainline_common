@@ -89,23 +89,27 @@ struct ColorPipeline {
     bool identity;
     const uint8_t* tone;
 
-    inline void Apply(int r, int g, int b, uint8_t* rgb) const {
-        if (!identity) {
-            const int rr = (m[0] * r + m[1] * g + m[2] * b + (1 << (kCcmShift - 1))) >> kCcmShift;
-            const int gg = (m[3] * r + m[4] * g + m[5] * b + (1 << (kCcmShift - 1))) >> kCcmShift;
-            const int bb = (m[6] * r + m[7] * g + m[8] * b + (1 << (kCcmShift - 1))) >> kCcmShift;
-            r = ClampLinear(rr);
-            g = ClampLinear(gg);
-            b = ClampLinear(bb);
-        }
-        rgb[0] = tone[r];
-        rgb[1] = tone[g];
-        rgb[2] = tone[b];
+    inline void Correct(int* r, int* g, int* b) const {
+        if (identity) return;
+        const int rr = (m[0] * *r + m[1] * *g + m[2] * *b + (1 << (kCcmShift - 1))) >> kCcmShift;
+        const int gg = (m[3] * *r + m[4] * *g + m[5] * *b + (1 << (kCcmShift - 1))) >> kCcmShift;
+        const int bb = (m[6] * *r + m[7] * *g + m[8] * *b + (1 << (kCcmShift - 1))) >> kCcmShift;
+        *r = ClampLinear(rr);
+        *g = ClampLinear(gg);
+        *b = ClampLinear(bb);
+    }
+
+    // Writes pixel x of a planar row: `width` red, then green, then blue.
+    inline void Apply(int r, int g, int b, uint8_t* row, int x, int width) const {
+        Correct(&r, &g, &b);
+        row[x] = tone[r];
+        row[width + x] = tone[g];
+        row[2 * width + x] = tone[b];
     }
 };
 
 // Demosaics a pair of rows (the top one at an even row of the frame) into
-// 8 bit RGB.
+// planar 8 bit RGB.
 template <BayerColor k00, BayerColor k10, BayerColor k01, BayerColor k11>
 void DemosaicPair(const uint16_t* top, int stride, int width, const ColorPipeline& color,
                   uint8_t* rgb_top, uint8_t* rgb_bottom) {
@@ -113,13 +117,13 @@ void DemosaicPair(const uint16_t* top, int stride, int width, const ColorPipelin
     for (int x = 0; x < width; x += 2) {
         int r, g, b;
         Interpolate<k00>(top + x, stride, &r, &g, &b);
-        color.Apply(r, g, b, rgb_top + 3 * x);
+        color.Apply(r, g, b, rgb_top, x, width);
         Interpolate<k10>(top + x + 1, stride, &r, &g, &b);
-        color.Apply(r, g, b, rgb_top + 3 * x + 3);
+        color.Apply(r, g, b, rgb_top, x + 1, width);
         Interpolate<k01>(bottom + x, stride, &r, &g, &b);
-        color.Apply(r, g, b, rgb_bottom + 3 * x);
+        color.Apply(r, g, b, rgb_bottom, x, width);
         Interpolate<k11>(bottom + x + 1, stride, &r, &g, &b);
-        color.Apply(r, g, b, rgb_bottom + 3 * x + 3);
+        color.Apply(r, g, b, rgb_bottom, x + 1, width);
     }
 }
 
@@ -185,8 +189,11 @@ struct SoftIsp::Band {
     std::vector<uint32_t> gains[2];
     int gains_group[2] = {-1, -1};
     uint64_t gains_generation[2] = {0, 0};
-    // 8 bit RGB of the rows being emitted, then their luma.
+    // Planar 8 bit RGB of the rows being emitted (per row: red, green, blue),
+    // then their luma.
     std::vector<uint8_t> rgb;
+    std::vector<uint16_t> linear_rgb;
+    std::vector<int16_t> chroma;
     std::vector<uint8_t> luma;
     std::vector<uint8_t> smooth;
     double sums[4] = {};
@@ -399,33 +406,53 @@ void SoftIsp::EmitRows(Band* band, int rows, int y_first, int y0, int y1, int wi
     band->luma.resize(static_cast<size_t>(rows) * width);
     uint8_t* luma = band->luma.data();
     for (int i = 0; i < rows; ++i) {
-        const uint8_t* src = rgb + static_cast<size_t>(i) * width * 3;
-        uint8_t* dst = luma + static_cast<size_t>(i) * width;
+        const uint8_t* __restrict red = rgb + static_cast<size_t>(i) * width * 3;
+        const uint8_t* __restrict green = red + width;
+        const uint8_t* __restrict blue = green + width;
+        uint8_t* __restrict dst = luma + static_cast<size_t>(i) * width;
         for (int x = 0; x < width; ++x) {
             dst[x] = static_cast<uint8_t>(
-                    ((66 * src[3 * x] + 129 * src[3 * x + 1] + 25 * src[3 * x + 2] + 128) >> 8) +
-                    16);
+                    ((66 * red[x] + 129 * green[x] + 25 * blue[x] + 128) >> 8) + 16);
         }
     }
 
     const uint8_t* chroma = chroma_.data();
+    const int pairs = width / 2;
+    const int chroma_width = (width + 1) / 2;
+    band->chroma.resize(static_cast<size_t>(chroma_width) * 2);
+    int16_t* __restrict cbs = band->chroma.data();
+    int16_t* __restrict crs = cbs + chroma_width;
     for (int y = y0; y < y1; y += 2) {
         const int i = y - y_first;
         const uint8_t* top = rgb + static_cast<size_t>(i) * width * 3;
         const uint8_t* bottom = i + 1 < rows && y + 1 < out->height() ? top + width * 3 : top;
-        uint8_t* u = out->u() + static_cast<size_t>(y / 2) * out->uv_stride();
-        uint8_t* v = out->v() + static_cast<size_t>(y / 2) * out->uv_stride();
-        for (int x = 0; x < width; x += 2) {
-            const int right = x + 1 < width ? 3 : 0;
-            const uint8_t* a = top + 3 * x;
-            const uint8_t* b = bottom + 3 * x;
-            const int r = (a[0] + a[right] + b[0] + b[right] + 2) >> 2;
-            const int g = (a[1] + a[right + 1] + b[1] + b[right + 1] + 2) >> 2;
-            const int bl = (a[2] + a[right + 2] + b[2] + b[right + 2] + 2) >> 2;
-            const int cb = ((-38 * r - 74 * g + 112 * bl + 128) >> 8) + 128;
-            const int cr = ((112 * r - 94 * g - 18 * bl + 128) >> 8) + 128;
-            u[x / 2] = chroma[std::clamp(cb, 0, 255)];
-            v[x / 2] = chroma[std::clamp(cr, 0, 255)];
+        const uint8_t* __restrict tr = top;
+        const uint8_t* __restrict tg = top + width;
+        const uint8_t* __restrict tb = top + 2 * width;
+        const uint8_t* __restrict br = bottom;
+        const uint8_t* __restrict bg = bottom + width;
+        const uint8_t* __restrict bb = bottom + 2 * width;
+        for (int c = 0; c < pairs; ++c) {
+            const int x = 2 * c;
+            const int r = (tr[x] + tr[x + 1] + br[x] + br[x + 1] + 2) >> 2;
+            const int g = (tg[x] + tg[x + 1] + bg[x] + bg[x + 1] + 2) >> 2;
+            const int b = (tb[x] + tb[x + 1] + bb[x] + bb[x + 1] + 2) >> 2;
+            cbs[c] = static_cast<int16_t>(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+            crs[c] = static_cast<int16_t>(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+        }
+        if (pairs < chroma_width) {
+            const int x = width - 1;
+            const int r = (2 * tr[x] + 2 * br[x] + 2) >> 2;
+            const int g = (2 * tg[x] + 2 * bg[x] + 2) >> 2;
+            const int b = (2 * tb[x] + 2 * bb[x] + 2) >> 2;
+            cbs[pairs] = static_cast<int16_t>(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+            crs[pairs] = static_cast<int16_t>(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+        }
+        uint8_t* __restrict u = out->u() + static_cast<size_t>(y / 2) * out->uv_stride();
+        uint8_t* __restrict v = out->v() + static_cast<size_t>(y / 2) * out->uv_stride();
+        for (int c = 0; c < chroma_width; ++c) {
+            u[c] = chroma[std::clamp<int>(cbs[c], 0, 255)];
+            v[c] = chroma[std::clamp<int>(crs[c], 0, 255)];
         }
     }
 
@@ -514,6 +541,7 @@ void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uin
     const int out_rows = p1 - p0;
     band->linear.resize(static_cast<size_t>(2) * padded);
     band->rgb.resize(static_cast<size_t>(out_rows) * out_width * 3);
+    band->linear_rgb.resize(static_cast<size_t>(out_width) * 3);
 
     int position[4];
     for (int i = 0; i < 4; ++i) position[static_cast<int>(bayer.pattern[i])] = i;
@@ -534,11 +562,22 @@ void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uin
         const uint16_t* green_red = samples[position[static_cast<int>(BayerColor::kGreenRed)]];
         const uint16_t* green_blue = samples[position[static_cast<int>(BayerColor::kGreenBlue)]];
         const uint16_t* blue = samples[position[static_cast<int>(BayerColor::kBlue)]];
-        uint8_t* rgb = band->rgb.data() + static_cast<size_t>(oy - p0) * out_width * 3;
+        uint8_t* __restrict rgb = band->rgb.data() + static_cast<size_t>(oy - p0) * out_width * 3;
+        uint16_t* __restrict lr = band->linear_rgb.data();
+        uint16_t* __restrict lg = lr + out_width;
+        uint16_t* __restrict lb = lg + out_width;
         for (int ox = 0; ox < out_width; ++ox) {
             const int x = 2 * ox;
-            color.Apply(red[x], (green_red[x] + green_blue[x] + 1) >> 1, blue[x], rgb + 3 * ox);
+            int r = red[x];
+            int g = (green_red[x] + green_blue[x] + 1) >> 1;
+            int b = blue[x];
+            color.Correct(&r, &g, &b);
+            lr[ox] = static_cast<uint16_t>(r);
+            lg[ox] = static_cast<uint16_t>(g);
+            lb[ox] = static_cast<uint16_t>(b);
         }
+        const uint8_t* __restrict tone = color.tone;
+        for (int i = 0; i < 3 * out_width; ++i) rgb[i] = tone[lr[i]];
     }
     EmitRows(band, out_rows, p0, y0, y1, out_width, out);
 }
