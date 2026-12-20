@@ -21,6 +21,12 @@ namespace aidl::android::hardware::camera::mainline {
 // mean luma. Only comparable between images of the same size.
 inline constexpr int32_t kFocusMeasureWidth = 360;
 double FocusMeasure(const I420Image& image, const Rect& window);
+// Size of the blocks FocusMeasure() averages an image `width` wide down to.
+int32_t FocusMeasureScale(int32_t width);
+// FocusMeasure() from the luma sums of `rows` x `columns` blocks of
+// `scale` x `scale` pixels.
+double FocusMeasure(const std::vector<int32_t>& blocks, int32_t columns, int32_t rows,
+                    int32_t scale);
 
 // Contrast detection autofocus for a lens driven through
 // V4L2_CID_FOCUS_ABSOLUTE, implementing Android's AF modes and states:

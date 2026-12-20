@@ -32,9 +32,12 @@ ControlDevice* UsableLens(ControlDevice* lens) {
 
 }  // namespace
 
+int32_t FocusMeasureScale(int32_t width) {
+    return std::max(1, (width + kFocusMeasureWidth / 2) / kFocusMeasureWidth);
+}
+
 double FocusMeasure(const I420Image& image, const Rect& window) {
-    const int32_t scale =
-            std::max(1, (image.width() + kFocusMeasureWidth / 2) / kFocusMeasureWidth);
+    const int32_t scale = FocusMeasureScale(image.width());
     const int32_t x0 = std::clamp(window.x, 0, image.width());
     const int32_t y0 = std::clamp(window.y, 0, image.height());
     const int32_t columns = (std::clamp(window.x + window.width, x0, image.width()) - x0) / scale;
@@ -56,7 +59,14 @@ double FocusMeasure(const I420Image& image, const Rect& window) {
             }
         }
     }
+    return FocusMeasure(blocks, columns, rows, scale);
+}
 
+double FocusMeasure(const std::vector<int32_t>& blocks, int32_t columns, int32_t rows,
+                    int32_t scale) {
+    if (columns < 2 || rows < 2 || blocks.size() < static_cast<size_t>(columns) * rows) {
+        return 0.0;
+    }
     const int32_t floor = kNoiseFloor * scale * scale;
     int64_t total = 0;
     int64_t gradient = 0;
