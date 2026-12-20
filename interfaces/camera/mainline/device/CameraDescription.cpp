@@ -22,6 +22,7 @@
 #include <system/camera_metadata.h>
 
 #include "isp/Autofocus.h"
+#include "isp/IspTuning.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -146,12 +147,21 @@ void CameraDescription::BuildCharacteristics() {
     int32_t min_rate = INT32_MAX;
     for (const auto& range : fps_ranges_) min_rate = std::min(min_rate, range[0]);
 
-    const float physical_width = kNominalSensorWidthMm;
-    const float physical_height = kNominalSensorWidthMm * static_cast<float>(array.height) /
-                                  static_cast<float>(array.width);
+    float physical_width = kNominalSensorWidthMm;
     focal_length_ =
             physical_width / (2.0f * std::tan(kNominalHorizontalFovDegrees / 2.0f * M_PI / 180.0f));
     aperture_ = kNominalAperture;
+    if (candidate_.properties.tuning.has_value()) {
+        if (auto tuning = LoadIspTuning(*candidate_.properties.tuning);
+            tuning.has_value() && tuning->lens.has_value()) {
+            focal_length_ = tuning->lens->focal_length;
+            aperture_ = tuning->lens->aperture;
+            physical_width = 2.0f * focal_length_ *
+                             std::tan(tuning->lens->horizontal_fov / 2.0f * M_PI / 180.0f);
+        }
+    }
+    const float physical_height =
+            physical_width * static_cast<float>(array.height) / static_cast<float>(array.width);
 
     Metadata& m = characteristics_;
 

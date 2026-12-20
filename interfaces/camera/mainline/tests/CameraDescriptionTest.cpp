@@ -6,6 +6,9 @@
 #include <linux/videodev2.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
 #include <set>
 #include <tuple>
 
@@ -91,6 +94,35 @@ TEST(CameraDescriptionTest, InternalCharacteristics) {
     auto back = CameraDescription::Create(Webcam(true, Facing::kBack, 90));
     ASSERT_NE(back, nullptr);
     EXPECT_EQ(back->characteristics().GetU8(ANDROID_LENS_FACING), ANDROID_LENS_FACING_BACK);
+}
+
+TEST(CameraDescriptionTest, TuningLensOptics) {
+    const std::string path = "/tmp/camera_description_lens_test.tuning";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << "lens 5.54 2.4 36.4\n";
+    }
+    CameraCandidate candidate = Webcam(true, Facing::kBack, 90);
+    candidate.properties.tuning = path;
+    auto description = CameraDescription::Create(candidate);
+    std::remove(path.c_str());
+    ASSERT_NE(description, nullptr);
+    const float expected_width = 2.0f * 5.54f * std::tan(36.4f / 2.0f * M_PI / 180.0f);
+    const float expected_height = expected_width * 1080.0f / 1920.0f;
+    EXPECT_FLOAT_EQ(description->focal_length(), 5.54f);
+    EXPECT_FLOAT_EQ(description->aperture(), 2.4f);
+    const Metadata& m = description->characteristics();
+    auto focal = m.Find(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+    auto aperture = m.Find(ANDROID_LENS_INFO_AVAILABLE_APERTURES);
+    auto size = m.Find(ANDROID_SENSOR_INFO_PHYSICAL_SIZE);
+    ASSERT_TRUE(focal.has_value());
+    ASSERT_TRUE(aperture.has_value());
+    ASSERT_TRUE(size.has_value());
+    EXPECT_FLOAT_EQ(focal->data.f[0], 5.54f);
+    EXPECT_FLOAT_EQ(aperture->data.f[0], 2.4f);
+    EXPECT_FLOAT_EQ(size->data.f[0], expected_width);
+    EXPECT_FLOAT_EQ(size->data.f[1], expected_height);
 }
 
 std::vector<uint8_t> U8s(const Metadata& m, uint32_t tag) {

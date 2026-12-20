@@ -230,10 +230,10 @@ Everything is derived from what the capture node offers:
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
   the AE modes `ON_AUTO_FLASH` and `ON_ALWAYS_FLASH`, and torch strength
   levels when the LEDs have more than one.
-* V4L2 does not describe optics. Focal length, aperture and physical sensor
-  size are nominal values of a typical webcam (3.6 mm wide sensor, 70 degree
-  horizontal field of view, f/2.0); they only affect field of view
-  calculations in apps.
+* V4L2 does not describe optics. By default, focal length, aperture and
+  physical sensor size are nominal values of a typical webcam (3.6 mm wide
+  sensor, 70 degree horizontal field of view, f/2.0); tuning files can
+  override them with `lens`.
 * `SENSOR_ORIENTATION` is 0 for external cameras (see above for internal
   ones).
 * With `advertise_rgb`, every output size is also offered as `RGBA_8888`.
@@ -308,6 +308,7 @@ module, one `key values...` line each, `#` comments:
 | `chroma_denoise` | radius | Chroma box filter radius in chroma samples. |
 | `af_range` | infinity macro | Lens positions (`V4L2_CID_FOCUS_ABSOLUTE`) of focus at infinity and the closest focus. |
 | `af_settle` | milliseconds | Time the lens takes to settle after a move (default 15). |
+| `lens` | focal_mm aperture hfov_deg | Physical focal length (mm), f-number, and horizontal field of view (degrees) for camera characteristics. |
 | `sensitivity` | width height factor | Sensitivity of the sensor mode of that size relative to the others, e.g. of a binned mode that sums pixels. |
 
 Statistics of every frame (mean per colour, clipped samples) drive:

@@ -350,6 +350,7 @@ TEST(IspTuningTest, Parse) {
             "sensitivity 2880 2154 2.04\n"
             "af_range 100 600\n"
             "af_settle 7.5\n"
+            "lens 3.93 1.7 64.8\n"
             "awb_locus 0.86 0.30 0.47 0.57 0.60 0.36\n"
             "luma_denoise 3.5\n"
             "unknown 1\n",
@@ -373,6 +374,10 @@ TEST(IspTuningTest, Parse) {
     EXPECT_EQ(tuning->focus_range->infinity, 100);
     EXPECT_EQ(tuning->focus_range->macro, 600);
     EXPECT_EQ(tuning->focus_settle_ns, 7'500'000);
+    ASSERT_TRUE(tuning->lens.has_value());
+    EXPECT_FLOAT_EQ(tuning->lens->focal_length, 3.93f);
+    EXPECT_FLOAT_EQ(tuning->lens->aperture, 1.7f);
+    EXPECT_FLOAT_EQ(tuning->lens->horizontal_fov, 64.8f);
     EXPECT_FLOAT_EQ(tuning->luma_denoise, 3.5f);
     ASSERT_EQ(tuning->white_locus.size(), 3u);
     EXPECT_DOUBLE_EQ(tuning->white_locus[0].red, 0.47);
@@ -381,6 +386,9 @@ TEST(IspTuningTest, Parse) {
     EXPECT_TRUE(ParseIspTuning("awb_locus 0.5 0.5\n", "test")->white_locus.empty());
     EXPECT_TRUE(ParseIspTuning("awb_locus 0.5 0.5 0.6\n", "test")->white_locus.empty());
     EXPECT_TRUE(ParseIspTuning("awb_locus 0.5 0.5 0.6 -1\n", "test")->white_locus.empty());
+    EXPECT_FALSE(ParseIspTuning("lens 0 1.7 64.8\n", "test")->lens.has_value());
+    EXPECT_FALSE(ParseIspTuning("lens 3.93 1.7 180\n", "test")->lens.has_value());
+    EXPECT_FALSE(ParseIspTuning("lens 3.93 1.7\n", "test")->lens.has_value());
 }
 
 TEST(GainModelTest, Sony) {

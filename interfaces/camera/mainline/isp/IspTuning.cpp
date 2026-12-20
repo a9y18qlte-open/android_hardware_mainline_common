@@ -148,6 +148,13 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             ok = static_cast<bool>(in >> milliseconds) && milliseconds >= 0.0 &&
                  milliseconds <= 100.0;
             if (ok) tuning.focus_settle_ns = std::llround(milliseconds * 1'000'000);
+        } else if (key == "lens") {
+            LensOptics lens;
+            ok = static_cast<bool>(in >> lens.focal_length >> lens.aperture >>
+                                   lens.horizontal_fov) &&
+                 lens.focal_length > 0.0f && lens.aperture > 0.0f && lens.horizontal_fov > 0.0f &&
+                 lens.horizontal_fov < 180.0f;
+            if (ok) tuning.lens = lens;
         } else if (key == "awb_locus") {
             std::vector<WhitePoint> locus;
             WhitePoint point;
