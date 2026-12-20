@@ -38,6 +38,8 @@ constexpr int kMaxStaleFrames = 30;
 // first one after streaming starts.
 constexpr std::chrono::milliseconds kMinFrameTimeout{1500};
 
+constexpr uint32_t kCaptureBuffers = 6;
+
 int64_t Now(clockid_t clock) {
     timespec ts;
     clock_gettime(clock, &ts);
@@ -172,7 +174,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
                 carried_exposure_.reset();
             }
         }
-        if (auto started = device_->StartStreaming(kPipelineMaxDepth); !started.ok()) {
+        if (auto started = device_->StartStreaming(kCaptureBuffers); !started.ok()) {
             return started.error();
         }
         LOG(INFO) << device_->Info().name << ": capturing " << FourccToString(mode_.fourcc) << " "
