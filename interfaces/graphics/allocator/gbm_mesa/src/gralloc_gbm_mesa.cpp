@@ -20,7 +20,7 @@
 #include <string.h>
 #include <syscall.h>
 
-// #include <mutex>
+#include <mutex>
 #include <unordered_map>
 
 #include <cutils/log.h>
@@ -34,7 +34,8 @@
 // We store the BO with a K,V map [buffer_handle_t, struct gbm_bo] named gbm_bo_handle_map.
 static std::unordered_map<buffer_handle_t, struct gbm_bo *> gbm_bo_handle_map;
 
-// static std::mutex _gbm_bo_handle_map_mutex;
+// Binder, MediaCodec and render threads share this map inside one process.
+static std::mutex _gbm_bo_handle_map_mutex;
 // static std::mutex _gbm_dev_mutex;
 
 static int _gbm_dev_fd = -1;
@@ -453,7 +454,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
 #endif
 
     {
-        // std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+        std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
         gbm_bo_handle_map.emplace(buffer_handle, bo);
     }
 
@@ -469,7 +470,7 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
 }
 
 struct gbm_bo *gralloc_get_gbm_bo_from_handle(buffer_handle_t handle) {
-    // std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+    std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
     auto it = gbm_bo_handle_map.find(handle);
     return (it != gbm_bo_handle_map.end()) ? it->second : nullptr;
 }
@@ -690,7 +691,7 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
     }
 
     {
-        // std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+        std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
         if (gbm_bo_handle_map.count(buffer_handle)) {
             log_e("Duplicated buffer was requested to be imported.");
             return -EINVAL;
@@ -767,7 +768,10 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
         return -EINVAL;
     }
 
-    gbm_bo_handle_map.emplace(buffer_handle, bo);
+    {
+        std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+        gbm_bo_handle_map.emplace(buffer_handle, bo);
+    }
 
     log_v("imported buffer: bo %p, prime_fd=%d, width=%d, height=%d, handle->stride=%d, format=%d",
         bo, handle->prime_fd, handle->width, handle->height, handle->stride, format);
@@ -790,21 +794,18 @@ int gralloc_gm_buffer_free(buffer_handle_t handle) {
         return -errno;
     }
 
-    // std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
-    bo = gralloc_get_gbm_bo_from_handle(handle);
-    if (!bo) {
-        log_e("Failed to get BO from handle, err=%d", -errno);
-        return -errno;
-    }
-    gbm_bo_handle_map.erase(handle);
-
-    auto it_bo = gbm_bo_handle_map.find(handle);
-    if (it_bo != gbm_bo_handle_map.end()) {
-        gbm_bo_handle_map.erase(it_bo);
+    {
+        std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
+        auto it = gbm_bo_handle_map.find(handle);
+        if (it == gbm_bo_handle_map.end()) {
+            log_e("Failed to get BO from handle, err=%d", -errno);
+            return -errno;
+        }
+        bo = it->second;
+        gbm_bo_handle_map.erase(it);
     }
 
     gbm_priv_ops.gbm_bo_destroy(bo);
-
     log_v("freed buffer: prime_fd=%d, width=%d, height=%d, hnd->stride=%d",
         hnd->prime_fd, hnd->width, hnd->height, hnd->stride);
 
