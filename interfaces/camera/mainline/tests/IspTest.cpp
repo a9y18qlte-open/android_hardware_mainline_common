@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include "isp/Autofocus.h"
 #include "isp/BayerFormat.h"
 #include "isp/Isp3A.h"
 #include "isp/IspTuning.h"
@@ -275,6 +276,49 @@ TEST_F(SoftIspTest, HalfResolution) {
     EXPECT_NEAR(isp_.stats().green, 0.4686, 0.001);
     EXPECT_NEAR(image_.u()[0], 128, 2);
     EXPECT_NEAR(image_.v()[0], 128, 2);
+}
+
+TEST(SoftIspFocusTest, RawMatchesProcessed) {
+    constexpr int kWidth = 1440;
+    constexpr int kHeight = 1080;
+    auto measure = [&](int contrast, bool half, double* processed,
+                       const IspParams& params = {}) -> std::optional<double> {
+        std::vector<uint8_t> data(kWidth * kHeight);
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const bool on = ((x / 16) + (y / 16)) % 2 == 0;
+                data[y * kWidth + x] = static_cast<uint8_t>(110 + (on ? contrast : -contrast));
+            }
+        }
+        CaptureFormat format;
+        format.fourcc = V4L2_PIX_FMT_SGRBG8;
+        format.width = kWidth;
+        format.height = kHeight;
+        format.planes = {{kWidth, kWidth * kHeight}};
+        CapturedFrame frame;
+        frame.planes = {{data.data(), data.size()}};
+        SoftIsp isp;
+        isp.SetHalfResolution(half);
+        const Rect window = {180, 135, 360, 270};
+        const auto raw = isp.FocusMeasure(format, frame, params, window);
+        I420Image image;
+        EXPECT_TRUE(isp.Process(format, frame, params, &image));
+        *processed = FocusMeasure(image, window);
+        return raw;
+    };
+    double processed;
+    const auto sharp = measure(60, true, &processed);
+    ASSERT_TRUE(sharp.has_value());
+    EXPECT_GT(*sharp, 0.0);
+    EXPECT_NEAR(*sharp, processed, processed * 0.1);
+    const auto soft = measure(10, true, &processed);
+    ASSERT_TRUE(soft.has_value());
+    EXPECT_NEAR(*soft, processed, processed * 0.1);
+    EXPECT_GT(*sharp, 2 * *soft);
+    EXPECT_FALSE(measure(60, false, &processed).has_value());
+    IspParams noisy;
+    noisy.analogue_gain = 8.0;
+    EXPECT_FALSE(measure(60, true, &processed, noisy).has_value());
 }
 
 TEST(IspTuningTest, Parse) {

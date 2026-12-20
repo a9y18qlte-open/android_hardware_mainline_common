@@ -7,6 +7,8 @@
 
 #include "isp/SoftIsp.h"
 
+#include "isp/Autofocus.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -721,29 +723,103 @@ void SoftIsp::DenoiseChroma(I420Image* out) {
     });
 }
 
-bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
-                      const IspParams& params, I420Image* out) {
-    stats_ = {};
+std::optional<SoftIsp::Layout> SoftIsp::GetLayout(const CaptureFormat& format,
+                                                  const CapturedFrame& frame) {
     const auto bayer = GetBayerFormat(format.fourcc);
     if (!bayer.has_value() || frame.error || frame.planes.size() != 1 ||
         format.planes.size() != 1) {
-        return false;
+        return std::nullopt;
     }
     // Whole 2x2 blocks only; the demosaicing needs a few of them.
     const uint32_t width = format.width & ~1u;
     const uint32_t height = format.height & ~1u;
-    if (width < 4 || height < 4) return false;
+    if (width < 4 || height < 4) return std::nullopt;
     const uint32_t row_bytes = bayer->RowBytes(width);
     const uint32_t stride = std::max(format.planes[0].bytes_per_line, row_bytes);
     const size_t needed = static_cast<size_t>(stride) * (height - 1) + row_bytes;
     if (frame.planes[0].bytes_used < needed) {
         LOG(DEBUG) << "dropping short raw frame " << frame.sequence << " ("
                    << frame.planes[0].bytes_used << " of " << needed << " bytes)";
-        return false;
+        return std::nullopt;
     }
+    return Layout{*bayer, width, height, stride};
+}
+
+std::optional<double> SoftIsp::FocusMeasure(const CaptureFormat& format,
+                                            const CapturedFrame& frame, const IspParams& params,
+                                            const Rect& window) {
+    // Above this the noise the ISP would remove dominates.
+    constexpr double kMaxGain = 6.0;
+    if (!half_ || params.analogue_gain * params.digital_gain > kMaxGain) return std::nullopt;
+    const auto layout = GetLayout(format, frame);
+    if (!layout.has_value()) return std::nullopt;
+    Prepare(layout->bayer, layout->width, layout->height, params);
+
+    const int32_t out_width = static_cast<int32_t>(layout->width / 2);
+    const int32_t out_height = static_cast<int32_t>(layout->height / 2);
+    const int32_t scale = FocusMeasureScale(out_width);
+    const int32_t x0 = std::clamp(window.x, 0, out_width);
+    const int32_t y0 = std::clamp(window.y, 0, out_height);
+    const int32_t columns = (std::clamp(window.x + window.width, x0, out_width) - x0) / scale;
+    const int32_t rows = (std::clamp(window.y + window.height, y0, out_height) - y0) / scale;
+    if (columns < 2 || rows < 2) return 0.0;
+
+    // Luma of a grey of the white balanced 2x2 block's mean: the tone
+    // curve, then BT.601.
+    std::array<uint8_t, kLinearMax + 1> luma;
+    for (int i = 0; i <= kLinearMax; ++i) {
+        luma[i] = static_cast<uint8_t>(((220 * tone_[i] + 128) >> 8) + 16);
+    }
+    const BayerFormat& bayer = layout->bayer;
+    const uint32_t gains[4] = {gain_[static_cast<int>(bayer.ColorAt(0, 0))],
+                               gain_[static_cast<int>(bayer.ColorAt(1, 0))],
+                               gain_[static_cast<int>(bayer.ColorAt(0, 1))],
+                               gain_[static_cast<int>(bayer.ColorAt(1, 1))]};
+    const int black = black_;
+    auto linear = [black](int sample, uint32_t gain) {
+        const int value = sample - black;
+        return (static_cast<uint32_t>(value < 0 ? 0 : value) * gain) >> 8;
+    };
+
+    const uint32_t samples = static_cast<uint32_t>(2 * (x0 + columns * scale));
+    std::vector<uint16_t> top(samples), bottom(samples);
+    std::vector<int32_t> blocks(static_cast<size_t>(columns) * rows, 0);
+    const uint8_t* data = frame.planes[0].data;
+    for (int32_t row = 0; row < rows; ++row) {
+        int32_t* out = blocks.data() + static_cast<size_t>(row) * columns;
+        for (int32_t dy = 0; dy < scale; ++dy) {
+            const size_t y = 2 * static_cast<size_t>(y0 + row * scale + dy);
+            UnpackBayerRow(bayer, data + y * layout->stride, samples, top.data());
+            UnpackBayerRow(bayer, data + (y + 1) * layout->stride, samples, bottom.data());
+            for (int32_t column = 0; column < columns; ++column) {
+                int32_t sum = 0;
+                for (int32_t dx = 0; dx < scale; ++dx) {
+                    const size_t x = 2 * static_cast<size_t>(x0 + column * scale + dx);
+                    const uint32_t value =
+                            (linear(top[x], gains[0]) + linear(top[x + 1], gains[1]) +
+                             linear(bottom[x], gains[2]) + linear(bottom[x + 1], gains[3]) + 2) >>
+                            2;
+                    sum += luma[value > kLinearMax ? kLinearMax : value];
+                }
+                out[column] += sum;
+            }
+        }
+    }
+    return mainline::FocusMeasure(blocks, columns, rows, scale);
+}
+
+bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
+                      const IspParams& params, I420Image* out) {
+    stats_ = {};
+    const auto layout = GetLayout(format, frame);
+    if (!layout.has_value()) return false;
+    const auto& bayer = layout->bayer;
+    const uint32_t width = layout->width;
+    const uint32_t height = layout->height;
+    const uint32_t stride = layout->stride;
 
     if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
-    Prepare(*bayer, width, height, params);
+    Prepare(bayer, width, height, params);
 
     const bool half = half_;
     denoise_ = 0;
@@ -766,9 +842,9 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
         const int y0 = task * kBandRows;
         const int y1 = std::min(y0 + kBandRows, out_height);
         if (half) {
-            ProcessBandHalf(*bayer, data, stride, y0, y1, out, band);
+            ProcessBandHalf(bayer, data, stride, y0, y1, out, band);
         } else {
-            ProcessBand(*bayer, data, stride, y0, y1, out, band);
+            ProcessBand(bayer, data, stride, y0, y1, out, band);
         }
     });
 

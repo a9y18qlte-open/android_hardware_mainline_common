@@ -85,11 +85,28 @@ class SoftIsp {
     bool Process(const CaptureFormat& format, const CapturedFrame& frame, const IspParams& params,
                  I420Image* out);
 
+    // FocusMeasure() of `window` (in pixels of the output) of the image
+    // Process() would make at half resolution, estimated from the frame's
+    // samples without processing it. Nullopt when not at half resolution,
+    // at high gains (noise the ISP would remove dominates) or when the frame
+    // is unusable.
+    std::optional<double> FocusMeasure(const CaptureFormat& format, const CapturedFrame& frame,
+                                       const IspParams& params, const Rect& window);
+
     const IspStats& stats() const { return stats_; }
     const IspTuning& tuning() const { return tuning_; }
 
   private:
     struct Band;
+    struct Layout {
+        BayerFormat bayer;
+        uint32_t width;
+        uint32_t height;
+        uint32_t stride;
+    };
+
+    static std::optional<Layout> GetLayout(const CaptureFormat& format,
+                                           const CapturedFrame& frame);
 
     void Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
                  const IspParams& params);
