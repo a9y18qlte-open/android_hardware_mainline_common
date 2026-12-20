@@ -36,17 +36,30 @@ Result<std::unique_ptr<PipelineController>> PipelineController::Open(
     if (!media.ok()) return media.error();
     auto sensor = open.subdev(pipeline->sensor_subdev);
     if (!sensor.ok()) return sensor.error();
-    return std::unique_ptr<PipelineController>(new PipelineController(
-            std::move(pipeline), open, std::move(*media), std::move(*sensor)));
+    // Opening the lens powers it up.
+    std::unique_ptr<SubDevice> lens;
+    if (!pipeline->lens_subdev.empty()) {
+        auto opened = open.subdev(pipeline->lens_subdev);
+        if (opened.ok()) {
+            lens = std::move(*opened);
+        } else {
+            LOG(WARNING) << pipeline->lens_subdev << ": " << opened.error().message();
+        }
+    }
+    return std::unique_ptr<PipelineController>(
+            new PipelineController(std::move(pipeline), open, std::move(*media),
+                                   std::move(*sensor), std::move(lens)));
 }
 
 PipelineController::PipelineController(std::shared_ptr<const MediaPipeline> pipeline,
                                        DeviceOpeners open, std::unique_ptr<MediaDevice> media,
-                                       std::unique_ptr<SubDevice> sensor)
+                                       std::unique_ptr<SubDevice> sensor,
+                                       std::unique_ptr<SubDevice> lens)
     : pipeline_(std::move(pipeline)),
       open_(std::move(open)),
       media_(std::move(media)),
-      sensor_(std::move(sensor)) {}
+      sensor_(std::move(sensor)),
+      lens_(std::move(lens)) {}
 
 Result<SubDevice*> PipelineController::Stage(const std::string& path) {
     auto it = stages_.find(path);

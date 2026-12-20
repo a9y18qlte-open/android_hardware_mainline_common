@@ -59,6 +59,20 @@ std::vector<std::string> LinkedFlashes(const MediaTopology& topology, uint32_t s
     return flashes;
 }
 
+// Device node of the lens sub-device with an ancillary link from a sensor
+// (the "lens-focus" of the sensor's firmware node), empty if none.
+std::string LinkedLens(const MediaTopology& topology, uint32_t sensor) {
+    for (const auto& link : topology.links) {
+        if ((link.flags & MEDIA_LNK_FL_LINK_TYPE) != MEDIA_LNK_FL_ANCILLARY_LINK) continue;
+        if (link.source != sensor) continue;
+        const auto* lens = topology.FindEntity(link.sink);
+        if (lens != nullptr && lens->function == MEDIA_ENT_F_LENS && !lens->devnode.empty()) {
+            return lens->devnode;
+        }
+    }
+    return {};
+}
+
 bool IsVideoNode(const MediaTopology::Entity& entity) {
     const std::string base = entity.devnode.substr(entity.devnode.rfind('/') + 1);
     return entity.function == MEDIA_ENT_F_IO_V4L || ::android::base::StartsWith(base, "video");
@@ -381,6 +395,8 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
             for (const auto& flash : best->flash_subdevs) {
                 LOG(INFO) << what << ": flash " << flash;
             }
+            best->lens_subdev = LinkedLens(topology, sensor.id);
+            if (!best->lens_subdev.empty()) LOG(INFO) << what << ": lens " << best->lens_subdev;
             camera.pipeline = std::move(best);
         }
         cameras.push_back(std::move(camera));

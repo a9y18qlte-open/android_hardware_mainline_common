@@ -33,10 +33,13 @@ class PipelineController {
 
     // The sensor, for exposure / white balance and other camera controls.
     ControlDevice* sensor() { return sensor_.get(); }
+    // The sensor's lens, null if it has none (or it could not be opened).
+    ControlDevice* lens() { return lens_.get(); }
 
   private:
     PipelineController(std::shared_ptr<const MediaPipeline> pipeline, DeviceOpeners open,
-                       std::unique_ptr<MediaDevice> media, std::unique_ptr<SubDevice> sensor);
+                       std::unique_ptr<MediaDevice> media, std::unique_ptr<SubDevice> sensor,
+                       std::unique_ptr<SubDevice> lens);
 
     ::android::base::Result<void> EnableLinks();
     ::android::base::Result<SubDevice*> Stage(const std::string& path);
@@ -45,6 +48,7 @@ class PipelineController {
     const DeviceOpeners open_;
     std::unique_ptr<MediaDevice> media_;
     std::unique_ptr<SubDevice> sensor_;
+    std::unique_ptr<SubDevice> lens_;
     // Intermediate stages, by device node, opened when first needed.
     std::map<std::string, std::unique_ptr<SubDevice>> stages_;
 };
