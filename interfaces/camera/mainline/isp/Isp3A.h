@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "isp/IspTuning.h"
 #include "isp/SoftIsp.h"
@@ -15,7 +16,10 @@
 namespace aidl::android::hardware::camera::mainline {
 
 // Auto exposure and white balance for the software ISP, from its statistics:
-//   AWB: gray world, i.e. gains that make the mean red and blue match green.
+//   AWB: gains that make the bright, nearly neutral zones of the frame
+//        neutral: zones near the tuning's white locus count, weighted by
+//        brightness and then by closeness to the estimate, and the result
+//        stays near the locus. Without zone statistics: gray world.
 //   AE:  brings the mean luminance to mid gray, with the sensor's exposure
 //        time first (V4L2_CID_EXPOSURE, within the current frame length, so
 //        the frame rate stays), then its analogue gain (V4L2_CID_ANALOGUE_GAIN
@@ -36,8 +40,9 @@ class Isp3A {
 
     // `sensor` gets the exposure / gain controls; may be null, then only
     // digital gain is used.
-    explicit Isp3A(ControlDevice* sensor, GainModel gain_model = {})
-        : sensor_(sensor), gain_model_(gain_model) {}
+    explicit Isp3A(ControlDevice* sensor, GainModel gain_model = {},
+                   std::vector<WhitePoint> white_locus = {})
+        : sensor_(sensor), gain_model_(gain_model), white_locus_(std::move(white_locus)) {}
 
     // When streaming starts: reads the sensor's current exposure and gain,
     // and their ranges.
@@ -62,6 +67,7 @@ class Isp3A {
 
     ControlDevice* const sensor_;
     const GainModel gain_model_;
+    const std::vector<WhitePoint> white_locus_;
     IspParams params_;
     bool ae_lock_ = false;
     bool awb_lock_ = false;

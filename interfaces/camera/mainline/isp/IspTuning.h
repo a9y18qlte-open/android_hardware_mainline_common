@@ -49,6 +49,12 @@ struct ModeSensitivity {
     double factor = 1.0;
 };
 
+// Raw R/G and B/G of gray under a light source.
+struct WhitePoint {
+    double red = 0.0;
+    double blue = 0.0;
+};
+
 // Lens positions (V4L2_CID_FOCUS_ABSOLUTE) of a camera module's voice coil
 // lens: focused at infinity and at the minimum focus distance.
 struct FocusRange {
@@ -81,6 +87,9 @@ struct IspTuning {
     int32_t chroma_denoise = 0;
     std::vector<ModeSensitivity> mode_sensitivity;
     std::optional<FocusRange> focus_range;
+    // Gray under the usual light sources, by increasing R/G (from daylight
+    // to incandescent): where white balance looks for neutral areas.
+    std::vector<WhitePoint> white_locus;
 
     // Sensitivity of the mode of that size, 1 when not listed.
     double Sensitivity(int32_t width, int32_t height) const;
@@ -97,6 +106,7 @@ struct IspTuning {
 //   chroma_denoise <radius>
 //   sensitivity <width> <height> <factor>   (one line per mode)
 //   af_range <infinity> <macro>   (lens positions)
+//   awb_locus <r/g> <b/g> [<r/g> <b/g>...]   (gray under 2+ light sources)
 // Unknown keys and malformed lines are logged and skipped.
 std::optional<IspTuning> LoadIspTuning(const std::string& path);
 std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::string& name);

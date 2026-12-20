@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 
 #include <android-base/logging.h>
 
@@ -26,6 +28,120 @@ constexpr double kAeDamping = 0.7;
 constexpr double kMaxAeStep = 4.0;
 // More clipped samples than this means overexposed, whatever the mean.
 constexpr double kMaxSaturated = 0.05;
+
+// AWB, in log(R/G), log(B/G): zones further than kNeutralDistance from the
+// white locus are coloured, zones darker than kDarkZone of the brightest
+// one or with more than kClippedZone clipped are unreliable. The estimate
+// is refined kRefinements times towards the zones within about kCluster of
+// it, and kept within kLocusOffset of the locus.
+constexpr double kNeutralDistance = 0.3;
+constexpr double kDarkZone = 0.05;
+constexpr double kClippedZone = 0.01;
+constexpr double kCluster = 0.1;
+constexpr int kRefinements = 4;
+constexpr double kLocusOffset = 0.2;
+
+struct Chroma {
+    double red;
+    double blue;
+};
+
+// Nearest point of the locus, extended by half a segment at both ends.
+Chroma NearestOnLocus(const std::vector<Chroma>& locus, const Chroma& point) {
+    Chroma nearest = locus.front();
+    double best = std::numeric_limits<double>::max();
+    for (size_t i = 0; i + 1 < locus.size(); ++i) {
+        const Chroma& a = locus[i];
+        const double dr = locus[i + 1].red - a.red;
+        const double db = locus[i + 1].blue - a.blue;
+        const double length = dr * dr + db * db;
+        if (length <= 0.0) continue;
+        double t = ((point.red - a.red) * dr + (point.blue - a.blue) * db) / length;
+        t = std::clamp(t, i == 0 ? -0.5 : 0.0, i + 2 == locus.size() ? 1.5 : 1.0);
+        const Chroma candidate = {a.red + t * dr, a.blue + t * db};
+        const double distance = std::hypot(point.red - candidate.red, point.blue - candidate.blue);
+        if (distance < best) {
+            best = distance;
+            nearest = candidate;
+        }
+    }
+    return nearest;
+}
+
+double Distance(const Chroma& a, const Chroma& b) {
+    return std::hypot(a.red - b.red, a.blue - b.blue);
+}
+
+// R/G and B/G of the light, if the statistics tell.
+std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<WhitePoint>& points) {
+    constexpr double kTiny = 1e-4;
+    std::vector<Chroma> locus;
+    for (const auto& point : points) locus.push_back({std::log(point.red), std::log(point.blue)});
+
+    double brightest = 0.0;
+    for (const auto& zone : stats.zones) {
+        if (zone.saturated <= kClippedZone) brightest = std::max(brightest, zone.green);
+    }
+    std::vector<Chroma> chroma;
+    std::vector<double> weights;
+    for (const auto& zone : stats.zones) {
+        if (zone.saturated > kClippedZone || zone.green < std::max(kTiny, kDarkZone * brightest) ||
+            zone.red < kTiny || zone.blue < kTiny) {
+            continue;
+        }
+        const Chroma point = {std::log(zone.red / zone.green), std::log(zone.blue / zone.green)};
+        double weight = zone.green * zone.green;
+        if (locus.size() >= 2) {
+            const double distance = Distance(point, NearestOnLocus(locus, point));
+            if (distance >= kNeutralDistance) continue;
+            weight *= 1.0 - distance / kNeutralDistance;
+        }
+        chroma.push_back(point);
+        weights.push_back(weight);
+    }
+
+    Chroma estimate;
+    auto average = [&](auto&& weight_of) {
+        double sum = 0.0;
+        Chroma total = {0.0, 0.0};
+        for (size_t i = 0; i < chroma.size(); ++i) {
+            const double weight = weight_of(i);
+            sum += weight;
+            total.red += weight * chroma[i].red;
+            total.blue += weight * chroma[i].blue;
+        }
+        if (sum <= 0.0) return false;
+        estimate = {total.red / sum, total.blue / sum};
+        return true;
+    };
+    if (average([&](size_t i) { return weights[i]; })) {
+        for (int i = 0; i < kRefinements; ++i) {
+            const Chroma previous = estimate;
+            if (!average([&](size_t j) {
+                    const double distance = Distance(chroma[j], previous) / kCluster;
+                    return weights[j] * std::exp(-distance * distance);
+                })) {
+                estimate = previous;
+                break;
+            }
+        }
+    } else if (stats.red > kTiny && stats.green > kTiny && stats.blue > kTiny) {
+        estimate = {std::log(stats.red / stats.green), std::log(stats.blue / stats.green)};
+    } else {
+        return std::nullopt;
+    }
+
+    if (locus.size() >= 2) {
+        const Chroma nearest = NearestOnLocus(locus, estimate);
+        const double distance = Distance(estimate, nearest);
+        if (distance > kLocusOffset) {
+            const double share = kLocusOffset / distance;
+            estimate = {nearest.red + (estimate.red - nearest.red) * share,
+                        nearest.blue + (estimate.blue - nearest.blue) * share};
+        }
+    }
+    return Chroma{std::exp(estimate.red), std::exp(estimate.blue)};
+}
 
 }  // namespace
 
@@ -68,11 +184,10 @@ void Isp3A::Update(const IspStats& stats) {
     if (!stats.valid) return;
 
     constexpr double kTiny = 1e-4;
-    if (!awb_lock_ && stats.red > kTiny && stats.blue > kTiny && stats.green > kTiny) {
-        const double red =
-                std::clamp(stats.green / stats.red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+    if (const auto white = awb_lock_ ? std::nullopt : EstimateWhite(stats, white_locus_)) {
+        const double red = std::clamp(1.0 / white->red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
         const double blue =
-                std::clamp(stats.green / stats.blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+                std::clamp(1.0 / white->blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
         // The first estimate is taken as it is.
         const double speed = awb_started_ ? kAwbSpeed : 1.0;
         params_.red_gain += (red - params_.red_gain) * speed;

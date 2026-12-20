@@ -240,6 +240,7 @@ TEST(IspTuningTest, Parse) {
             "chroma_denoise 2\n"
             "sensitivity 2880 2154 2.04\n"
             "af_range 100 600\n"
+            "awb_locus 0.86 0.30 0.47 0.57 0.60 0.36\n"
             "unknown 1\n",
             "test");
     ASSERT_TRUE(tuning.has_value());
@@ -260,6 +261,13 @@ TEST(IspTuningTest, Parse) {
     ASSERT_TRUE(tuning->focus_range.has_value());
     EXPECT_EQ(tuning->focus_range->infinity, 100);
     EXPECT_EQ(tuning->focus_range->macro, 600);
+    ASSERT_EQ(tuning->white_locus.size(), 3u);
+    EXPECT_DOUBLE_EQ(tuning->white_locus[0].red, 0.47);
+    EXPECT_DOUBLE_EQ(tuning->white_locus[2].blue, 0.30);
+
+    EXPECT_TRUE(ParseIspTuning("awb_locus 0.5 0.5\n", "test")->white_locus.empty());
+    EXPECT_TRUE(ParseIspTuning("awb_locus 0.5 0.5 0.6\n", "test")->white_locus.empty());
+    EXPECT_TRUE(ParseIspTuning("awb_locus 0.5 0.5 0.6 -1\n", "test")->white_locus.empty());
 }
 
 TEST(GainModelTest, Sony) {
@@ -313,6 +321,71 @@ TEST_F(Isp3ATest, GrayWorld) {
     isp_3a_.Update({.valid = true, .red = 0.2, .green = 0.2, .blue = 0.2});
     EXPECT_GT(isp_3a_.params().red_gain, 1.0);
     EXPECT_LT(isp_3a_.params().red_gain, 2.0);
+}
+
+// The stock imx576 locus.
+const std::vector<WhitePoint> kLocus = {{0.315, 0.87}, {0.4703, 0.572}, {0.53, 0.4654},
+                                        {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+
+IspStats ZoneStats(const std::vector<std::pair<IspZone, int>>& areas) {
+    IspStats stats;
+    stats.valid = true;
+    for (const auto& [zone, count] : areas) {
+        for (int i = 0; i < count; ++i) stats.zones.push_back(zone);
+        stats.red += zone.red * count;
+        stats.green += zone.green * count;
+        stats.blue += zone.blue * count;
+    }
+    const double zones = static_cast<double>(stats.zones.size());
+    stats.red /= zones;
+    stats.green /= zones;
+    stats.blue /= zones;
+    return stats;
+}
+
+IspZone Zone(double green, double red_ratio, double blue_ratio, double saturated = 0.0) {
+    return {.red = green * red_ratio, .green = green, .blue = green * blue_ratio,
+            .saturated = saturated};
+}
+
+TEST(Isp3AWhiteBalanceTest, BrightNeutralZonesWin) {
+    // Mostly dim wood, some bright white, a little clipped lamp.
+    const auto stats = ZoneStats({{Zone(0.1, 0.77, 0.38), 120},
+                                  {Zone(0.25, 0.62, 0.48), 60},
+                                  {Zone(0.9, 1.2, 0.2, 0.5), 12}});
+    for (const auto& locus : {std::vector<WhitePoint>{}, kLocus}) {
+        Isp3A isp_3a(nullptr, {}, locus);
+        isp_3a.SetLocks(/*ae=*/true, /*awb=*/false);
+        isp_3a.Update(stats);
+        EXPECT_NEAR(isp_3a.params().red_gain, 1 / 0.62, 0.03) << locus.size();
+        EXPECT_NEAR(isp_3a.params().blue_gain, 1 / 0.48, 0.05) << locus.size();
+    }
+}
+
+TEST(Isp3AWhiteBalanceTest, ColouredSceneStaysNearLocus) {
+    // All green grass: gray world would turn it gray.
+    const auto stats = ZoneStats({{Zone(0.2, 0.3, 0.3), 192}});
+    Isp3A gray_world(nullptr);
+    gray_world.SetLocks(true, false);
+    gray_world.Update(stats);
+    EXPECT_NEAR(gray_world.params().red_gain, 1 / 0.3, 0.01);
+
+    Isp3A isp_3a(nullptr, {}, kLocus);
+    isp_3a.SetLocks(true, false);
+    isp_3a.Update(stats);
+    // Within kLocusOffset (0.2 in log) of a daylight to fluorescent light.
+    EXPECT_LT(isp_3a.params().red_gain, 1 / 0.47 * 1.25);
+    EXPECT_LT(isp_3a.params().blue_gain, 1 / 0.36 * 1.25);
+    EXPECT_GT(isp_3a.params().red_gain, 1 / 0.6 / 1.25);
+}
+
+TEST(Isp3AWhiteBalanceTest, NoUsableZonesFallsBackToFrame) {
+    const auto stats = ZoneStats({{Zone(0.9, 0.5, 0.5, 0.5), 192}});
+    Isp3A isp_3a(nullptr);
+    isp_3a.SetLocks(true, false);
+    isp_3a.Update(stats);
+    EXPECT_NEAR(isp_3a.params().red_gain, 2.0, 0.01);
+    EXPECT_NEAR(isp_3a.params().blue_gain, 2.0, 0.01);
 }
 
 TEST_F(Isp3ATest, ConvergedDoesNothing) {

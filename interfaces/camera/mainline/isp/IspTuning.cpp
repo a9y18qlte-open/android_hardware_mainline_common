@@ -140,6 +140,19 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             ok = static_cast<bool>(in >> range.infinity >> range.macro) &&
                  range.infinity != range.macro;
             if (ok) tuning.focus_range = range;
+        } else if (key == "awb_locus") {
+            std::vector<WhitePoint> locus;
+            WhitePoint point;
+            while (in >> point.red >> point.blue) locus.push_back(point);
+            ok = in.eof() && locus.size() >= 2 &&
+                 std::all_of(locus.begin(), locus.end(), [](const WhitePoint& point) {
+                     return point.red > 0.0 && point.blue > 0.0;
+                 });
+            if (ok) {
+                std::sort(locus.begin(), locus.end(),
+                          [](const WhitePoint& a, const WhitePoint& b) { return a.red < b.red; });
+                tuning.white_locus = std::move(locus);
+            }
         } else {
             LOG(WARNING) << name << ":" << number << ": unknown key " << key;
             continue;
