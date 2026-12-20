@@ -147,6 +147,7 @@ std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<Whi
 
 void Isp3A::Start() {
     settle_frames_ = 0;
+    ae_settled_ = false;
     exposure_range_.reset();
     gain_range_.reset();
     if (sensor_ == nullptr) return;
@@ -196,8 +197,12 @@ void Isp3A::Update(const IspStats& stats) {
         awb_started_ = true;
     }
 
-    if (ae_lock_) return;
+    if (ae_lock_) {
+        ae_settled_ = true;
+        return;
+    }
     if (settle_frames_ > 0) {
+        ae_settled_ = false;
         --settle_frames_;
         return;
     }
@@ -207,9 +212,12 @@ void Isp3A::Update(const IspStats& stats) {
                              params_.digital_gain;
     double ratio = kTargetLuminance / std::max(luminance, kTiny);
     if (stats.saturated > kMaxSaturated) ratio = std::min(ratio, 0.7);
-    if (ratio < kTolerance && ratio > 1.0 / kTolerance) return;
+    if (stats.saturated <= kMaxSaturated && ratio < kTolerance && ratio > 1.0 / kTolerance) {
+        ae_settled_ = true;
+        return;
+    }
     ratio = std::clamp(std::pow(ratio, kAeDamping), 1.0 / kMaxAeStep, kMaxAeStep);
-    Expose(ratio);
+    ae_settled_ = !Expose(ratio);
 }
 
 double Isp3A::TotalExposure() const {
@@ -224,8 +232,9 @@ void Isp3A::SetTotalExposure(double total) {
     if (total > 0.0) Expose(total / TotalExposure());
 }
 
-void Isp3A::Expose(double ratio) {
+bool Isp3A::Expose(double ratio) {
     double target = TotalExposure() * ratio;
+    const double old_digital = params_.digital_gain;
 
     int32_t new_exposure = exposure_;
     if (exposure_range_) {
@@ -266,6 +275,7 @@ void Isp3A::Expose(double ratio) {
         }
     }
     if (changed) settle_frames_ = kSettleFrames;
+    return changed || std::abs(params_.digital_gain - old_digital) > 1e-3;
 }
 
 }  // namespace aidl::android::hardware::camera::mainline

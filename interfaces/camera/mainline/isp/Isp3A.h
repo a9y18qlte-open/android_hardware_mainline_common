@@ -53,6 +53,7 @@ class Isp3A {
     void Update(const IspStats& stats);
 
     const IspParams& params() const { return params_; }
+    bool ae_settled() const { return ae_settled_; }
     // Exposure in sensor lines, when the sensor has the control.
     std::optional<int32_t> exposure_lines() const {
         return exposure_range_ ? std::optional<int32_t>(exposure_) : std::nullopt;
@@ -67,7 +68,7 @@ class Isp3A {
   private:
     // Applies a new total exposure (exposure lines x analogue gain factor x
     // digital gain, relative to the current one).
-    void Expose(double ratio);
+    bool Expose(double ratio);
 
     ControlDevice* const sensor_;
     const GainModel gain_model_;
@@ -76,6 +77,7 @@ class Isp3A {
     bool ae_lock_ = false;
     bool awb_lock_ = false;
     bool awb_started_ = false;
+    bool ae_settled_ = true;
     int settle_frames_ = 0;
 
     // Sensor controls, when it has them.

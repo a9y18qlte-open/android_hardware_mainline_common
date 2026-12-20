@@ -506,6 +506,25 @@ TEST_F(Isp3ATest, ConvergedDoesNothing) {
     EXPECT_EQ(exposure(), 100);
     EXPECT_EQ(gain(), 128);
     EXPECT_EQ(isp_3a_.params().digital_gain, 1.0);
+    EXPECT_TRUE(isp_3a_.ae_settled());
+}
+
+TEST_F(Isp3ATest, AeSettledTracksConvergenceAndLimits) {
+    EXPECT_FALSE(isp_3a_.ae_settled());
+    isp_3a_.Update(Stats(Isp3A::kTargetLuminance / 4));
+    EXPECT_FALSE(isp_3a_.ae_settled());
+    for (int i = 0; i < 10; ++i) isp_3a_.Update(Stats(Isp3A::kTargetLuminance));
+    EXPECT_TRUE(isp_3a_.ae_settled());
+
+    for (int i = 0; i < 20; ++i) Step(Stats(0.001));
+    EXPECT_EQ(exposure(), 1000);
+    EXPECT_EQ(gain(), 1024);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().digital_gain, Isp3A::kMaxDigitalGain);
+    EXPECT_TRUE(isp_3a_.ae_settled());
+
+    isp_3a_.SetLocks(true, false);
+    isp_3a_.Update(Stats(0.001));
+    EXPECT_TRUE(isp_3a_.ae_settled());
 }
 
 TEST_F(Isp3ATest, DarkRaisesExposureThenGain) {
