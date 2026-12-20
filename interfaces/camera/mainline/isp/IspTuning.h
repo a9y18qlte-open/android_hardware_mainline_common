@@ -91,6 +91,8 @@ struct IspTuning {
     int32_t chroma_denoise = 0;
     std::vector<ModeSensitivity> mode_sensitivity;
     std::optional<FocusRange> focus_range;
+    // Time the lens takes to settle after a move.
+    std::optional<int64_t> focus_settle_ns;
     // Gray under the usual light sources, by increasing R/G (from daylight
     // to incandescent): where white balance looks for neutral areas.
     std::vector<WhitePoint> white_locus;
@@ -110,6 +112,7 @@ struct IspTuning {
 //   chroma_denoise <radius>   luma_denoise <levels>
 //   sensitivity <width> <height> <factor>   (one line per mode)
 //   af_range <infinity> <macro>   (lens positions)
+//   af_settle <milliseconds>
 //   awb_locus <r/g> <b/g> [<r/g> <b/g>...]   (gray under 2+ light sources)
 // Unknown keys and malformed lines are logged and skipped.
 std::optional<IspTuning> LoadIspTuning(const std::string& path);

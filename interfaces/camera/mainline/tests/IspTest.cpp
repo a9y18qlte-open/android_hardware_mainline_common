@@ -339,6 +339,7 @@ TEST(IspTuningTest, Parse) {
             "chroma_denoise 2\n"
             "sensitivity 2880 2154 2.04\n"
             "af_range 100 600\n"
+            "af_settle 7.5\n"
             "awb_locus 0.86 0.30 0.47 0.57 0.60 0.36\n"
             "luma_denoise 3.5\n"
             "unknown 1\n",
@@ -361,6 +362,7 @@ TEST(IspTuningTest, Parse) {
     ASSERT_TRUE(tuning->focus_range.has_value());
     EXPECT_EQ(tuning->focus_range->infinity, 100);
     EXPECT_EQ(tuning->focus_range->macro, 600);
+    EXPECT_EQ(tuning->focus_settle_ns, 7'500'000);
     EXPECT_FLOAT_EQ(tuning->luma_denoise, 3.5f);
     ASSERT_EQ(tuning->white_locus.size(), 3u);
     EXPECT_DOUBLE_EQ(tuning->white_locus[0].red, 0.47);

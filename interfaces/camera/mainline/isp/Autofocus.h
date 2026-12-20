@@ -62,7 +62,7 @@ class Autofocus {
     static constexpr int kChangedFrames = 6;
     static constexpr double kSettledChange = 0.1;
     static constexpr int kSettledFrames = 4;
-    // Time the lens takes to settle after a move.
+    // Time the lens takes to settle after a move, unless the tuning says.
     static constexpr int64_t kSettleNs = 15'000'000;
     // Focus distance of the macro position, in diopters.
     static constexpr float kMacroDiopters = 10.0f;
@@ -80,7 +80,8 @@ class Autofocus {
 
     // `lens` may be null: then nothing ever moves and the state stays
     // INACTIVE. Without `range` the lens control's whole range is used.
-    explicit Autofocus(ControlDevice* lens, std::optional<FocusRange> range = std::nullopt);
+    explicit Autofocus(ControlDevice* lens, std::optional<FocusRange> range = std::nullopt,
+                       std::optional<int64_t> settle_ns = std::nullopt);
 
     bool available() const { return lens_ != nullptr; }
 
@@ -128,6 +129,7 @@ class Autofocus {
     int32_t minimum_ = 0;
     int32_t maximum_ = 0;
     FocusRange range_;
+    int64_t settle_ns_ = kSettleNs;
 
     uint8_t mode_ = 0;
     uint8_t state_ = 0;

@@ -238,6 +238,21 @@ TEST_F(AutofocusTest, FramesBeforeTheMoveAreIgnored) {
     EXPECT_EQ(position(), first);
 }
 
+TEST(AutofocusSettleTest, TunedSettleTime) {
+    FakeVideoDevice lens(FakeVideoDevice::UvcInfo("v4l-subdev1", "/sys/devices/test"), {});
+    lens.controls()[V4L2_CID_FOCUS_ABSOLUTE] = 0;
+    lens.ranges()[V4L2_CID_FOCUS_ABSOLUTE] = {0, 1023, 1, 0};
+    Autofocus af(&lens, FocusRange{100, 600}, 5'000'000);
+    const int64_t moved = 1'000'000'000;
+    af.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .trigger = ANDROID_CONTROL_AF_TRIGGER_START},
+             moved);
+    const int32_t first = *lens.GetControl(V4L2_CID_FOCUS_ABSOLUTE);
+    af.Update(0.01, moved + kInterval, kInterval, moved + kInterval, moved + 4'000'000);
+    EXPECT_EQ(*lens.GetControl(V4L2_CID_FOCUS_ABSOLUTE), first);
+    af.Update(0.01, moved + kInterval, kInterval, moved + kInterval, moved + 6'000'000);
+    EXPECT_NE(*lens.GetControl(V4L2_CID_FOCUS_ABSOLUTE), first);
+}
+
 TEST_F(AutofocusTest, WindowExposedAfterTheLensSettled) {
     Frame(ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_TRIGGER_START);
     const int32_t first = position();

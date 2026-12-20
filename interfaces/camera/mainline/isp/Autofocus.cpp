@@ -89,8 +89,10 @@ double FocusMeasure(const std::vector<int32_t>& blocks, int32_t columns, int32_t
     return static_cast<double>(gradient) / pairs / std::max(mean, 1.0);
 }
 
-Autofocus::Autofocus(ControlDevice* lens, std::optional<FocusRange> range)
+Autofocus::Autofocus(ControlDevice* lens, std::optional<FocusRange> range,
+                     std::optional<int64_t> settle_ns)
     : lens_(UsableLens(lens)), state_(ANDROID_CONTROL_AF_STATE_INACTIVE) {
+    settle_ns_ = settle_ns.value_or(kSettleNs);
     if (lens_ == nullptr) return;
     const auto control = lens_->GetControlRange(V4L2_CID_FOCUS_ABSOLUTE);
     minimum_ = control->minimum;
@@ -186,10 +188,10 @@ void Autofocus::Update(double sharpness, int64_t frame_ns, int64_t interval_ns, 
     // Whether the frame may end before it started is unknown: it has to
     // start a whole frame after the lens settled.
     if (window_exposed_ns.has_value()) {
-        if (*window_exposed_ns < moved_ns_ + kSettleNs) return;
+        if (*window_exposed_ns < moved_ns_ + settle_ns_) return;
     } else {
         const int64_t start_ns = frame_ns > 0 ? frame_ns : now_ns - interval_ns;
-        if (start_ns < moved_ns_ + kSettleNs + interval_ns) return;
+        if (start_ns < moved_ns_ + settle_ns_ + interval_ns) return;
     }
 
     switch (phase_) {

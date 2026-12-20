@@ -143,6 +143,11 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             ok = static_cast<bool>(in >> range.infinity >> range.macro) &&
                  range.infinity != range.macro;
             if (ok) tuning.focus_range = range;
+        } else if (key == "af_settle") {
+            double milliseconds = 0.0;
+            ok = static_cast<bool>(in >> milliseconds) && milliseconds >= 0.0 &&
+                 milliseconds <= 100.0;
+            if (ok) tuning.focus_settle_ns = std::llround(milliseconds * 1'000'000);
         } else if (key == "awb_locus") {
             std::vector<WhitePoint> locus;
             WhitePoint point;

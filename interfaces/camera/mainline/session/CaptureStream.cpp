@@ -61,7 +61,8 @@ CaptureStream::CaptureStream(std::unique_ptr<VideoDevice> device,
       controls_(sensor_),
       isp_(std::move(tuning)),
       isp_3a_(sensor_, isp_.tuning().gain_model, isp_.tuning().white_locus),
-      af_(pipeline_ != nullptr ? pipeline_->lens() : nullptr, isp_.tuning().focus_range),
+      af_(pipeline_ != nullptr ? pipeline_->lens() : nullptr, isp_.tuning().focus_range,
+          isp_.tuning().focus_settle_ns),
       active_array_(active_array) {}
 
 CaptureStream::~CaptureStream() {

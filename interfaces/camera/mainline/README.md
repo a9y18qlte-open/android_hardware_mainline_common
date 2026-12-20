@@ -297,6 +297,8 @@ module, one `key values...` line each, `#` comments:
 | `contrast` | n | Contrast of the tone curve, 0 is plain sRGB. |
 | `sharpen` | amount [threshold] | Luma unsharp mask; differences below the threshold (8 bit levels) are left alone. |
 | `chroma_denoise` | radius | Chroma box filter radius in chroma samples. |
+| `af_range` | infinity macro | Lens positions (`V4L2_CID_FOCUS_ABSOLUTE`) of focus at infinity and the closest focus. |
+| `af_settle` | milliseconds | Time the lens takes to settle after a move (default 15). |
 | `sensitivity` | width height factor | Sensitivity of the sensor mode of that size relative to the others, e.g. of a binned mode that sums pixels. |
 
 Statistics of every frame (mean per colour, clipped samples) drive:
