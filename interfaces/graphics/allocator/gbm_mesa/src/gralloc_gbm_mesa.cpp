@@ -97,7 +97,7 @@ uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
         fmt = GBM_FORMAT_BGR888; // not GBM_FORMAT_RGB888
         break;
     case HAL_PIXEL_FORMAT_RGB_565:
-        fmt = GBM_FORMAT_BGR565; // not GBM_FORMAT_RGB565
+        fmt = GBM_FORMAT_RGB565; // red in bits 15:11 like HAL RGB_565; Mesa's GBM has no BGR565, so it failed with EINVAL
         break;
     case HAL_PIXEL_FORMAT_BGRA_8888:
         fmt = GBM_FORMAT_ARGB8888; // not GBM_FORMAT_BGRA8888
