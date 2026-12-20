@@ -393,6 +393,7 @@ void Autofocus::Move(int32_t position, int64_t now_ns) {
     if (!lens_->SetControl(V4L2_CID_FOCUS_ABSOLUTE, position)) return;
     position_ = position;
     moved_ns_ = now_ns;
+    LOG(VERBOSE) << "lens at " << position;
 }
 
 int32_t Autofocus::ToPosition(float diopters) const {
