@@ -128,7 +128,8 @@ class VideoDevice : public ControlDevice {
     // Stops streaming and frees the buffers. Harmless when not streaming.
     virtual void StopStreaming() = 0;
     virtual bool IsStreaming() const = 0;
-    // Waits for the next frame. Fails with ETIMEDOUT when none arrives in
+    // Waits for the next frame; of several already filled, returns the newest
+    // and hands the others back. Fails with ETIMEDOUT when none arrives in
     // time.
     virtual ::android::base::Result<CapturedFrame> DequeueFrame(
             std::chrono::milliseconds timeout) = 0;

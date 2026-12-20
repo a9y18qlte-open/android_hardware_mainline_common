@@ -240,7 +240,8 @@ own thread:
   RGB and grey with libyuv, MJPEG with libyuv's libjpeg based decoder), then
   center cropped to the zoom region and each output's aspect ratio and scaled
   into the output buffers. Frames the driver flags as corrupt or that fail to
-  decode are skipped.
+  decode are skipped. When several frames are already waiting, only the newest
+  is used and the older ones go straight back to the driver.
 * `PRIVATE` streams get `YUV_420_888` buffers, or `RGBA_8888` ones with
   `prefer_rgb` unless they feed a video encoder.
 * JPEG outputs are encoded with libjpeg(-turbo) from the same frame, in full

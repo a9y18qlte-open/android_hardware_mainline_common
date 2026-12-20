@@ -102,6 +102,8 @@ class V4l2VideoDevice : public VideoDevice {
 
     // Fills the plane array of a v4l2_buffer for the multi-planar API.
     void PrepareBuffer(v4l2_buffer* buffer, v4l2_plane* planes, uint32_t index) const;
+    // Dequeues a buffer the driver has filled.
+    Result<CapturedFrame> TakeFrame();
     void ReleaseBuffers();
 
     uint32_t BufferType() const {
@@ -450,7 +452,23 @@ Result<CapturedFrame> V4l2VideoDevice::DequeueFrame(std::chrono::milliseconds ti
     if (ret < 0) return ErrnoError() << info_.name << ": poll";
     if (ret == 0)
         return Error(ETIMEDOUT) << info_.name << ": no frame in " << timeout.count() << " ms";
+    auto frame = TakeFrame();
+    if (!frame.ok()) return frame;
 
+    for (size_t i = 1; i < buffers_.size(); ++i) {
+        pfd.revents = 0;
+        if (TEMP_FAILURE_RETRY(poll(&pfd, 1, 0)) <= 0) break;
+        auto newer = TakeFrame();
+        if (!newer.ok()) break;
+        if (auto queued = QueueFrame(frame->index); !queued.ok()) {
+            LOG(WARNING) << queued.error().message();
+        }
+        frame = std::move(newer);
+    }
+    return frame;
+}
+
+Result<CapturedFrame> V4l2VideoDevice::TakeFrame() {
     v4l2_buffer buffer;
     v4l2_plane planes[VIDEO_MAX_PLANES];
     PrepareBuffer(&buffer, planes, 0);
