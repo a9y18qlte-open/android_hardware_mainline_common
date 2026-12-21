@@ -185,6 +185,19 @@ std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<Whi
 
 }  // namespace
 
+Isp3A::Isp3A(ControlDevice* sensor, GainModel gain_model, std::vector<WhitePoint> white_locus)
+    : sensor_(sensor), gain_model_(gain_model), white_locus_(std::move(white_locus)) {
+    if (!white_locus_.empty()) {
+        const WhitePoint& neutral = white_locus_[(white_locus_.size() - 1) / 2];
+        if (neutral.red > 0.0 && neutral.blue > 0.0) {
+            params_.red_gain =
+                    std::clamp(1.0 / neutral.red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+            params_.blue_gain =
+                    std::clamp(1.0 / neutral.blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+        }
+    }
+}
+
 void Isp3A::Start() {
     settle_frames_ = 0;
     ae_settled_ = false;

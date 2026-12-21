@@ -601,6 +601,23 @@ TEST(Isp3AWhiteBalanceTest, TemporalFilterRejectsFlickerAndAdaptsToLightChange) 
     EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.572, 0.08);
 }
 
+TEST(Isp3AWhiteBalanceTest, InitialGainsUseWhiteLocusMidpoint) {
+    Isp3A no_locus(nullptr);
+    EXPECT_DOUBLE_EQ(no_locus.params().red_gain, 1.0);
+    EXPECT_DOUBLE_EQ(no_locus.params().blue_gain, 1.0);
+
+    const std::vector<WhitePoint> d65_locus = {
+            {0.4703, 0.572}, {0.53, 0.4654}, {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+    Isp3A isp_3a(nullptr, {}, d65_locus);
+    EXPECT_NEAR(isp_3a.params().red_gain, 1.0 / 0.6002, 0.001);
+    EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.3619, 0.001);
+
+    isp_3a.SetLocks(true, false);
+    isp_3a.Update(ZoneStats({{Zone(0.2, 0.4703, 0.572), 192}}));
+    EXPECT_NEAR(isp_3a.params().red_gain, 1.0 / 0.4703, 0.001);
+    EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.572, 0.001);
+}
+
 TEST(Isp3AWhiteBalanceTest, AwbHoldsWhileAeSettles) {
     FakeVideoDevice sensor(FakeVideoDevice::UvcInfo("v4l-subdev0", "/sys/devices/test"), {});
     sensor.controls()[V4L2_CID_EXPOSURE] = 100;

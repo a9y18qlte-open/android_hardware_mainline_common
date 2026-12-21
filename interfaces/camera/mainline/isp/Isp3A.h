@@ -41,8 +41,7 @@ class Isp3A {
     // `sensor` gets the exposure / gain controls; may be null, then only
     // digital gain is used.
     explicit Isp3A(ControlDevice* sensor, GainModel gain_model = {},
-                   std::vector<WhitePoint> white_locus = {})
-        : sensor_(sensor), gain_model_(gain_model), white_locus_(std::move(white_locus)) {}
+                   std::vector<WhitePoint> white_locus = {});
 
     // When streaming starts: reads the sensor's current exposure and gain,
     // and their ranges.
