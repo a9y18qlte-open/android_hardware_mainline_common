@@ -73,6 +73,13 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
                        ev_range[0], ev_range[1]);
     parsed.ae_lock = settings.GetU8(ANDROID_CONTROL_AE_LOCK) == ANDROID_CONTROL_AE_LOCK_ON;
     parsed.awb_lock = settings.GetU8(ANDROID_CONTROL_AWB_LOCK) == ANDROID_CONTROL_AWB_LOCK_ON;
+    const uint8_t requested_awb =
+            settings.GetU8(ANDROID_CONTROL_AWB_MODE).value_or(ANDROID_CONTROL_AWB_MODE_AUTO);
+    const auto& awb_modes = description.awb_modes();
+    parsed.awb_mode =
+            std::find(awb_modes.begin(), awb_modes.end(), requested_awb) != awb_modes.end()
+                    ? requested_awb
+                    : ANDROID_CONTROL_AWB_MODE_AUTO;
 
     const uint8_t requested_ae =
             settings.GetU8(ANDROID_CONTROL_AE_MODE).value_or(ANDROID_CONTROL_AE_MODE_ON);
@@ -167,6 +174,7 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
                                                                 parsed.result_crop_region.end()));
     result.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, parsed.result_zoom_ratio);
     result.SetU8(ANDROID_CONTROL_AE_MODE, parsed.ae_mode);
+    result.SetU8(ANDROID_CONTROL_AWB_MODE, parsed.awb_mode);
     result.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
                std::vector<int32_t>{parsed.fps_range[0], parsed.fps_range[1]});
     result.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, parsed.ae_compensation);

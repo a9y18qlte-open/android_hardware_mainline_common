@@ -79,6 +79,33 @@ double Distance(const Chroma& a, const Chroma& b) {
     return std::hypot(a.red - b.red, a.blue - b.blue);
 }
 
+std::optional<Chroma> LocusPointAt(const std::vector<WhitePoint>& points, double t) {
+    if (points.size() < 2) return std::nullopt;
+    std::vector<Chroma> locus;
+    locus.reserve(points.size());
+    for (const auto& point : points) {
+        if (point.red <= 0.0 || point.blue <= 0.0) return std::nullopt;
+        locus.push_back({std::log(point.red), std::log(point.blue)});
+    }
+    std::vector<double> lengths(locus.size(), 0.0);
+    for (size_t i = 1; i < locus.size(); ++i) {
+        lengths[i] = lengths[i - 1] + Distance(locus[i - 1], locus[i]);
+    }
+    const double total = lengths.back();
+    if (total <= 0.0) return Chroma{points.front().red, points.front().blue};
+    const double target = std::clamp(t, 0.0, 1.0) * total;
+    for (size_t i = 1; i < locus.size(); ++i) {
+        if (target <= lengths[i] || i + 1 == locus.size()) {
+            const double span = lengths[i] - lengths[i - 1];
+            const double frac = span > 0.0 ? (target - lengths[i - 1]) / span : 0.0;
+            return Chroma{std::exp(locus[i - 1].red + (locus[i].red - locus[i - 1].red) * frac),
+                          std::exp(locus[i - 1].blue +
+                                   (locus[i].blue - locus[i - 1].blue) * frac)};
+        }
+    }
+    return std::nullopt;
+}
+
 // R/G and B/G of the light, if the statistics tell.
 std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<WhitePoint>& points) {
     constexpr double kTiny = 1e-4;
@@ -252,6 +279,45 @@ void Isp3A::SetLowLightBoost(bool enabled) {
     }
 }
 
+void Isp3A::SetAwbMode(AwbMode mode) {
+    const bool was_auto = awb_mode_ == AwbMode::kAuto;
+    awb_mode_ = mode;
+    if (mode == AwbMode::kAuto) {
+        if (!was_auto) awb_started_ = false;
+        return;
+    }
+    double t = 0.18;
+    switch (mode) {
+        case AwbMode::kShade:
+            t = 0.0;
+            break;
+        case AwbMode::kCloudyDaylight:
+            t = 0.08;
+            break;
+        case AwbMode::kDaylight:
+            t = 0.18;
+            break;
+        case AwbMode::kFluorescent:
+            t = 0.40;
+            break;
+        case AwbMode::kWarmFluorescent:
+            t = 0.55;
+            break;
+        case AwbMode::kIncandescent:
+            t = 0.70;
+            break;
+        case AwbMode::kAuto:
+            return;
+    }
+    if (const auto white = LocusPointAt(white_locus_, t)) {
+        params_.red_gain =
+                std::clamp(1.0 / white->red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+        params_.blue_gain =
+                std::clamp(1.0 / white->blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+        awb_settled_ = true;
+    }
+}
+
 void Isp3A::UpdateLowLightBoostState() {
     if (!low_light_boost_) {
         low_light_boost_active_ = false;
@@ -269,7 +335,7 @@ void Isp3A::Update(const IspStats& stats) {
 
     constexpr double kTiny = 1e-4;
     const bool ae_settling = !ae_lock_ && settle_frames_ > 0;
-    if (!awb_lock_ && (!awb_started_ || !ae_settling)) {
+    if (awb_mode_ == AwbMode::kAuto && !awb_lock_ && (!awb_started_ || !ae_settling)) {
         if (const auto white = EstimateWhite(stats, white_locus_)) {
             const double red =
                     std::clamp(1.0 / white->red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);

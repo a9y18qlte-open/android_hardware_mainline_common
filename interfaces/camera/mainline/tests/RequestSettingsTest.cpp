@@ -5,6 +5,9 @@
 
 #include <linux/videodev2.h>
 
+#include <cstdio>
+#include <fstream>
+
 #include <gtest/gtest.h>
 #include <system/camera_metadata.h>
 
@@ -126,6 +129,38 @@ TEST(ParseSettingsTest, ExposureCompensation) {
     EXPECT_EQ(BuildResult(settings, ParseSettings(settings, *isp), 1, 1)
                       .GetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION),
               -6);
+}
+
+TEST(ParseSettingsTest, AwbMode) {
+    auto no_locus = IspCamera();
+    ASSERT_NE(no_locus, nullptr);
+    Metadata settings;
+    settings.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_DAYLIGHT);
+    EXPECT_EQ(ParseSettings(settings, *no_locus).awb_mode, ANDROID_CONTROL_AWB_MODE_AUTO);
+
+    const std::string path = "/tmp/request_settings_awb_test.tuning";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << "awb_locus 0.4703 0.572 0.6002 0.3619 1.2057 0.2243\n";
+    }
+    CameraCandidate candidate;
+    candidate.key = "/sys/devices/isp";
+    FormatDescription format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG10P;
+    format.sizes = {{2880, 2154, {{1, 30}}}};
+    candidate.formats = {format};
+    candidate.internal = true;
+    candidate.properties.tuning = path;
+    auto isp = CameraDescription::Create(candidate);
+    std::remove(path.c_str());
+    ASSERT_NE(isp, nullptr);
+    EXPECT_EQ(ParseSettings(settings, *isp).awb_mode, ANDROID_CONTROL_AWB_MODE_DAYLIGHT);
+    EXPECT_EQ(BuildResult(settings, ParseSettings(settings, *isp), 1, 1)
+                      .GetU8(ANDROID_CONTROL_AWB_MODE),
+              ANDROID_CONTROL_AWB_MODE_DAYLIGHT);
+    settings.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_OFF);
+    EXPECT_EQ(ParseSettings(settings, *isp).awb_mode, ANDROID_CONTROL_AWB_MODE_AUTO);
 }
 
 TEST(ToCaptureCoordinatesTest, Scales) {

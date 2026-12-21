@@ -53,11 +53,22 @@ class Isp3A {
         double y1 = 1.0;
     };
 
+    enum class AwbMode {
+        kAuto,
+        kIncandescent,
+        kFluorescent,
+        kWarmFluorescent,
+        kDaylight,
+        kCloudyDaylight,
+        kShade,
+    };
+
     void Start();
     void SetLocks(bool ae, bool awb);
     void SetExposureCompensation(double stops);
     void SetMeteringRegion(std::optional<MeteringRegion> region);
     void SetLowLightBoost(bool enabled);
+    void SetAwbMode(AwbMode mode);
 
     // Feeds the statistics of a frame.
     void Update(const IspStats& stats);
@@ -88,6 +99,7 @@ class Isp3A {
     IspParams params_;
     bool ae_lock_ = false;
     bool awb_lock_ = false;
+    AwbMode awb_mode_ = AwbMode::kAuto;
     bool low_light_boost_ = false;
     bool low_light_boost_active_ = false;
     double exposure_compensation_ = 0.0;

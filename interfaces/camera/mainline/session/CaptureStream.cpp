@@ -51,6 +51,25 @@ bool SameInterval(const Fraction& a, const Fraction& b) {
            static_cast<uint64_t>(b.numerator) * a.denominator;
 }
 
+Isp3A::AwbMode ToAwbMode(uint8_t mode) {
+    switch (mode) {
+        case ANDROID_CONTROL_AWB_MODE_INCANDESCENT:
+            return Isp3A::AwbMode::kIncandescent;
+        case ANDROID_CONTROL_AWB_MODE_FLUORESCENT:
+            return Isp3A::AwbMode::kFluorescent;
+        case ANDROID_CONTROL_AWB_MODE_WARM_FLUORESCENT:
+            return Isp3A::AwbMode::kWarmFluorescent;
+        case ANDROID_CONTROL_AWB_MODE_DAYLIGHT:
+            return Isp3A::AwbMode::kDaylight;
+        case ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT:
+            return Isp3A::AwbMode::kCloudyDaylight;
+        case ANDROID_CONTROL_AWB_MODE_SHADE:
+            return Isp3A::AwbMode::kShade;
+        default:
+            return Isp3A::AwbMode::kAuto;
+    }
+}
+
 Autofocus::SceneHint BuildSceneHint(const IspStats& stats, bool ae_settled) {
     Autofocus::SceneHint hint;
     hint.ae_settled = ae_settled;
@@ -241,6 +260,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     }
     isp_3a_.SetLowLightBoost(settings.ae_mode ==
                              ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY);
+    isp_3a_.SetAwbMode(ToAwbMode(settings.awb_mode));
     return {};
 }
 

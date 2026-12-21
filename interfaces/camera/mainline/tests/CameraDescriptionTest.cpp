@@ -298,6 +298,33 @@ TEST(CameraDescriptionTest, IspLowLightBoost) {
     EXPECT_NE(std::find(res.begin(), res.end(), ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE), res.end());
 }
 
+TEST(CameraDescriptionTest, IspAwbPresets) {
+    auto no_locus = CameraDescription::Create(IspCamera());
+    ASSERT_NE(no_locus, nullptr);
+    EXPECT_EQ(U8s(no_locus->characteristics(), ANDROID_CONTROL_AWB_AVAILABLE_MODES),
+              std::vector<uint8_t>{ANDROID_CONTROL_AWB_MODE_AUTO});
+
+    const std::string path = "/tmp/camera_description_awb_test.tuning";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << "awb_locus 0.4703 0.572 0.6002 0.3619 1.2057 0.2243\n";
+    }
+    CameraCandidate candidate = IspCamera();
+    candidate.properties.tuning = path;
+    auto isp = CameraDescription::Create(candidate);
+    std::remove(path.c_str());
+    ASSERT_NE(isp, nullptr);
+    EXPECT_EQ(U8s(isp->characteristics(), ANDROID_CONTROL_AWB_AVAILABLE_MODES),
+              (std::vector<uint8_t>{ANDROID_CONTROL_AWB_MODE_AUTO,
+                                    ANDROID_CONTROL_AWB_MODE_INCANDESCENT,
+                                    ANDROID_CONTROL_AWB_MODE_FLUORESCENT,
+                                    ANDROID_CONTROL_AWB_MODE_WARM_FLUORESCENT,
+                                    ANDROID_CONTROL_AWB_MODE_DAYLIGHT,
+                                    ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
+                                    ANDROID_CONTROL_AWB_MODE_SHADE}));
+}
+
 TEST(PlanStreamsTest, Supported) {
     auto description = CameraDescription::Create(Webcam());
     ASSERT_NE(description, nullptr);

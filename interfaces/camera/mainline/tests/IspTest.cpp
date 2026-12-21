@@ -641,6 +641,38 @@ TEST(Isp3AWhiteBalanceTest, AwbHoldsWhileAeSettles) {
     EXPECT_GT(isp_3a.params().red_gain, initial_red);
 }
 
+TEST(Isp3AWhiteBalanceTest, PresetModesSelectOrderedGainsAndResumeAuto) {
+    const std::vector<WhitePoint> d65_locus = {
+            {0.4703, 0.572}, {0.53, 0.4654}, {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+    Isp3A isp_3a(nullptr, {}, d65_locus);
+    isp_3a.SetLocks(/*ae=*/true, /*awb=*/false);
+
+    isp_3a.SetAwbMode(Isp3A::AwbMode::kShade);
+    const IspParams shade = isp_3a.params();
+    isp_3a.SetAwbMode(Isp3A::AwbMode::kDaylight);
+    const IspParams daylight = isp_3a.params();
+    isp_3a.SetAwbMode(Isp3A::AwbMode::kFluorescent);
+    const IspParams fluorescent = isp_3a.params();
+    isp_3a.SetAwbMode(Isp3A::AwbMode::kIncandescent);
+    const IspParams incandescent = isp_3a.params();
+
+    EXPECT_GT(shade.red_gain, daylight.red_gain);
+    EXPECT_GT(daylight.red_gain, fluorescent.red_gain);
+    EXPECT_GT(fluorescent.red_gain, incandescent.red_gain);
+    EXPECT_LT(shade.blue_gain, daylight.blue_gain);
+    EXPECT_LT(daylight.blue_gain, fluorescent.blue_gain);
+    EXPECT_LT(fluorescent.blue_gain, incandescent.blue_gain);
+
+    isp_3a.Update(ZoneStats({{Zone(0.2, 0.4703, 0.572), 192}}));
+    EXPECT_DOUBLE_EQ(isp_3a.params().red_gain, incandescent.red_gain);
+    EXPECT_DOUBLE_EQ(isp_3a.params().blue_gain, incandescent.blue_gain);
+
+    isp_3a.SetAwbMode(Isp3A::AwbMode::kAuto);
+    isp_3a.Update(ZoneStats({{Zone(0.2, 0.4703, 0.572), 192}}));
+    EXPECT_NEAR(isp_3a.params().red_gain, 1.0 / 0.4703, 0.01);
+    EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.572, 0.01);
+}
+
 TEST_F(Isp3ATest, ConvergedDoesNothing) {
     isp_3a_.Update(Stats(Isp3A::kTargetLuminance * 1.05));
     EXPECT_EQ(exposure(), 100);

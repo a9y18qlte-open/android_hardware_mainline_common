@@ -23,6 +23,7 @@ struct RequestSettings {
     int32_t ae_compensation = 0;
     bool ae_lock = false;
     bool awb_lock = false;
+    uint8_t awb_mode = 0;
     // BLACK or SOLID_COLOR test pattern: output black frames.
     bool black = false;
 

@@ -151,14 +151,15 @@ void CameraDescription::BuildCharacteristics() {
     focal_length_ =
             physical_width / (2.0f * std::tan(kNominalHorizontalFovDegrees / 2.0f * M_PI / 180.0f));
     aperture_ = kNominalAperture;
+    std::optional<IspTuning> tuning;
     if (candidate_.properties.tuning.has_value()) {
-        if (auto tuning = LoadIspTuning(*candidate_.properties.tuning);
-            tuning.has_value() && tuning->lens.has_value()) {
-            focal_length_ = tuning->lens->focal_length;
-            aperture_ = tuning->lens->aperture;
-            physical_width = 2.0f * focal_length_ *
-                             std::tan(tuning->lens->horizontal_fov / 2.0f * M_PI / 180.0f);
-        }
+        tuning = LoadIspTuning(*candidate_.properties.tuning);
+    }
+    if (tuning.has_value() && tuning->lens.has_value()) {
+        focal_length_ = tuning->lens->focal_length;
+        aperture_ = tuning->lens->aperture;
+        physical_width = 2.0f * focal_length_ *
+                         std::tan(tuning->lens->horizontal_fov / 2.0f * M_PI / 180.0f);
     }
     const float physical_height =
             physical_width * static_cast<float>(array.height) / static_cast<float>(array.width);
@@ -209,7 +210,17 @@ void CameraDescription::BuildCharacteristics() {
           std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_DISABLED});
     m.Set(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
           std::vector<uint8_t>{ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
-    m.Set(ANDROID_CONTROL_AWB_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_AWB_MODE_AUTO});
+    awb_modes_ = {ANDROID_CONTROL_AWB_MODE_AUTO};
+    if (has_isp() && tuning.has_value() && tuning->white_locus.size() >= 2) {
+        awb_modes_.insert(awb_modes_.end(),
+                          {ANDROID_CONTROL_AWB_MODE_INCANDESCENT,
+                           ANDROID_CONTROL_AWB_MODE_FLUORESCENT,
+                           ANDROID_CONTROL_AWB_MODE_WARM_FLUORESCENT,
+                           ANDROID_CONTROL_AWB_MODE_DAYLIGHT,
+                           ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
+                           ANDROID_CONTROL_AWB_MODE_SHADE});
+    }
+    m.Set(ANDROID_CONTROL_AWB_AVAILABLE_MODES, awb_modes_);
     m.SetU8(ANDROID_CONTROL_AWB_LOCK_AVAILABLE, ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE);
     // AE, AWB, AF.
     m.Set(ANDROID_CONTROL_MAX_REGIONS,
