@@ -20,8 +20,12 @@ namespace aidl::android::hardware::camera::mainline {
 
 namespace {
 
-// Share of the way to the target taken per update.
-constexpr double kAwbSpeed = 0.3;
+// Temporal filter and hysteresis for AWB (in log-gain space).
+constexpr double kAwbFilter = 0.10;
+constexpr double kAwbStartThreshold = 0.06;
+constexpr double kAwbStopThreshold = 0.02;
+constexpr double kAwbSpeed = 0.06;
+constexpr double kMaxAwbStep = 0.025;
 // Exponent applied to the AE correction, < 1 to approach smoothly.
 constexpr double kAeDamping = 0.7;
 // Largest correction per AE update.
@@ -30,15 +34,18 @@ constexpr double kMaxAeStep = 4.0;
 constexpr double kMaxSaturated = 0.05;
 
 // AWB, in log(R/G), log(B/G): zones further than kNeutralDistance from the
-// white locus are coloured, zones darker than kDarkZone of the brightest
-// one or with more than kClippedZone clipped are unreliable. The estimate
-// is refined kRefinements times towards the zones within about kCluster of
-// it, and kept within kLocusOffset of the locus.
+// white locus are coloured, clipping and darkness taper smoothly across
+// kClippedStart..kClippedEnd and kDarkZone..2*kDarkZone of the 95th
+// percentile green, and kDarkFloor damps low-signal noise. The estimate is
+// refined kRefinements times with a Cauchy kernel of width kCluster, and
+// kept within kLocusOffset of the locus bounds.
 constexpr double kNeutralDistance = 0.3;
 constexpr double kDarkZone = 0.05;
-constexpr double kClippedZone = 0.01;
-constexpr double kCluster = 0.1;
-constexpr int kRefinements = 4;
+constexpr double kClippedStart = 0.002;
+constexpr double kClippedEnd = 0.02;
+constexpr double kDarkFloor = 0.01;
+constexpr double kCluster = 0.15;
+constexpr int kRefinements = 2;
 constexpr double kLocusOffset = 0.2;
 
 struct Chroma {
@@ -81,15 +88,19 @@ std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<Whi
     struct Candidate {
         Chroma point;
         double green;
-        double neutrality;
+        double weight;
     };
     std::vector<Candidate> candidates;
-    double brightest = 0.0;
+    std::vector<double> greens;
     for (const auto& zone : stats.zones) {
-        if (zone.saturated > kClippedZone || zone.green < kTiny || zone.red < kTiny ||
+        if (zone.saturated >= kClippedEnd || zone.green < kTiny || zone.red < kTiny ||
             zone.blue < kTiny) {
             continue;
         }
+        const double clip_weight =
+                zone.saturated <= kClippedStart
+                        ? 1.0
+                        : (kClippedEnd - zone.saturated) / (kClippedEnd - kClippedStart);
         const Chroma point = {std::log(zone.red / zone.green), std::log(zone.blue / zone.green)};
         double neutrality = 1.0;
         if (locus.size() >= 2) {
@@ -97,15 +108,26 @@ std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<Whi
             if (distance >= kNeutralDistance) continue;
             neutrality = 1.0 - distance / kNeutralDistance;
         }
-        brightest = std::max(brightest, zone.green);
-        candidates.push_back({point, zone.green, neutrality});
+        greens.push_back(zone.green);
+        candidates.push_back({point, zone.green, neutrality * clip_weight});
+    }
+    double brightest = 0.0;
+    if (!greens.empty()) {
+        const size_t index = static_cast<size_t>(0.95 * (greens.size() - 1));
+        std::nth_element(greens.begin(), greens.begin() + index, greens.end());
+        brightest = greens[index];
     }
     std::vector<Chroma> chroma;
     std::vector<double> weights;
+    const double dark_lo = kDarkZone * brightest;
     for (const auto& candidate : candidates) {
-        if (candidate.green < kDarkZone * brightest) continue;
+        if (candidate.green <= dark_lo) continue;
+        const double dark_weight =
+                std::min(1.0, (candidate.green - dark_lo) / std::max(dark_lo, kTiny));
+        const double snr_weight = candidate.green / (candidate.green + kDarkFloor);
         chroma.push_back(candidate.point);
-        weights.push_back(candidate.green * candidate.green * candidate.neutrality);
+        weights.push_back(candidate.green * candidate.green * candidate.weight * dark_weight *
+                          snr_weight);
     }
 
     Chroma estimate;
@@ -127,7 +149,7 @@ std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<Whi
             const Chroma previous = estimate;
             if (!average([&](size_t j) {
                     const double distance = Distance(chroma[j], previous) / kCluster;
-                    return weights[j] * std::exp(-distance * distance);
+                    return weights[j] / (1.0 + distance * distance);
                 })) {
                 estimate = previous;
                 break;
@@ -204,17 +226,43 @@ void Isp3A::Update(const IspStats& stats) {
     if (!stats.valid) return;
 
     constexpr double kTiny = 1e-4;
-    if (const auto white = awb_lock_ ? std::nullopt : EstimateWhite(stats, white_locus_)) {
-        const double red = std::clamp(1.0 / white->red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
-        const double blue =
-                std::clamp(1.0 / white->blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
-        // The first estimate is taken as it is.
-        const double speed = awb_started_ ? kAwbSpeed : 1.0;
-        params_.red_gain += (red - params_.red_gain) * speed;
-        params_.blue_gain += (blue - params_.blue_gain) * speed;
-        awb_started_ = true;
-        LOG(VERBOSE) << "AWB: target " << red << "/" << blue << " gains " << params_.red_gain
-                     << "/" << params_.blue_gain;
+    const bool ae_settling = !ae_lock_ && settle_frames_ > 0;
+    if (!awb_lock_ && (!awb_started_ || !ae_settling)) {
+        if (const auto white = EstimateWhite(stats, white_locus_)) {
+            const double red =
+                    std::clamp(1.0 / white->red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+            const double blue =
+                    std::clamp(1.0 / white->blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+            if (!awb_started_) {
+                params_.red_gain = red;
+                params_.blue_gain = blue;
+                awb_filter_red_ = std::log(red);
+                awb_filter_blue_ = std::log(blue);
+                awb_settled_ = true;
+                awb_started_ = true;
+            } else {
+                awb_filter_red_ += (std::log(red) - awb_filter_red_) * kAwbFilter;
+                awb_filter_blue_ += (std::log(blue) - awb_filter_blue_) * kAwbFilter;
+                const double dr = awb_filter_red_ - std::log(params_.red_gain);
+                const double db = awb_filter_blue_ - std::log(params_.blue_gain);
+                const double distance = std::hypot(dr, db);
+                if (awb_settled_ && distance > kAwbStartThreshold) awb_settled_ = false;
+                if (!awb_settled_) {
+                    if (distance <= kAwbStopThreshold) {
+                        awb_settled_ = true;
+                    } else {
+                        const double step = std::min(distance * kAwbSpeed, kMaxAwbStep);
+                        const double scale = step / distance;
+                        params_.red_gain = std::clamp(params_.red_gain * std::exp(dr * scale),
+                                                      kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+                        params_.blue_gain = std::clamp(params_.blue_gain * std::exp(db * scale),
+                                                       kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+                    }
+                }
+            }
+            LOG(VERBOSE) << "AWB: target " << red << "/" << blue << " gains " << params_.red_gain
+                         << "/" << params_.blue_gain;
+        }
     }
 
     if (ae_lock_) {

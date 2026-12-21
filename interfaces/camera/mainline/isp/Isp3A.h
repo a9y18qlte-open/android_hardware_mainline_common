@@ -77,6 +77,9 @@ class Isp3A {
     bool ae_lock_ = false;
     bool awb_lock_ = false;
     bool awb_started_ = false;
+    bool awb_settled_ = true;
+    double awb_filter_red_ = 0.0;
+    double awb_filter_blue_ = 0.0;
     bool ae_settled_ = true;
     int settle_frames_ = 0;
 

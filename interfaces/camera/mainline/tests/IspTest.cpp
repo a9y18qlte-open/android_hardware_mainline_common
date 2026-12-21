@@ -542,6 +542,88 @@ TEST(Isp3AWhiteBalanceTest, SaturatedRedClampsToWarmLocusEnd) {
     EXPECT_LE(isp_3a.params().blue_gain, Isp3A::kMaxWhiteBalanceGain);
 }
 
+TEST(Isp3AWhiteBalanceTest, SkinFractionShiftIsContinuous) {
+    const std::vector<WhitePoint> d65_locus = {
+            {0.4703, 0.572}, {0.53, 0.4654}, {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+    double previous = 0.0;
+    double max_step = 0.0;
+    for (int skin = 76; skin <= 116; skin += 4) {
+        const auto stats =
+                ZoneStats({{Zone(0.25, 0.53, 0.47), 192 - skin}, {Zone(0.25, 0.77, 0.33), skin}});
+        Isp3A isp_3a(nullptr, {}, d65_locus);
+        isp_3a.SetLocks(true, false);
+        isp_3a.Update(stats);
+        if (skin > 76) max_step = std::max(max_step, std::abs(isp_3a.params().red_gain - previous));
+        previous = isp_3a.params().red_gain;
+    }
+    EXPECT_LT(max_step, 0.10);
+}
+
+TEST(Isp3AWhiteBalanceTest, HighlightClippingTransitionIsSmooth) {
+    const std::vector<WhitePoint> d65_locus = {
+            {0.4703, 0.572}, {0.53, 0.4654}, {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+    double previous = 0.0;
+    double max_step = 0.0;
+    for (int i = 0; i <= 24; ++i) {
+        const double sat = i * 0.001;
+        const auto stats =
+                ZoneStats({{Zone(0.70, 0.53, 0.47, sat), 20}, {Zone(0.15, 0.72, 0.35), 172}});
+        Isp3A isp_3a(nullptr, {}, d65_locus);
+        isp_3a.SetLocks(true, false);
+        isp_3a.Update(stats);
+        if (i > 0) max_step = std::max(max_step, std::abs(isp_3a.params().red_gain - previous));
+        previous = isp_3a.params().red_gain;
+    }
+    EXPECT_LT(max_step, 0.15);
+}
+
+TEST(Isp3AWhiteBalanceTest, TemporalFilterRejectsFlickerAndAdaptsToLightChange) {
+    const std::vector<WhitePoint> d65_locus = {
+            {0.4703, 0.572}, {0.53, 0.4654}, {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+    Isp3A isp_3a(nullptr, {}, d65_locus);
+    isp_3a.SetLocks(true, false);
+    const auto base = ZoneStats({{Zone(0.2, 0.60, 0.36), 192}});
+    isp_3a.Update(base);
+    const double initial_red = isp_3a.params().red_gain;
+    ASSERT_NEAR(initial_red, 1.0 / 0.60, 0.01);
+
+    const std::vector<IspStats> flicker = {ZoneStats({{Zone(0.2, 0.53, 0.47), 192}}),
+                                           ZoneStats({{Zone(0.2, 0.60, 0.36), 192}}),
+                                           ZoneStats({{Zone(0.2, 0.69, 0.33), 192}})};
+    for (int i = 0; i < 45; ++i) {
+        isp_3a.Update(flicker[i % flicker.size()]);
+        EXPECT_NEAR(isp_3a.params().red_gain, initial_red, 0.03);
+    }
+
+    const auto daylight = ZoneStats({{Zone(0.2, 0.4703, 0.572), 192}});
+    for (int i = 0; i < 60; ++i) isp_3a.Update(daylight);
+    EXPECT_NEAR(isp_3a.params().red_gain, 1.0 / 0.4703, 0.08);
+    EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.572, 0.08);
+}
+
+TEST(Isp3AWhiteBalanceTest, AwbHoldsWhileAeSettles) {
+    FakeVideoDevice sensor(FakeVideoDevice::UvcInfo("v4l-subdev0", "/sys/devices/test"), {});
+    sensor.controls()[V4L2_CID_EXPOSURE] = 100;
+    sensor.ranges()[V4L2_CID_EXPOSURE] = {4, 1000, 1, 100};
+    sensor.controls()[V4L2_CID_ANALOGUE_GAIN] = 128;
+    sensor.ranges()[V4L2_CID_ANALOGUE_GAIN] = {128, 1024, 1, 128};
+    Isp3A isp_3a(&sensor);
+    isp_3a.Start();
+    isp_3a.SetLocks(/*ae=*/false, /*awb=*/false);
+
+    isp_3a.Update({.valid = true, .red = 0.02, .green = 0.02, .blue = 0.02});
+    const double initial_red = isp_3a.params().red_gain;
+    ASSERT_NEAR(initial_red, 1.0, 0.01);
+
+    for (int i = 0; i < Isp3A::kSettleFrames; ++i) {
+        isp_3a.Update({.valid = true, .red = 0.09, .green = 0.18, .blue = 0.18});
+        EXPECT_DOUBLE_EQ(isp_3a.params().red_gain, initial_red);
+    }
+
+    isp_3a.Update({.valid = true, .red = 0.09, .green = 0.18, .blue = 0.18});
+    EXPECT_GT(isp_3a.params().red_gain, initial_red);
+}
+
 TEST_F(Isp3ATest, ConvergedDoesNothing) {
     isp_3a_.Update(Stats(Isp3A::kTargetLuminance * 1.05));
     EXPECT_EQ(exposure(), 100);
