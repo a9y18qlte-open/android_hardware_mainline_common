@@ -116,7 +116,7 @@ size_t EncodeJpeg(const I420Image& image, int quality, const std::vector<uint8_t
     jpeg_set_quality(&cinfo, std::clamp(quality, 1, 100), TRUE);
     // Hand over subsampled planes as they are.
     cinfo.raw_data_in = TRUE;
-    cinfo.dct_method = JDCT_IFAST;
+    cinfo.dct_method = JDCT_ISLOW;
     cinfo.comp_info[0].h_samp_factor = 2;
     cinfo.comp_info[0].v_samp_factor = 2;
     cinfo.comp_info[1].h_samp_factor = 1;

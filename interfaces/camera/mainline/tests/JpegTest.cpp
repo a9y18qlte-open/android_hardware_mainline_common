@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include <aidl/android/hardware/camera/device/CameraBlob.h>
@@ -80,6 +81,41 @@ TEST(JpegEncoderTest, DoesNotOverflow) {
     jpeg.resize(128, 0x5a);  // guard
     EXPECT_EQ(EncodeJpeg(image, 90, {}, jpeg.data(), 64), 0u);
     for (size_t i = 64; i < jpeg.size(); ++i) ASSERT_EQ(jpeg[i], 0x5a);
+}
+
+TEST(JpegEncoderTest, SmoothGradientHasNoVerticalStripes) {
+    constexpr int kWidth = 64;
+    constexpr int kHeight = 64;
+    I420Image image;
+    image.Resize(kWidth, kHeight);
+    for (int y = 0; y < kHeight; ++y) {
+        uint8_t* row = image.y() + static_cast<size_t>(y) * image.y_stride();
+        for (int x = 0; x < kWidth; ++x) {
+            row[x] = static_cast<uint8_t>(85 + (x * 20) / (kWidth - 1));
+        }
+    }
+    const size_t chroma = static_cast<size_t>(image.uv_stride()) * (kHeight / 2);
+    std::fill(image.u(), image.u() + chroma, 128);
+    std::fill(image.v(), image.v() + chroma, 128);
+    image.full_range = true;
+
+    std::vector<uint8_t> jpeg(64 * 1024);
+    const size_t encoded = EncodeJpeg(image, 90, {}, jpeg.data(), jpeg.size());
+    ASSERT_GT(encoded, 4u);
+
+    I420Image decoded;
+    decoded.Resize(kWidth, kHeight);
+    ASSERT_EQ(libyuv::MJPGToI420(jpeg.data(), encoded, decoded.y(), decoded.y_stride(),
+                                 decoded.u(), decoded.uv_stride(), decoded.v(),
+                                 decoded.uv_stride(), kWidth, kHeight, kWidth, kHeight),
+              0);
+    for (int y = 0; y < kHeight; ++y) {
+        const uint8_t* row = decoded.y() + static_cast<size_t>(y) * decoded.y_stride();
+        for (int x = 1; x < kWidth - 1; ++x) {
+            const int lap = std::abs(2 * row[x] - row[x - 1] - row[x + 1]);
+            EXPECT_LE(lap, 4) << "y=" << y << " x=" << x;
+        }
+    }
 }
 
 TEST(JpegEncoderTest, ToFullRange) {
