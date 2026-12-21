@@ -69,6 +69,12 @@ StreamPlanner::StreamPlanner(const std::vector<FormatDescription>& formats) {
     for (const auto& standard : kStandardSizes) {
         if (max_size_.Contains(standard)) sizes.push_back(standard);
     }
+    if (max_size_.width > 0 && max_size_.height > 0 &&
+        static_cast<int64_t>(max_size_.width) * 3 != static_cast<int64_t>(max_size_.height) * 4) {
+        const int32_t units = std::min(max_size_.width / 64, max_size_.height / 48);
+        const Size exact_43 = {units * 64, units * 48};
+        if (exact_43.width > 1440 && exact_43.height > 1080) sizes.push_back(exact_43);
+    }
     for (const auto& size : sizes) {
         if (IsOutputSize(size)) continue;
         int64_t best = std::numeric_limits<int64_t>::max();

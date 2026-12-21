@@ -122,6 +122,21 @@ TEST(StreamPlannerTest, FrameRates) {
     EXPECT_EQ(ntsc.FrameRates(), (std::vector<int32_t>{30}));
 }
 
+TEST(StreamPlannerTest, AddsExactFourThreeSizeForHighResSensor) {
+    StreamPlanner tele({Format(V4L2_PIX_FMT_SGRBG10P, {Frame(3672, 2760, {{1, 30}})})});
+    EXPECT_EQ(tele.MaxSize(), (Size{3672, 2760}));
+    EXPECT_TRUE(tele.IsOutputSize({3648, 2736}));
+
+    StreamPlanner exact({Format(V4L2_PIX_FMT_SGRBG10P, {Frame(3264, 2448, {{1, 30}})})});
+    EXPECT_EQ(exact.MaxSize(), (Size{3264, 2448}));
+    const int64_t max_area = Size{3264, 2448}.Area();
+    const int64_t fhd_area = Size{1920, 1080}.Area();
+    for (const auto& output : exact.OutputSizes()) {
+        EXPECT_FALSE(output.size.Area() < max_area && output.size.Area() > fhd_area)
+                << output.size.width << "x" << output.size.height;
+    }
+}
+
 TEST(StreamPlannerTest, Empty) {
     StreamPlanner planner({});
     EXPECT_TRUE(planner.OutputSizes().empty());
