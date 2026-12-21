@@ -10,6 +10,7 @@
 #include <linux/videodev2.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 
@@ -49,7 +50,9 @@ bool RegionChanged(const Rect& a, const Rect& b) {
 bool HasPeak(double best, double dullest) {
     return (best >= Autofocus::kMinSharpness && best >= Autofocus::kMinContrast * dullest) ||
            (best >= Autofocus::kMinLowContrastSharpness &&
-            best >= Autofocus::kStrongContrast * dullest);
+            best >= Autofocus::kStrongContrast * dullest) ||
+           (best >= Autofocus::kMinDimSharpness &&
+            best >= Autofocus::kDimContrast * dullest);
 }
 
 }  // namespace
@@ -388,7 +391,7 @@ void Autofocus::StepClimb(double sharpness, int64_t now_ns) {
         }
         const bool climb_ok =
                 (s_max >= kMinSharpness && s_max >= kClimbMinGradient * s_min) ||
-                (s_max >= kMinLowContrastSharpness && s_max >= 1.5 * s_min);
+                (s_max >= kMinDimSharpness && s_max >= kDimClimbMinGradient * s_min);
         if (!climb_ok) {
             StartScan(now_ns, "climb-escalate");
             return;
@@ -439,7 +442,8 @@ void Autofocus::StepClimb(double sharpness, int64_t now_ns) {
         const bool at_edge = best_pos == climb_min_ || best_pos == climb_max_;
         const bool peak_ok =
                 (best >= kMinSharpness && (!at_edge || best >= kClimbMinGradient * dullest)) ||
-                (best >= kMinLowContrastSharpness && best >= kStrongContrast * dullest);
+                (!at_edge && best >= kMinDimSharpness && best >= kDimClimbPeakContrast * dullest) ||
+                HasPeak(best, dullest);
         if (!peak_ok) {
             StartScan(now_ns, "climb-escalate");
             return;
@@ -465,7 +469,7 @@ void Autofocus::Step(int64_t now_ns) {
 
 void Autofocus::FinishFocus(int64_t now_ns) {
     phase_ = Phase::kFocused;
-    focused_ns_ = now_ns;
+    focused_ns_ = std::max(now_ns, moved_ns_);
     reference_.reset();
     ref_sum_ = 0.0;
     ref_count_ = 0;
@@ -660,7 +664,12 @@ void Autofocus::Monitor(double sharpness, const SceneHint& scene, int64_t now_ns
 void Autofocus::Move(int32_t position, int64_t now_ns) {
     position = std::clamp(position, minimum_, maximum_);
     if (position == position_) return;
+    const auto start = std::chrono::steady_clock::now();
     if (!lens_->SetControl(V4L2_CID_FOCUS_ABSOLUTE, position)) return;
+    const int64_t ioctl_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - start)
+                    .count();
     const int32_t delta = position_ >= 0 ? std::abs(position - position_) : 0;
     const int32_t coarse_step = std::max(1, std::abs(range_.macro - range_.infinity) / kCoarseSteps);
     if (delta > coarse_step) {
@@ -671,7 +680,7 @@ void Autofocus::Move(int32_t position, int64_t now_ns) {
     }
     position_ = position;
     positioned_ = true;
-    moved_ns_ = now_ns;
+    moved_ns_ = now_ns + ioctl_ns;
     LOG(VERBOSE) << "lens at " << position;
 }
 

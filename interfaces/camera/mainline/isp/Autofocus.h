@@ -52,8 +52,10 @@ class Autofocus {
     static constexpr double kPeakFall = 0.55;
     static constexpr double kMinContrast = 1.25;
     static constexpr double kStrongContrast = 2.0;
+    static constexpr double kDimContrast = 3.0;
     static constexpr double kMinSharpness = 0.005;
     static constexpr double kMinLowContrastSharpness = 0.002;
+    static constexpr double kMinDimSharpness = 0.0007;
     // Continuous AF: the scene changed when sharpness drops past
     // kChangedRatio (with a scene change) or kStillDropRatio (without) for
     // kChangedFrames frames, and settled after kSettledFrames calmer frames.
@@ -61,6 +63,8 @@ class Autofocus {
     static constexpr double kStillDropRatio = 0.45;
     static constexpr double kSceneChange = 0.15;
     static constexpr double kClimbMinGradient = 1.05;
+    static constexpr double kDimClimbMinGradient = 1.10;
+    static constexpr double kDimClimbPeakContrast = 1.35;
     static constexpr int kChangedFrames = 8;
     static constexpr double kSettledChange = 0.1;
     static constexpr int kSettledFrames = 5;

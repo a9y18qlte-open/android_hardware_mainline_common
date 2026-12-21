@@ -139,7 +139,7 @@ TEST_F(AutofocusTest, ScanStopsPastThePeak) {
 }
 
 TEST_F(AutofocusTest, FaintPeakIsNotFocused) {
-    detail_ = 0.08;
+    detail_ = 0.02;
     Frame(ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_TRIGGER_START);
     ASSERT_TRUE(Settle(ANDROID_CONTROL_AF_MODE_AUTO));
     EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
@@ -490,6 +490,103 @@ TEST_F(AutofocusTest, FullSweepStartsFromCloserEnd) {
     Frame(ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
     EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN);
     EXPECT_EQ(position(), 650);
+}
+
+TEST_F(AutofocusTest, DimCloseRangeStrongContrastPeakIsFocused) {
+    auto dim_sharpness = [](int32_t pos) {
+        const double d = (pos - 390) / 60.0;
+        return 0.00018 + 0.0011 * std::exp(-d * d);
+    };
+    now_ += kInterval;
+    af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO,
+               .trigger = ANDROID_CONTROL_AF_TRIGGER_START,
+               .region = region_},
+              now_);
+    for (int i = 0; i < 200 && af_.moving(); ++i) {
+        now_ += kInterval;
+        af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .region = region_}, now_);
+        af_.Update(dim_sharpness(position()), now_, kInterval, now_);
+    }
+    EXPECT_FALSE(af_.moving());
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    EXPECT_NEAR(position(), 390, 15);
+}
+
+TEST_F(AutofocusTest, DimCloseRangeRetapStaysAtPeakWithoutEscalating) {
+    auto dim_sharpness = [](int32_t pos) {
+        const double d = (pos - 390) / 60.0;
+        return 0.00018 + 0.0011 * std::exp(-d * d);
+    };
+    now_ += kInterval;
+    af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO,
+               .trigger = ANDROID_CONTROL_AF_TRIGGER_START,
+               .region = region_},
+              now_);
+    for (int i = 0; i < 200 && af_.moving(); ++i) {
+        now_ += kInterval;
+        af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .region = region_}, now_);
+        af_.Update(dim_sharpness(position()), now_, kInterval, now_);
+    }
+    ASSERT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    ASSERT_NEAR(position(), 390, 15);
+
+    region_ = {120, 120, 100, 100};
+    int32_t lowest = position();
+    now_ += kInterval;
+    af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO,
+               .trigger = ANDROID_CONTROL_AF_TRIGGER_START,
+               .region = region_},
+              now_);
+    lowest = std::min(lowest, position());
+    for (int i = 0; i < 60 && af_.moving(); ++i) {
+        now_ += kInterval;
+        af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .region = region_}, now_);
+        af_.Update(dim_sharpness(position()), now_, kInterval, now_);
+        lowest = std::min(lowest, position());
+    }
+    EXPECT_FALSE(af_.moving());
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    EXPECT_NEAR(position(), 390, 15);
+    EXPECT_GT(lowest, 300);
+}
+
+TEST_F(AutofocusTest, DimCloseRangeHillClimbTracksSmallShift) {
+    int32_t center = 350;
+    auto dim_sharpness = [&](int32_t pos) {
+        const double d = (pos - center) / 60.0;
+        return 0.00018 + 0.0011 * std::exp(-d * d);
+    };
+    now_ += kInterval;
+    af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO,
+               .trigger = ANDROID_CONTROL_AF_TRIGGER_START,
+               .region = region_},
+              now_);
+    for (int i = 0; i < 200 && af_.moving(); ++i) {
+        now_ += kInterval;
+        af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .region = region_}, now_);
+        af_.Update(dim_sharpness(position()), now_, kInterval, now_);
+    }
+    ASSERT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    ASSERT_NEAR(position(), 350, 15);
+
+    center = 410;
+    int32_t lowest = position();
+    now_ += kInterval;
+    af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO,
+               .trigger = ANDROID_CONTROL_AF_TRIGGER_START,
+               .region = region_},
+              now_);
+    lowest = std::min(lowest, position());
+    for (int i = 0; i < 60 && af_.moving(); ++i) {
+        now_ += kInterval;
+        af_.Apply({.mode = ANDROID_CONTROL_AF_MODE_AUTO, .region = region_}, now_);
+        af_.Update(dim_sharpness(position()), now_, kInterval, now_);
+        lowest = std::min(lowest, position());
+    }
+    EXPECT_FALSE(af_.moving());
+    EXPECT_EQ(af_.state(), ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED);
+    EXPECT_NEAR(position(), 410, 15);
+    EXPECT_GT(lowest, 280);
 }
 
 }  // namespace
