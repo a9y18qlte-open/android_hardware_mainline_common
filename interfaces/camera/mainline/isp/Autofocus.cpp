@@ -459,6 +459,15 @@ void Autofocus::StopScan() {
     if (moving()) phase_ = Phase::kIdle;
 }
 
+void Autofocus::Park() {
+    if (lens_ == nullptr) return;
+    StopScan();
+    if (position_ != minimum_ && lens_->SetControl(V4L2_CID_FOCUS_ABSOLUTE, minimum_)) {
+        position_ = minimum_;
+    }
+    positioned_ = false;
+}
+
 void Autofocus::Step(int64_t now_ns) {
     if (next_target_ < targets_.size()) {
         Move(targets_[next_target_++], now_ns);

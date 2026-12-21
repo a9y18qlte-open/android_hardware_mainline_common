@@ -73,6 +73,7 @@ class CaptureStream {
     ::android::base::Result<int64_t> Capture(I420Image* image, int64_t not_before_ns = 0);
 
     void Stop();
+    void ParkLens() { af_.Park(); }
 
     // Size of the images Capture() produces.
     Size size() const;

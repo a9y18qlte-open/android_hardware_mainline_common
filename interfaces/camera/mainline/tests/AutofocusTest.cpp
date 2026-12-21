@@ -550,6 +550,14 @@ TEST_F(AutofocusTest, DimCloseRangeRetapStaysAtPeakWithoutEscalating) {
     EXPECT_GT(lowest, 300);
 }
 
+TEST_F(AutofocusTest, ParkReturnsLensToMinimum) {
+    Frame(ANDROID_CONTROL_AF_MODE_OFF, ANDROID_CONTROL_AF_TRIGGER_IDLE, 4.0f);
+    ASSERT_GT(position(), 0);
+    af_.Park();
+    EXPECT_EQ(position(), 0);
+    EXPECT_FALSE(af_.moving());
+}
+
 TEST_F(AutofocusTest, DimCloseRangeHillClimbTracksSmallShift) {
     int32_t center = 350;
     auto dim_sharpness = [&](int32_t pos) {

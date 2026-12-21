@@ -202,6 +202,7 @@ bool CameraDeviceSession::IsClosed() {
 
     std::lock_guard<std::mutex> lock(lock_);
     capture_.Stop();
+    capture_.ParkLens();
     if (flash_ != nullptr) flash_->Release();
     FreeAllBuffersLocked();
     streams_.clear();

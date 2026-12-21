@@ -125,6 +125,7 @@ class Autofocus {
     // ANDROID_LENS_FOCUS_DISTANCE of the current position, in diopters.
     float distance() const;
     int32_t position() const { return position_; }
+    void Park();
 
   private:
     enum class Phase { kIdle, kCoarse, kFine, kClimb, kFocused, kChanged };
