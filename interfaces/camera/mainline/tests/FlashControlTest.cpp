@@ -160,5 +160,15 @@ TEST(FlashControlTest, AutoFlash) {
     EXPECT_FALSE(control.WantsBrightness(Settings(mode)));
 }
 
+TEST(FlashControlTest, AeModeOffReportsInactive) {
+    FlashControl no_flash(false);
+    EXPECT_EQ(no_flash.Begin(Settings(ANDROID_CONTROL_AE_MODE_OFF), 0).ae_state,
+              ANDROID_CONTROL_AE_STATE_INACTIVE);
+
+    FlashControl with_flash(true);
+    EXPECT_EQ(with_flash.Begin(Settings(ANDROID_CONTROL_AE_MODE_OFF), 0).ae_state,
+              ANDROID_CONTROL_AE_STATE_INACTIVE);
+}
+
 }  // namespace
 }  // namespace aidl::android::hardware::camera::mainline

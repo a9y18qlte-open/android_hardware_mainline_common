@@ -76,6 +76,7 @@ std::optional<Metadata> BuildRequestTemplate(const CameraDescription& descriptio
     m.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0);
     if (description.has_isp()) {
         m.Set(ANDROID_CONTROL_AE_REGIONS, std::vector<int32_t>{0, 0, 0, 0, 0});
+        m.SetI32(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST, 100);
     }
     m.SetU8(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE);
     const auto fps = DefaultFpsRange(description, video);
@@ -116,6 +117,12 @@ std::optional<Metadata> BuildRequestTemplate(const CameraDescription& descriptio
     m.SetU8(ANDROID_LENS_OPTICAL_STABILIZATION_MODE, ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF);
 
     m.SetI32(ANDROID_SENSOR_TEST_PATTERN_MODE, ANDROID_SENSOR_TEST_PATTERN_MODE_OFF);
+    if (description.has_manual_exposure()) {
+        const auto range = *description.exposure_time_range();
+        m.SetI64(ANDROID_SENSOR_EXPOSURE_TIME,
+                 std::clamp<int64_t>(10'000'000, range[0], range[1]));
+        m.SetI32(ANDROID_SENSOR_SENSITIVITY, CameraDescription::kBaseIso);
+    }
 
     m.SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE, ANDROID_STATISTICS_FACE_DETECT_MODE_OFF);
     m.SetU8(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE, ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF);

@@ -21,6 +21,9 @@ struct RequestSettings {
     // AE target fps range, validated against the available ranges.
     std::array<int32_t, 2> fps_range = {0, 0};
     int32_t ae_compensation = 0;
+    std::optional<int64_t> exposure_time_ns;
+    std::optional<int32_t> sensitivity;
+    int32_t post_raw_sensitivity_boost = 100;
     bool ae_lock = false;
     bool awb_lock = false;
     uint8_t awb_mode = 0;

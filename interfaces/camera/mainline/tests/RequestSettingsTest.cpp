@@ -163,6 +163,35 @@ TEST(ParseSettingsTest, AwbMode) {
     EXPECT_EQ(ParseSettings(settings, *isp).awb_mode, ANDROID_CONTROL_AWB_MODE_AUTO);
 }
 
+TEST(ParseSettingsTest, ManualExposureAndBoost) {
+    CameraCandidate candidate;
+    candidate.key = "/sys/devices/isp";
+    FormatDescription format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG10P;
+    format.sizes = {{2880, 2154, {{1, 30}}}};
+    candidate.formats = {format};
+    candidate.internal = true;
+    candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
+            .exposure = {4, 3000, 1, 100},
+            .gain = {32, 512, 1, 32},
+            .line_ns = 15'000,
+    };
+    auto isp = CameraDescription::Create(candidate);
+    ASSERT_NE(isp, nullptr);
+    Metadata settings;
+    settings.SetU8(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_OFF);
+    settings.SetI64(ANDROID_SENSOR_EXPOSURE_TIME, 100'000'000);
+    settings.SetI32(ANDROID_SENSOR_SENSITIVITY, 5000);
+    settings.SetI32(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST, 1200);
+    const RequestSettings parsed = ParseSettings(settings, *isp);
+    EXPECT_EQ(parsed.ae_mode, ANDROID_CONTROL_AE_MODE_OFF);
+    EXPECT_EQ(parsed.exposure_time_ns, (*isp->exposure_time_range())[1]);
+    EXPECT_EQ(parsed.sensitivity, 1600);
+    EXPECT_EQ(parsed.post_raw_sensitivity_boost, 800);
+    EXPECT_EQ(BuildResult(settings, parsed, 1, 1).GetU8(ANDROID_CONTROL_AE_STATE),
+              ANDROID_CONTROL_AE_STATE_INACTIVE);
+}
+
 TEST(ToCaptureCoordinatesTest, Scales) {
     EXPECT_EQ(ToCaptureCoordinates({0, 0, 1920, 1080}, {1920, 1080}, {640, 480}),
               (Rect{0, 0, 640, 480}));

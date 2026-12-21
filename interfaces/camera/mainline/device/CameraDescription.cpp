@@ -146,6 +146,7 @@ void CameraDescription::BuildCharacteristics() {
     });
     int32_t min_rate = INT32_MAX;
     for (const auto& range : fps_ranges_) min_rate = std::min(min_rate, range[0]);
+    const int64_t max_frame_duration_ns = 1'000'000'000LL / std::max(min_rate, 1);
 
     float physical_width = kNominalSensorWidthMm;
     focal_length_ =
@@ -180,6 +181,25 @@ void CameraDescription::BuildCharacteristics() {
         ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH);
     }
     if (has_isp()) {
+        post_raw_boost_range_ = {100, 800};
+        m.Set(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE,
+              std::vector<int32_t>{post_raw_boost_range_[0], post_raw_boost_range_[1]});
+        if (candidate_.sensor_exposure.has_value()) {
+            const auto& se = *candidate_.sensor_exposure;
+            const GainModel gain_model = tuning.has_value() ? tuning->gain_model : GainModel{};
+            const auto max_factor = gain_model.Factor(se.gain.maximum, se.gain.minimum);
+            const int64_t min_ns = std::max<int64_t>(
+                    1'000, static_cast<int64_t>(std::max(se.exposure.minimum, 1)) * se.line_ns);
+            const int64_t max_ns = std::min<int64_t>(
+                    static_cast<int64_t>(se.exposure.maximum) * se.line_ns, max_frame_duration_ns);
+            if (max_factor.has_value() && *max_factor >= 1.0 && max_ns >= min_ns) {
+                const int32_t max_iso = std::max<int32_t>(
+                        kBaseIso, static_cast<int32_t>(std::lround(kBaseIso * *max_factor)));
+                exposure_time_range_ = {min_ns, max_ns};
+                sensitivity_range_ = {kBaseIso, max_iso};
+                ae_modes_.insert(ae_modes_.begin(), ANDROID_CONTROL_AE_MODE_OFF);
+            }
+        }
         ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY);
         m.Set(ANDROID_CONTROL_LOW_LIGHT_BOOST_INFO_LUMINANCE_RANGE,
               std::vector<float>{0.3f, 30.0f});
@@ -286,6 +306,11 @@ void CameraDescription::BuildCharacteristics() {
     std::vector<int32_t> request_keys = kRequestKeys;
     if (has_isp()) {
         request_keys.push_back(ANDROID_CONTROL_AE_REGIONS);
+        request_keys.push_back(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST);
+    }
+    if (has_manual_exposure()) {
+        request_keys.push_back(ANDROID_SENSOR_EXPOSURE_TIME);
+        request_keys.push_back(ANDROID_SENSOR_SENSITIVITY);
     }
     if (has_lens()) {
         request_keys.push_back(ANDROID_CONTROL_AF_REGIONS);
@@ -332,7 +357,14 @@ void CameraDescription::BuildCharacteristics() {
     m.Set(ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, active_array);
     m.Set(ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE, std::vector<int32_t>{array.width, array.height});
     m.Set(ANDROID_SENSOR_INFO_PHYSICAL_SIZE, std::vector<float>{physical_width, physical_height});
-    m.SetI64(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, 1'000'000'000LL / std::max(min_rate, 1));
+    m.SetI64(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, max_frame_duration_ns);
+    if (has_manual_exposure()) {
+        m.Set(ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE,
+              std::vector<int64_t>{(*exposure_time_range_)[0], (*exposure_time_range_)[1]});
+        m.Set(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
+              std::vector<int32_t>{(*sensitivity_range_)[0], (*sensitivity_range_)[1]});
+        m.SetI32(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY, (*sensitivity_range_)[1]);
+    }
     // Timestamps are converted to CLOCK_BOOTTIME.
     m.SetU8(ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE, ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME);
     m.SetI32(ANDROID_SENSOR_ORIENTATION, internal() ? candidate_.rotation : 0);

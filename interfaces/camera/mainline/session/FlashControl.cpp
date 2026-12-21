@@ -12,8 +12,10 @@ namespace aidl::android::hardware::camera::mainline {
 FlashControl::Plan FlashControl::Begin(const RequestSettings& settings, int64_t now_ns) {
     Plan plan;
     if (!available_) {
-        plan.ae_state = settings.ae_lock ? ANDROID_CONTROL_AE_STATE_LOCKED
-                                         : ANDROID_CONTROL_AE_STATE_CONVERGED;
+        plan.ae_state = settings.ae_mode == ANDROID_CONTROL_AE_MODE_OFF
+                                ? ANDROID_CONTROL_AE_STATE_INACTIVE
+                        : settings.ae_lock ? ANDROID_CONTROL_AE_STATE_LOCKED
+                                           : ANDROID_CONTROL_AE_STATE_CONVERGED;
         plan.flash_state = ANDROID_FLASH_STATE_UNAVAILABLE;
         return plan;
     }
@@ -69,7 +71,9 @@ FlashControl::Plan FlashControl::Begin(const RequestSettings& settings, int64_t 
     plan.lit = lit;
     plan.not_before_ns = wait ? lit_since_ns_ + kSettleNs : 0;
     plan.flash_state = lit ? ANDROID_FLASH_STATE_FIRED : ANDROID_FLASH_STATE_READY;
-    if (settings.ae_lock) {
+    if (settings.ae_mode == ANDROID_CONTROL_AE_MODE_OFF) {
+        plan.ae_state = ANDROID_CONTROL_AE_STATE_INACTIVE;
+    } else if (settings.ae_lock) {
         plan.ae_state = ANDROID_CONTROL_AE_STATE_LOCKED;
     } else if (precapture_ == Precapture::kRunning) {
         plan.ae_state = ANDROID_CONTROL_AE_STATE_PRECAPTURE;

@@ -553,6 +553,39 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     // Camera privacy: every output of the request is black.
     if (parsed.black) FillBlack(&frame_);
 
+    Metadata metadata = BuildResult(*request.settings, parsed, timestamp, pipeline_depth);
+    metadata.SetU8(ANDROID_CONTROL_AE_STATE, flash.ae_state);
+    metadata.SetU8(ANDROID_FLASH_STATE, flash.flash_state);
+    if (description_->has_isp()) {
+        const ExposureState& exp = capture_.exposure();
+        metadata.SetU8(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE,
+                       exp.low_light_boost_active
+                               ? ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_ACTIVE
+                               : ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_INACTIVE);
+        metadata.SetI32(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST,
+                        exp.valid ? exp.post_raw_sensitivity_boost : 100);
+        if (const auto range = description_->exposure_time_range()) {
+            const int64_t exposure_ns =
+                    exp.exposure_time_ns.has_value()
+                            ? std::clamp(*exp.exposure_time_ns, (*range)[0], (*range)[1])
+                            : (*range)[0];
+            metadata.SetI64(ANDROID_SENSOR_EXPOSURE_TIME, exposure_ns);
+        }
+        if (const auto range = description_->sensitivity_range()) {
+            const int32_t iso = exp.sensitivity.has_value()
+                                        ? std::clamp(*exp.sensitivity, (*range)[0], (*range)[1])
+                                        : CameraDescription::kBaseIso;
+            metadata.SetI32(ANDROID_SENSOR_SENSITIVITY, iso);
+        }
+    }
+    if (description_->has_lens()) {
+        const FocusState& af = capture_.focus();
+        metadata.SetU8(ANDROID_CONTROL_AF_STATE, af.state);
+        metadata.SetU8(ANDROID_LENS_STATE,
+                       af.moving ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY);
+        metadata.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance);
+    }
+
     const Rect region =
             ToCaptureCoordinates(parsed.region, description_->active_array(), capture_.size());
     CaptureResult result;
@@ -561,7 +594,7 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     result.partialResult = 1;
     std::vector<NotifyMsg> errors;
     for (auto& output : request.outputs) {
-        const bool ok = WriteOutput(output, frame_, region, *request.settings);
+        const bool ok = WriteOutput(output, frame_, region, metadata);
         if (!ok) {
             NotifyMsg error;
             error.set<NotifyMsg::Tag::error>(ErrorMsg{.frameNumber = request.frame_number,
@@ -573,22 +606,6 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     }
     if (!errors.empty()) Notify(errors);
 
-    Metadata metadata = BuildResult(*request.settings, parsed, timestamp, pipeline_depth);
-    metadata.SetU8(ANDROID_CONTROL_AE_STATE, flash.ae_state);
-    metadata.SetU8(ANDROID_FLASH_STATE, flash.flash_state);
-    if (description_->has_isp()) {
-        metadata.SetU8(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE,
-                       capture_.exposure().low_light_boost_active
-                               ? ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_ACTIVE
-                               : ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_INACTIVE);
-    }
-    if (description_->has_lens()) {
-        const FocusState& af = capture_.focus();
-        metadata.SetU8(ANDROID_CONTROL_AF_STATE, af.state);
-        metadata.SetU8(ANDROID_LENS_STATE,
-                       af.moving ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY);
-        metadata.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance);
-    }
     SendResult(std::move(result), &metadata);
 }
 

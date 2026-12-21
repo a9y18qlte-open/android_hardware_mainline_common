@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <utility>
 
 #include <android-base/logging.h>
@@ -216,13 +217,13 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
         }
         if (raw_) {
             isp_3a_.Start();
-            isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5);
-            if (carried_exposure_.has_value()) {
+            Apply3ASettings(settings);
+            if (carried_exposure_.has_value() && settings.ae_mode != ANDROID_CONTROL_AE_MODE_OFF) {
                 isp_3a_.SetTotalExposure(
                         *carried_exposure_ /
                         isp_.tuning().Sensitivity(mode_.size.width, mode_.size.height));
-                carried_exposure_.reset();
             }
+            carried_exposure_.reset();
         }
         if (auto started = device_->StartStreaming(kCaptureBuffers); !started.ok()) {
             return started.error();
@@ -243,6 +244,11 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     controls_.SetConstantFrameRate(settings.fps_range[0] == settings.fps_range[1]);
     controls_.SetAeLock(settings.ae_lock);
     controls_.SetAwbLock(settings.awb_lock);
+    Apply3ASettings(settings);
+    return {};
+}
+
+void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     isp_3a_.SetLocks(settings.ae_lock, settings.awb_lock);
     isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5);
     if (settings.ae_region.has_value() && active_array_.width > 0 && active_array_.height > 0) {
@@ -261,7 +267,24 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     isp_3a_.SetLowLightBoost(settings.ae_mode ==
                              ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY);
     isp_3a_.SetAwbMode(ToAwbMode(settings.awb_mode));
-    return {};
+    if (raw_ && settings.ae_mode == ANDROID_CONTROL_AE_MODE_OFF) {
+        std::optional<int32_t> exposure_lines;
+        if (settings.exposure_time_ns.has_value() && frame_lines_ > 0 &&
+            interval_.ToNanoseconds() > 0) {
+            const int64_t line_ns = std::max<int64_t>(1, interval_.ToNanoseconds() / frame_lines_);
+            exposure_lines = static_cast<int32_t>(std::lround(
+                    static_cast<double>(*settings.exposure_time_ns) / line_ns));
+        }
+        std::optional<double> analogue_factor;
+        if (settings.sensitivity.has_value()) {
+            analogue_factor =
+                    static_cast<double>(*settings.sensitivity) / CameraDescription::kBaseIso;
+        }
+        isp_3a_.SetManualExposure(true, exposure_lines, analogue_factor,
+                                  settings.post_raw_sensitivity_boost / 100.0);
+    } else {
+        isp_3a_.SetManualExposure(false);
+    }
 }
 
 std::optional<int64_t> CaptureStream::WindowExposed(int64_t frame_ns,
@@ -320,6 +343,20 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         }
         ExposureState exposure;
         if (raw_) {
+            exposure.valid = true;
+            if (const auto lines = isp_3a_.exposure_lines();
+                lines.has_value() && frame_lines_ > 0 && interval_.ToNanoseconds() > 0) {
+                const int64_t line_ns =
+                        std::max<int64_t>(1, interval_.ToNanoseconds() / frame_lines_);
+                exposure.exposure_time_ns = static_cast<int64_t>(*lines) * line_ns;
+            }
+            exposure.sensitivity = std::max<int32_t>(
+                    CameraDescription::kBaseIso,
+                    static_cast<int32_t>(std::lround(CameraDescription::kBaseIso *
+                                                     isp_3a_.params().analogue_gain)));
+            exposure.post_raw_sensitivity_boost = std::clamp<int32_t>(
+                    static_cast<int32_t>(std::lround(100.0 * isp_3a_.params().digital_gain)), 100,
+                    800);
             exposure.low_light_boost_active = isp_3a_.low_light_boost_active();
         }
         const bool converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image)

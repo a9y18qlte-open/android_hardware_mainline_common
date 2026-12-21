@@ -71,6 +71,22 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     parsed.ae_compensation =
             std::clamp(settings.GetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION).value_or(0),
                        ev_range[0], ev_range[1]);
+    if (const auto range = description.exposure_time_range()) {
+        if (const auto exposure = settings.GetI64(ANDROID_SENSOR_EXPOSURE_TIME)) {
+            parsed.exposure_time_ns = std::clamp(*exposure, (*range)[0], (*range)[1]);
+        }
+    }
+    if (const auto range = description.sensitivity_range()) {
+        if (const auto sensitivity = settings.GetI32(ANDROID_SENSOR_SENSITIVITY)) {
+            parsed.sensitivity = std::clamp(*sensitivity, (*range)[0], (*range)[1]);
+        }
+    }
+    if (description.has_isp()) {
+        const auto boost_range = description.post_raw_boost_range();
+        parsed.post_raw_sensitivity_boost = std::clamp(
+                settings.GetI32(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST).value_or(100),
+                boost_range[0], boost_range[1]);
+    }
     parsed.ae_lock = settings.GetU8(ANDROID_CONTROL_AE_LOCK) == ANDROID_CONTROL_AE_LOCK_ON;
     parsed.awb_lock = settings.GetU8(ANDROID_CONTROL_AWB_LOCK) == ANDROID_CONTROL_AWB_LOCK_ON;
     const uint8_t requested_awb =
@@ -181,8 +197,11 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
     result.SetI64(ANDROID_SENSOR_TIMESTAMP, timestamp_ns);
     result.SetU8(ANDROID_REQUEST_PIPELINE_DEPTH, pipeline_depth);
 
-    result.SetU8(ANDROID_CONTROL_AE_STATE, parsed.ae_lock ? ANDROID_CONTROL_AE_STATE_LOCKED
-                                                          : ANDROID_CONTROL_AE_STATE_CONVERGED);
+    const uint8_t ae_state = parsed.ae_mode == ANDROID_CONTROL_AE_MODE_OFF
+                                     ? ANDROID_CONTROL_AE_STATE_INACTIVE
+                             : parsed.ae_lock ? ANDROID_CONTROL_AE_STATE_LOCKED
+                                              : ANDROID_CONTROL_AE_STATE_CONVERGED;
+    result.SetU8(ANDROID_CONTROL_AE_STATE, ae_state);
     result.SetU8(ANDROID_CONTROL_AWB_STATE, parsed.awb_lock ? ANDROID_CONTROL_AWB_STATE_LOCKED
                                                             : ANDROID_CONTROL_AWB_STATE_CONVERGED);
     result.SetU8(ANDROID_CONTROL_AF_STATE, ANDROID_CONTROL_AF_STATE_INACTIVE);

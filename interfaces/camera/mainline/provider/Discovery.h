@@ -16,6 +16,7 @@
 #include "config/CameraHwdb.h"
 #include "flash/FlashLed.h"
 #include "provider/MediaPipeline.h"
+#include "v4l2/Controls.h"
 #include "v4l2/DeviceOpeners.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -52,6 +53,14 @@ struct CameraCandidate {
     std::shared_ptr<const MediaPipeline> pipeline;
     // Flash LEDs, as OpenFlashLed() takes them; see AssignFlashLeds().
     std::vector<std::string> flash_leds;
+
+    struct SensorExposureInfo {
+        ControlRange exposure;
+        ControlRange gain;
+        // Exposure line duration in nanoseconds, when frame timing is known.
+        int64_t line_ns = 0;
+    };
+    std::optional<SensorExposureInfo> sensor_exposure;
 };
 
 struct DiscoveryResult {

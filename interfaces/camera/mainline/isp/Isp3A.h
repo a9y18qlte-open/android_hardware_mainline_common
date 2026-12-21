@@ -69,6 +69,9 @@ class Isp3A {
     void SetMeteringRegion(std::optional<MeteringRegion> region);
     void SetLowLightBoost(bool enabled);
     void SetAwbMode(AwbMode mode);
+    void SetManualExposure(bool manual, std::optional<int32_t> exposure_lines = std::nullopt,
+                           std::optional<double> analogue_factor = std::nullopt,
+                           std::optional<double> digital_gain = std::nullopt);
 
     // Feeds the statistics of a frame.
     void Update(const IspStats& stats);
@@ -98,6 +101,7 @@ class Isp3A {
     const std::vector<WhitePoint> white_locus_;
     IspParams params_;
     bool ae_lock_ = false;
+    bool manual_ae_ = false;
     bool awb_lock_ = false;
     AwbMode awb_mode_ = AwbMode::kAuto;
     bool low_light_boost_ = false;

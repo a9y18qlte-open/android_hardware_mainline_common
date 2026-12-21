@@ -325,6 +325,36 @@ TEST(CameraDescriptionTest, IspAwbPresets) {
                                     ANDROID_CONTROL_AWB_MODE_SHADE}));
 }
 
+TEST(CameraDescriptionTest, IspManualExposure) {
+    CameraCandidate candidate = IspCamera();
+    candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
+            .exposure = {4, 3000, 1, 100},
+            .gain = {32, 512, 1, 32},
+            .line_ns = 15'000,
+    };
+    auto isp = CameraDescription::Create(candidate);
+    ASSERT_NE(isp, nullptr);
+    EXPECT_TRUE(isp->has_manual_exposure());
+    const Metadata& m = isp->characteristics();
+    const auto modes = U8s(m, ANDROID_CONTROL_AE_AVAILABLE_MODES);
+    EXPECT_NE(std::find(modes.begin(), modes.end(), ANDROID_CONTROL_AE_MODE_OFF), modes.end());
+    EXPECT_EQ(m.GetI32s(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE),
+              (std::vector<int32_t>{100, 800}));
+    auto exp_range = m.Find(ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE);
+    ASSERT_TRUE(exp_range.has_value());
+    ASSERT_EQ(exp_range->count, 2u);
+    EXPECT_EQ(exp_range->data.i64[0], 60'000);
+    EXPECT_LE(exp_range->data.i64[1],
+              m.GetI64(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION).value_or(0));
+    EXPECT_EQ(m.GetI32s(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE), (std::vector<int32_t>{100, 1600}));
+    EXPECT_EQ(m.GetI32(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY), 1600);
+    const auto caps = U8s(m, ANDROID_REQUEST_AVAILABLE_CAPABILITIES);
+    EXPECT_EQ(std::find(caps.begin(), caps.end(),
+                        ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR),
+              caps.end());
+    EXPECT_EQ(m.GetI32(ANDROID_SYNC_MAX_LATENCY), ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
+}
+
 TEST(PlanStreamsTest, Supported) {
     auto description = CameraDescription::Create(Webcam());
     ASSERT_NE(description, nullptr);

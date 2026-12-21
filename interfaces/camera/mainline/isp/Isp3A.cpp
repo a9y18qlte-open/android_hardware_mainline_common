@@ -318,6 +318,45 @@ void Isp3A::SetAwbMode(AwbMode mode) {
     }
 }
 
+void Isp3A::SetManualExposure(bool manual, std::optional<int32_t> exposure_lines,
+                              std::optional<double> analogue_factor,
+                              std::optional<double> digital_gain) {
+    const bool was_manual = manual_ae_;
+    manual_ae_ = manual;
+    if (!manual) {
+        if (was_manual) settle_frames_ = 0;
+        return;
+    }
+    low_light_boost_active_ = false;
+    ae_settled_ = true;
+    if (exposure_range_ && exposure_lines.has_value()) {
+        if (auto range = sensor_->GetControlRange(V4L2_CID_EXPOSURE)) exposure_range_ = range;
+        const int32_t new_exposure =
+                std::clamp(*exposure_lines, std::max(exposure_range_->minimum, 1),
+                           exposure_range_->maximum);
+        if (new_exposure != exposure_ &&
+            sensor_->SetControl(V4L2_CID_EXPOSURE, new_exposure)) {
+            exposure_ = new_exposure;
+        }
+    }
+    if (gain_range_ && analogue_factor.has_value()) {
+        const int32_t minimum = gain_range_->minimum;
+        const double max_factor =
+                gain_model_.Factor(gain_range_->maximum, minimum).value_or(1.0);
+        const double factor = std::clamp(*analogue_factor, 1.0, max_factor);
+        const int32_t step = std::max(gain_range_->step, 1);
+        int32_t new_gain = minimum + (gain_model_.Value(factor, minimum) - minimum) / step * step;
+        new_gain = std::clamp(new_gain, minimum, gain_range_->maximum);
+        if (new_gain != gain_ && sensor_->SetControl(gain_id_, new_gain)) {
+            gain_ = new_gain;
+            params_.analogue_gain = gain_model_.Factor(gain_, minimum).value_or(1.0);
+        }
+    }
+    if (digital_gain.has_value()) {
+        params_.digital_gain = std::clamp(*digital_gain, 1.0, kMaxLowLightDigitalGain);
+    }
+}
+
 void Isp3A::UpdateLowLightBoostState() {
     if (!low_light_boost_) {
         low_light_boost_active_ = false;
@@ -374,7 +413,7 @@ void Isp3A::Update(const IspStats& stats) {
     }
 
     UpdateLowLightBoostState();
-    if (ae_lock_) {
+    if (manual_ae_ || ae_lock_) {
         ae_settled_ = true;
         return;
     }

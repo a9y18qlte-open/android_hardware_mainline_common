@@ -786,6 +786,26 @@ TEST_F(Isp3ATest, LowLightBoostRaisesDigitalGainAndTracksState) {
     EXPECT_FALSE(isp_3a_.low_light_boost_active());
 }
 
+TEST_F(Isp3ATest, ManualExposureAppliesControlsAndIgnoresStats) {
+    isp_3a_.SetManualExposure(true, 250, 4.0, 2.0);
+    EXPECT_EQ(exposure(), 250);
+    EXPECT_EQ(gain(), 512);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().analogue_gain, 4.0);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().digital_gain, 2.0);
+    EXPECT_TRUE(isp_3a_.ae_settled());
+
+    // Auto exposure must not touch controls while manual mode is active.
+    Step(Stats(0.001));
+    EXPECT_EQ(exposure(), 250);
+    EXPECT_EQ(gain(), 512);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().digital_gain, 2.0);
+
+    // Resuming auto exposure reacts to stats again.
+    isp_3a_.SetManualExposure(false);
+    Step(Stats(0.001));
+    EXPECT_GT(exposure(), 250);
+}
+
 TEST_F(Isp3ATest, TotalExposure) {
     EXPECT_DOUBLE_EQ(isp_3a_.TotalExposure(), 100.0);
     // Twice the exposure fits in the exposure range.

@@ -322,6 +322,48 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
         candidate.formats = std::move(camera.formats);
         candidate.pipeline = camera.pipeline;
 
+        const auto exposure = (*sensor)->GetControlRange(V4L2_CID_EXPOSURE);
+        std::optional<ControlRange> gain = (*sensor)->GetControlRange(V4L2_CID_ANALOGUE_GAIN);
+        if (!gain.has_value()) gain = (*sensor)->GetControlRange(V4L2_CID_GAIN);
+        const auto vblank = (*sensor)->GetControl(V4L2_CID_VBLANK);
+        if (exposure.has_value() && gain.has_value() && vblank.has_value() &&
+            exposure->maximum > 0 && gain->maximum > gain->minimum) {
+            const auto active = (*sensor)->GetFormat(pipeline.sensor_pad);
+            int32_t fallback_height = 0;
+            int64_t fallback_duration_ns = 0;
+            int64_t matched_duration_ns = 0;
+            for (const auto& format : candidate.formats) {
+                for (const auto& size : format.sizes) {
+                    if (size.intervals.empty()) continue;
+                    const int64_t duration = size.intervals.front().ToNanoseconds();
+                    if (duration <= 0) continue;
+                    if (static_cast<int32_t>(size.height) > fallback_height) {
+                        fallback_height = static_cast<int32_t>(size.height);
+                        fallback_duration_ns = duration;
+                    }
+                    if (active.ok() && size.width == active->width &&
+                        size.height == active->height) {
+                        matched_duration_ns = matched_duration_ns == 0
+                                                      ? duration
+                                                      : std::min(matched_duration_ns, duration);
+                    }
+                }
+            }
+            const int32_t height = active.ok() && active->height > 0
+                                           ? static_cast<int32_t>(active->height)
+                                           : fallback_height;
+            const int64_t frame_duration_ns =
+                    matched_duration_ns > 0 ? matched_duration_ns : fallback_duration_ns;
+            const int64_t frame_lines = static_cast<int64_t>(height) + *vblank;
+            if (frame_lines > 0 && frame_duration_ns > 0) {
+                candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
+                        .exposure = *exposure,
+                        .gain = *gain,
+                        .line_ns = std::max<int64_t>(1, frame_duration_ns / frame_lines),
+                };
+            }
+        }
+
         ResolvePlacement(properties, sensor->get(), /*sensor=*/true, &candidate);
         candidate.prefer_rgb = candidate.properties.prefer_rgb.value_or(properties.prefer_rgb);
         candidate.advertise_rgb =

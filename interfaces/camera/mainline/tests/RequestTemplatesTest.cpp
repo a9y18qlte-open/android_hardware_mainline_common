@@ -111,6 +111,11 @@ TEST(RequestTemplatesTest, IspAeRegions) {
     format.sizes = {{2880, 2154, {{1, 30}}}};
     candidate.formats = {format};
     candidate.internal = true;
+    candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
+            .exposure = {4, 3000, 1, 100},
+            .gain = {32, 512, 1, 32},
+            .line_ns = 15'000,
+    };
     auto description = CameraDescription::Create(candidate);
     ASSERT_NE(description, nullptr);
     const auto listed =
@@ -119,6 +124,9 @@ TEST(RequestTemplatesTest, IspAeRegions) {
     auto m = BuildRequestTemplate(*description, RequestTemplate::PREVIEW);
     ASSERT_TRUE(m.has_value());
     EXPECT_EQ(m->GetI32s(ANDROID_CONTROL_AE_REGIONS), (std::vector<int32_t>{0, 0, 0, 0, 0}));
+    EXPECT_EQ(m->GetI32(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST), 100);
+    EXPECT_EQ(m->GetI64(ANDROID_SENSOR_EXPOSURE_TIME), 10'000'000);
+    EXPECT_EQ(m->GetI32(ANDROID_SENSOR_SENSITIVITY), CameraDescription::kBaseIso);
     for (const int32_t tag : m->Tags()) {
         EXPECT_EQ(keys.count(tag), 1u) << get_camera_metadata_tag_name(tag);
     }

@@ -39,6 +39,10 @@ struct FocusState {
 
 // Exposure state as of a captured frame.
 struct ExposureState {
+    bool valid = false;
+    std::optional<int64_t> exposure_time_ns;
+    std::optional<int32_t> sensitivity;
+    int32_t post_raw_sensitivity_boost = 100;
     bool low_light_boost_active = false;
 };
 
@@ -96,6 +100,7 @@ class CaptureStream {
     };
 
     ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns);
+    void Apply3ASettings(const RequestSettings& settings);
     void Settle();
     void Discard();
     // When the first row of `window` (in pixels of the image) of a frame

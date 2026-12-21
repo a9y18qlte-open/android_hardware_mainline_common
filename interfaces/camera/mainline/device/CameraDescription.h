@@ -33,6 +33,8 @@ constexpr uint8_t kPipelineMaxDepth = 4;
 // the camera device, its sessions and the request templates.
 class CameraDescription {
   public:
+    static constexpr int32_t kBaseIso = 100;
+
     // `flash_levels`: torch strength levels of the camera's flash, 0 if it
     // has none.
     static std::shared_ptr<const CameraDescription> Create(const CameraCandidate& candidate,
@@ -49,6 +51,9 @@ class CameraDescription {
         return candidate_.pipeline != nullptr && !candidate_.pipeline->lens_subdev.empty();
     }
     bool has_isp() const { return planner_.HasIsp(); }
+    bool has_manual_exposure() const {
+        return exposure_time_range_.has_value() && sensitivity_range_.has_value();
+    }
     // The full field of view: ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE.
     Size active_array() const { return planner_.MaxSize(); }
     float max_zoom() const { return max_zoom_; }
@@ -57,6 +62,11 @@ class CameraDescription {
     const std::vector<uint8_t>& ae_modes() const { return ae_modes_; }
     const std::vector<uint8_t>& awb_modes() const { return awb_modes_; }
     std::array<int32_t, 2> ae_compensation_range() const { return ae_compensation_range_; }
+    std::optional<std::array<int64_t, 2>> exposure_time_range() const {
+        return exposure_time_range_;
+    }
+    std::optional<std::array<int32_t, 2>> sensitivity_range() const { return sensitivity_range_; }
+    std::array<int32_t, 2> post_raw_boost_range() const { return post_raw_boost_range_; }
     int32_t jpeg_max_size() const { return jpeg_max_size_; }
     float focal_length() const { return focal_length_; }
     float aperture() const { return aperture_; }
@@ -78,6 +88,9 @@ class CameraDescription {
     std::vector<uint8_t> ae_modes_;
     std::vector<uint8_t> awb_modes_;
     std::array<int32_t, 2> ae_compensation_range_ = {0, 0};
+    std::optional<std::array<int64_t, 2>> exposure_time_range_;
+    std::optional<std::array<int32_t, 2>> sensitivity_range_;
+    std::array<int32_t, 2> post_raw_boost_range_ = {100, 100};
     int32_t jpeg_max_size_ = 0;
     float focal_length_ = 0.0f;
     float aperture_ = 0.0f;
