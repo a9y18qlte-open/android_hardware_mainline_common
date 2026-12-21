@@ -197,6 +197,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
         }
         if (raw_) {
             isp_3a_.Start();
+            isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5);
             if (carried_exposure_.has_value()) {
                 isp_3a_.SetTotalExposure(
                         *carried_exposure_ /
@@ -224,6 +225,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     controls_.SetAeLock(settings.ae_lock);
     controls_.SetAwbLock(settings.awb_lock);
     isp_3a_.SetLocks(settings.ae_lock, settings.awb_lock);
+    isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5);
     return {};
 }
 

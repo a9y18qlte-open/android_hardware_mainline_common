@@ -701,6 +701,17 @@ TEST_F(Isp3ATest, Locked) {
     EXPECT_EQ(isp_3a_.params().red_gain, 1.0);
 }
 
+TEST_F(Isp3ATest, ExposureCompensationShiftsTarget) {
+    isp_3a_.SetExposureCompensation(1.0);
+    Step(Stats(Isp3A::kTargetLuminance));
+    EXPECT_GT(exposure(), 100);
+
+    const int32_t bright_exposure = exposure();
+    isp_3a_.SetExposureCompensation(-1.0);
+    Step(Stats(Isp3A::kTargetLuminance));
+    EXPECT_LT(exposure(), bright_exposure);
+}
+
 TEST_F(Isp3ATest, TotalExposure) {
     EXPECT_DOUBLE_EQ(isp_3a_.TotalExposure(), 100.0);
     // Twice the exposure fits in the exposure range.

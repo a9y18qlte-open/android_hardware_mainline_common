@@ -101,6 +101,11 @@ std::vector<int32_t> StreamPlanner::FrameRates() const {
     return std::vector<int32_t>(rates.begin(), rates.end());
 }
 
+bool StreamPlanner::HasIsp() const {
+    return std::any_of(modes_.begin(), modes_.end(),
+                       [](const CaptureMode& mode) { return IsIspPixelFormat(mode.fourcc); });
+}
+
 std::optional<CaptureMode> StreamPlanner::Plan(const std::vector<Size>& outputs) const {
     Size needed;
     for (const auto& output : outputs) {

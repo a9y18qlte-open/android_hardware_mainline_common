@@ -47,6 +47,7 @@ class Isp3A {
     // and their ranges.
     void Start();
     void SetLocks(bool ae, bool awb);
+    void SetExposureCompensation(double stops);
 
     // Feeds the statistics of a frame.
     void Update(const IspStats& stats);
@@ -75,6 +76,7 @@ class Isp3A {
     IspParams params_;
     bool ae_lock_ = false;
     bool awb_lock_ = false;
+    double exposure_compensation_ = 0.0;
     bool awb_started_ = false;
     bool awb_settled_ = true;
     double awb_filter_red_ = 0.0;

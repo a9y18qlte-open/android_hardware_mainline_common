@@ -66,6 +66,8 @@ class StreamPlanner {
     // Frame rates (frames per second) that some capture mode supports,
     // ascending.
     std::vector<int32_t> FrameRates() const;
+    // Whether any capture mode uses a raw Bayer format through the software ISP.
+    bool HasIsp() const;
 
     // Picks the capture mode for a set of outputs, or nullopt when there is
     // none that contains all of them.

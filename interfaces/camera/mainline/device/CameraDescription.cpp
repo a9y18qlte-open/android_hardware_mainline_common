@@ -185,7 +185,10 @@ void CameraDescription::BuildCharacteristics() {
         fps_ranges.push_back(range[1]);
     }
     m.Set(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, fps_ranges);
-    m.Set(ANDROID_CONTROL_AE_COMPENSATION_RANGE, std::vector<int32_t>{0, 0});
+    ae_compensation_range_ =
+            has_isp() ? std::array<int32_t, 2>{-6, 6} : std::array<int32_t, 2>{0, 0};
+    m.Set(ANDROID_CONTROL_AE_COMPENSATION_RANGE,
+          std::vector<int32_t>{ae_compensation_range_[0], ae_compensation_range_[1]});
     m.Set(ANDROID_CONTROL_AE_COMPENSATION_STEP, std::vector<camera_metadata_rational_t>{{1, 2}});
     m.SetU8(ANDROID_CONTROL_AE_LOCK_AVAILABLE, ANDROID_CONTROL_AE_LOCK_AVAILABLE_TRUE);
     std::vector<uint8_t> af_modes = {ANDROID_CONTROL_AF_MODE_OFF};

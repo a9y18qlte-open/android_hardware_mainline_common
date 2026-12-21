@@ -23,6 +23,17 @@ std::shared_ptr<const CameraDescription> Webcam() {
     return CameraDescription::Create(candidate);
 }
 
+std::shared_ptr<const CameraDescription> IspCamera() {
+    CameraCandidate candidate;
+    candidate.key = "/sys/devices/isp";
+    FormatDescription format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG10P;
+    format.sizes = {{2880, 2154, {{1, 30}}}};
+    candidate.formats = {format};
+    candidate.internal = true;
+    return CameraDescription::Create(candidate);
+}
+
 TEST(ParseSettingsTest, Defaults) {
     auto description = Webcam();
     ASSERT_NE(description, nullptr);
@@ -96,6 +107,25 @@ TEST(ParseSettingsTest, LocksAndTestPattern) {
     EXPECT_TRUE(ParseSettings(settings, *description).black);
     settings.SetI32(ANDROID_SENSOR_TEST_PATTERN_MODE, ANDROID_SENSOR_TEST_PATTERN_MODE_OFF);
     EXPECT_FALSE(ParseSettings(settings, *description).black);
+}
+
+TEST(ParseSettingsTest, ExposureCompensation) {
+    auto webcam = Webcam();
+    ASSERT_NE(webcam, nullptr);
+    Metadata settings;
+    settings.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 4);
+    EXPECT_EQ(ParseSettings(settings, *webcam).ae_compensation, 0);
+
+    auto isp = IspCamera();
+    ASSERT_NE(isp, nullptr);
+    EXPECT_EQ(ParseSettings(settings, *isp).ae_compensation, 4);
+    settings.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 20);
+    EXPECT_EQ(ParseSettings(settings, *isp).ae_compensation, 6);
+    settings.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, -20);
+    EXPECT_EQ(ParseSettings(settings, *isp).ae_compensation, -6);
+    EXPECT_EQ(BuildResult(settings, ParseSettings(settings, *isp), 1, 1)
+                      .GetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION),
+              -6);
 }
 
 TEST(ToCaptureCoordinatesTest, Scales) {

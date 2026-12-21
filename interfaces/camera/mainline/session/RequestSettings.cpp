@@ -60,6 +60,10 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
         parsed.fps_range = DefaultFpsRange(description, /*fixed=*/false);
     }
 
+    const auto ev_range = description.ae_compensation_range();
+    parsed.ae_compensation =
+            std::clamp(settings.GetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION).value_or(0),
+                       ev_range[0], ev_range[1]);
     parsed.ae_lock = settings.GetU8(ANDROID_CONTROL_AE_LOCK) == ANDROID_CONTROL_AE_LOCK_ON;
     parsed.awb_lock = settings.GetU8(ANDROID_CONTROL_AWB_LOCK) == ANDROID_CONTROL_AWB_LOCK_ON;
 
@@ -149,6 +153,7 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
     result.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, parsed.result_zoom_ratio);
     result.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
                std::vector<int32_t>{parsed.fps_range[0], parsed.fps_range[1]});
+    result.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, parsed.ae_compensation);
     result.SetI64(ANDROID_SENSOR_TIMESTAMP, timestamp_ns);
     result.SetU8(ANDROID_REQUEST_PIPELINE_DEPTH, pipeline_depth);
 

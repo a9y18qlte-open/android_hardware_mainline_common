@@ -48,6 +48,25 @@ CameraCandidate Webcam(bool internal = false, Facing facing = Facing::kBack, int
     return candidate;
 }
 
+CameraCandidate IspCamera(bool with_lens = false) {
+    CameraCandidate candidate;
+    candidate.key = "/sys/devices/isp";
+    candidate.info = FakeVideoDevice::UvcInfo("video0", candidate.key);
+    FormatDescription raw;
+    raw.fourcc = V4L2_PIX_FMT_SGRBG10P;
+    raw.sizes = {{2880, 2154, {{1, 30}}}};
+    candidate.formats = {raw};
+    candidate.internal = true;
+    candidate.facing = Facing::kBack;
+    candidate.rotation = 90;
+    if (with_lens) {
+        auto pipeline = std::make_shared<MediaPipeline>();
+        pipeline->lens_subdev = "/dev/v4l-subdev1";
+        candidate.pipeline = pipeline;
+    }
+    return candidate;
+}
+
 Stream MakeStream(int id, int width, int height, PixelFormat format,
                   Dataspace dataspace = Dataspace::UNKNOWN) {
     Stream stream;
@@ -222,6 +241,22 @@ TEST(CameraDescriptionTest, NoUsableSize) {
     CameraCandidate candidate = Webcam();
     candidate.formats.clear();
     EXPECT_EQ(CameraDescription::Create(candidate), nullptr);
+}
+
+TEST(CameraDescriptionTest, IspExposureCompensation) {
+    auto webcam = CameraDescription::Create(Webcam());
+    ASSERT_NE(webcam, nullptr);
+    EXPECT_FALSE(webcam->has_isp());
+    EXPECT_EQ(webcam->ae_compensation_range(), (std::array<int32_t, 2>{0, 0}));
+    EXPECT_EQ(webcam->characteristics().GetI32s(ANDROID_CONTROL_AE_COMPENSATION_RANGE),
+              (std::vector<int32_t>{0, 0}));
+
+    auto isp = CameraDescription::Create(IspCamera());
+    ASSERT_NE(isp, nullptr);
+    EXPECT_TRUE(isp->has_isp());
+    EXPECT_EQ(isp->ae_compensation_range(), (std::array<int32_t, 2>{-6, 6}));
+    EXPECT_EQ(isp->characteristics().GetI32s(ANDROID_CONTROL_AE_COMPENSATION_RANGE),
+              (std::vector<int32_t>{-6, 6}));
 }
 
 TEST(PlanStreamsTest, Supported) {
