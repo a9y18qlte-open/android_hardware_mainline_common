@@ -46,7 +46,7 @@ struct Chroma {
     double blue;
 };
 
-// Nearest point of the locus, extended by half a segment at both ends.
+// Nearest point on the locus.
 Chroma NearestOnLocus(const std::vector<Chroma>& locus, const Chroma& point) {
     Chroma nearest = locus.front();
     double best = std::numeric_limits<double>::max();
@@ -56,8 +56,8 @@ Chroma NearestOnLocus(const std::vector<Chroma>& locus, const Chroma& point) {
         const double db = locus[i + 1].blue - a.blue;
         const double length = dr * dr + db * db;
         if (length <= 0.0) continue;
-        double t = ((point.red - a.red) * dr + (point.blue - a.blue) * db) / length;
-        t = std::clamp(t, i == 0 ? -0.5 : 0.0, i + 2 == locus.size() ? 1.5 : 1.0);
+        const double t = std::clamp(
+                ((point.red - a.red) * dr + (point.blue - a.blue) * db) / length, 0.0, 1.0);
         const Chroma candidate = {a.red + t * dr, a.blue + t * db};
         const double distance = std::hypot(point.red - candidate.red, point.blue - candidate.blue);
         if (distance < best) {
@@ -78,26 +78,34 @@ std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<Whi
     std::vector<Chroma> locus;
     for (const auto& point : points) locus.push_back({std::log(point.red), std::log(point.blue)});
 
+    struct Candidate {
+        Chroma point;
+        double green;
+        double neutrality;
+    };
+    std::vector<Candidate> candidates;
     double brightest = 0.0;
     for (const auto& zone : stats.zones) {
-        if (zone.saturated <= kClippedZone) brightest = std::max(brightest, zone.green);
-    }
-    std::vector<Chroma> chroma;
-    std::vector<double> weights;
-    for (const auto& zone : stats.zones) {
-        if (zone.saturated > kClippedZone || zone.green < std::max(kTiny, kDarkZone * brightest) ||
-            zone.red < kTiny || zone.blue < kTiny) {
+        if (zone.saturated > kClippedZone || zone.green < kTiny || zone.red < kTiny ||
+            zone.blue < kTiny) {
             continue;
         }
         const Chroma point = {std::log(zone.red / zone.green), std::log(zone.blue / zone.green)};
-        double weight = zone.green * zone.green;
+        double neutrality = 1.0;
         if (locus.size() >= 2) {
             const double distance = Distance(point, NearestOnLocus(locus, point));
             if (distance >= kNeutralDistance) continue;
-            weight *= 1.0 - distance / kNeutralDistance;
+            neutrality = 1.0 - distance / kNeutralDistance;
         }
-        chroma.push_back(point);
-        weights.push_back(weight);
+        brightest = std::max(brightest, zone.green);
+        candidates.push_back({point, zone.green, neutrality});
+    }
+    std::vector<Chroma> chroma;
+    std::vector<double> weights;
+    for (const auto& candidate : candidates) {
+        if (candidate.green < kDarkZone * brightest) continue;
+        chroma.push_back(candidate.point);
+        weights.push_back(candidate.green * candidate.green * candidate.neutrality);
     }
 
     Chroma estimate;
@@ -139,6 +147,16 @@ std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<Whi
             estimate = {nearest.red + (estimate.red - nearest.red) * share,
                         nearest.blue + (estimate.blue - nearest.blue) * share};
         }
+        double min_red = locus.front().red, max_red = locus.front().red;
+        double min_blue = locus.front().blue, max_blue = locus.front().blue;
+        for (const auto& point : locus) {
+            min_red = std::min(min_red, point.red);
+            max_red = std::max(max_red, point.red);
+            min_blue = std::min(min_blue, point.blue);
+            max_blue = std::max(max_blue, point.blue);
+        }
+        estimate.red = std::clamp(estimate.red, min_red, max_red);
+        estimate.blue = std::clamp(estimate.blue, min_blue, max_blue);
     }
     return Chroma{std::exp(estimate.red), std::exp(estimate.blue)};
 }
@@ -195,6 +213,8 @@ void Isp3A::Update(const IspStats& stats) {
         params_.red_gain += (red - params_.red_gain) * speed;
         params_.blue_gain += (blue - params_.blue_gain) * speed;
         awb_started_ = true;
+        LOG(VERBOSE) << "AWB: target " << red << "/" << blue << " gains " << params_.red_gain
+                     << "/" << params_.blue_gain;
     }
 
     if (ae_lock_) {

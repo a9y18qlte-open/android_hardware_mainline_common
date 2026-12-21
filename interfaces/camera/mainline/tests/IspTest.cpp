@@ -509,6 +509,39 @@ TEST(Isp3AWhiteBalanceTest, NoUsableZonesFallsBackToFrame) {
     EXPECT_NEAR(isp_3a.params().blue_gain, 2.0, 0.01);
 }
 
+TEST(Isp3AWhiteBalanceTest, BrightCoolScreenInDimRoomKeepsRoomNeutral) {
+    const std::vector<WhitePoint> d65_locus = {
+            {0.4703, 0.572}, {0.53, 0.4654}, {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+    const auto stats = ZoneStats({{Zone(0.02, 0.60, 0.36), 152}, {Zone(0.60, 0.28, 0.95), 40}});
+    Isp3A isp_3a(nullptr, {}, d65_locus);
+    isp_3a.SetLocks(true, false);
+    isp_3a.Update(stats);
+    EXPECT_NEAR(isp_3a.params().red_gain, 1.0 / 0.60, 0.05);
+    EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.36, 0.1);
+}
+
+TEST(Isp3AWhiteBalanceTest, FullFrameBlueScreenClampsToCoolLocusEnd) {
+    const std::vector<WhitePoint> d65_locus = {
+            {0.4703, 0.572}, {0.53, 0.4654}, {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+    const auto stats = ZoneStats({{Zone(0.50, 0.22, 1.10), 192}});
+    Isp3A isp_3a(nullptr, {}, d65_locus);
+    isp_3a.SetLocks(true, false);
+    isp_3a.Update(stats);
+    EXPECT_LE(isp_3a.params().red_gain, 1.0 / 0.4703 + 0.01);
+    EXPECT_GE(isp_3a.params().blue_gain, 1.0 / 0.572 - 0.01);
+}
+
+TEST(Isp3AWhiteBalanceTest, SaturatedRedClampsToWarmLocusEnd) {
+    const std::vector<WhitePoint> d65_locus = {
+            {0.4703, 0.572}, {0.53, 0.4654}, {0.6002, 0.3619}, {0.8624, 0.3044}, {1.2057, 0.2243}};
+    const auto stats = ZoneStats({{Zone(0.40, 1.60, 0.15), 192}});
+    Isp3A isp_3a(nullptr, {}, d65_locus);
+    isp_3a.SetLocks(true, false);
+    isp_3a.Update(stats);
+    EXPECT_GE(isp_3a.params().red_gain, 1.0 / 1.2057 - 0.01);
+    EXPECT_LE(isp_3a.params().blue_gain, Isp3A::kMaxWhiteBalanceGain);
+}
+
 TEST_F(Isp3ATest, ConvergedDoesNothing) {
     isp_3a_.Update(Stats(Isp3A::kTargetLuminance * 1.05));
     EXPECT_EQ(exposure(), 100);
