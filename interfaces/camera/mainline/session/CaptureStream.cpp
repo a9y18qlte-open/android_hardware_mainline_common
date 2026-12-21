@@ -138,6 +138,8 @@ void CaptureStream::Configure(const CapturePlan& preview, std::optional<CaptureP
     interval_ = {};
     raw_ = IsIspPixelFormat(mode_.fourcc);
     carried_exposure_.reset();
+    roi_.reset();
+    frame_roi_.reset();
 }
 
 Size CaptureStream::size() const {
@@ -145,6 +147,21 @@ Size CaptureStream::size() const {
     const SoftIsp::Scale scale = isp_.scale();
     return {static_cast<int32_t>(SoftIsp::Scaled(frame_size_.width, scale)),
             static_cast<int32_t>(SoftIsp::Scaled(frame_size_.height, scale))};
+}
+
+Rect CaptureStream::MapRegionFor(const Rect& region, const std::optional<Rect>& roi) const {
+    if (!roi.has_value()) return ToCaptureCoordinates(region, active_array_, size());
+    const Rect raw = ToCaptureCoordinates(region, active_array_, frame_size_);
+    Rect mapped;
+    mapped.x = std::clamp(raw.x - roi->x, 0, std::max(0, roi->width - 2));
+    mapped.y = std::clamp(raw.y - roi->y, 0, std::max(0, roi->height - 2));
+    mapped.width = std::clamp(raw.width, 2, roi->width - mapped.x);
+    mapped.height = std::clamp(raw.height, 2, roi->height - mapped.y);
+    return mapped;
+}
+
+Rect CaptureStream::MapRegion(const Rect& active_array_region) const {
+    return MapRegionFor(active_array_region, frame_roi_);
 }
 
 Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still) {
@@ -232,6 +249,36 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
                   << frame_size_.width << "x" << frame_size_.height << " at "
                   << target.denominator / std::max(target.numerator, 1u) << " fps";
     }
+
+    std::optional<Rect> new_roi;
+    if (raw_ && active_array_.width > 0 && active_array_.height > 0 &&
+        (settings.region.width < active_array_.width ||
+         settings.region.height < active_array_.height)) {
+        const Rect raw_region = ToCaptureCoordinates(settings.region, active_array_, frame_size_);
+        const int32_t max_w = frame_size_.width & ~1;
+        const int32_t max_h = frame_size_.height & ~1;
+        if (max_w >= 4 && max_h >= 4) {
+            const int32_t x0 = std::clamp(raw_region.x & ~1, 0, max_w - 4);
+            const int32_t y0 = std::clamp(raw_region.y & ~1, 0, max_h - 4);
+            const int32_t x1 =
+                    std::clamp((raw_region.x + raw_region.width + 1) & ~1, x0 + 4, max_w);
+            const int32_t y1 =
+                    std::clamp((raw_region.y + raw_region.height + 1) & ~1, y0 + 4, max_h);
+            const Rect candidate = {x0, y0, x1 - x0, y1 - y0};
+            const SoftIsp::Scale active_scale = isp_.scale();
+            const bool full = active_scale.numerator >= active_scale.denominator;
+            const int32_t budget_w =
+                    static_cast<int32_t>(SoftIsp::Scaled(frame_size_.width, active_scale)) + 2;
+            const int32_t budget_h =
+                    static_cast<int32_t>(SoftIsp::Scaled(frame_size_.height, active_scale)) + 2;
+            if ((full && (candidate.width < max_w || candidate.height < max_h)) ||
+                (!full && candidate.width <= budget_w && candidate.height <= budget_h)) {
+                new_roi = candidate;
+            }
+        }
+    }
+    if (new_roi != roi_) prefetched_.reset();
+    roi_ = new_roi;
 
     af_.Apply({.mode = settings.af_mode,
                .trigger = settings.af_trigger,
@@ -359,11 +406,12 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                     800);
             exposure.low_light_boost_active = isp_3a_.low_light_boost_active();
         }
-        const bool converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image)
+        const std::optional<Rect> roi = roi_;
+        const bool converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image, roi)
                                     : ConvertToI420(*format_, *frame, image);
         if (raw_ && converted) isp_3a_.Update(isp_.stats());
         if (converted && focus && !measured) {
-            af_.Update(FocusMeasure(*image, window), frame->timestamp_ns,
+            af_.Update(FocusMeasure(*image, MapRegionFor(af_region_, roi)), frame->timestamp_ns,
                        interval_.ToNanoseconds(), Now(CLOCK_MONOTONIC));
         }
         int64_t timestamp = Now(CLOCK_BOOTTIME);
@@ -376,7 +424,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             if (queued.error().code().value() == ENODEV) return queued.error();
             LOG(WARNING) << queued.error().message();
         }
-        if (converted) return Frame{timestamp, frame->timestamp_ns, exposure};
+        if (converted) return Frame{timestamp, frame->timestamp_ns, exposure, roi};
     }
     return Error(EIO) << device_->Info().name << ": no usable frame";
 }
@@ -387,7 +435,7 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) 
     if (ready.has_value() && ready->ok()) {
         const int64_t age = Now(CLOCK_MONOTONIC) - (*ready)->monotonic_ns;
         if ((*ready)->monotonic_ns <= 0 || (*ready)->monotonic_ns < not_before_ns ||
-            age > 3 * interval_.ToNanoseconds()) {
+            age > 3 * interval_.ToNanoseconds() || (*ready)->roi != roi_) {
             ready.reset();
         } else {
             std::swap(*image, next_);
@@ -398,6 +446,7 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) 
 
     focus_ = {.state = af_.state(), .moving = af_.moving(), .distance = af_.distance()};
     exposure_ = (*ready)->exposure;
+    frame_roi_ = (*ready)->roi;
     if (prefetch_ && af_frames_) {
         pending_ = std::async(std::launch::async, [this] { return CaptureFrame(&next_, 0); });
     }

@@ -94,9 +94,11 @@ class SoftIsp {
     Scale scale() const { return scale_; }
 
     // Processes one frame of `format` (a Bayer format, see IsIspPixelFormat())
-    // into `out`, and gathers its statistics. False if the frame is unusable.
+    // into `out`, and gathers its statistics. When `roi` is given, demosaics
+    // that sensor window at full resolution while keeping full-frame
+    // statistics. False if the frame is unusable.
     bool Process(const CaptureFormat& format, const CapturedFrame& frame, const IspParams& params,
-                 I420Image* out);
+                 I420Image* out, std::optional<Rect> roi = std::nullopt);
 
     // FocusMeasure() of `window` (in pixels of the output) of the image
     // Process() would make, estimated from the frame's samples without
@@ -125,9 +127,12 @@ class SoftIsp {
     void BuildShading(uint32_t width, uint32_t height);
     void RowGains(int y, int color_even, int color_odd, uint32_t* gains) const;
     void UnpackRow(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y,
-                   Band* band, uint16_t* dst, bool stats);
-    void ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y0,
-                     int y1, I420Image* out, Band* band);
+                   Band* band, uint16_t* dst, bool stats, int roi_x = 0, int roi_width = -1);
+    void AccumulateRowStats(const BayerFormat& bayer, int y, Band* band);
+    void CollectStatsRow(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y,
+                         Band* band);
+    void ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,
+                     const Rect& roi, int y0, int y1, I420Image* out, Band* band);
     void ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y0,
                          int y1, I420Image* out, Band* band);
     void ProcessBandScaled(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,

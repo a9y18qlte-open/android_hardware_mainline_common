@@ -586,8 +586,7 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         metadata.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance);
     }
 
-    const Rect region =
-            ToCaptureCoordinates(parsed.region, description_->active_array(), capture_.size());
+    const Rect region = capture_.MapRegion(parsed.region);
     CaptureResult result;
     result.frameNumber = request.frame_number;
     result.inputBuffer.streamId = -1;

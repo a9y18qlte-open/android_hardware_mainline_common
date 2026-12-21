@@ -278,6 +278,91 @@ TEST_F(SoftIspTest, HalfResolution) {
     EXPECT_NEAR(image_.v()[0], 128, 2);
 }
 
+TEST_F(SoftIspTest, RoiMatchesFullFrameDemosaicAndStats) {
+    constexpr int kWidth = 64;
+    constexpr int kHeight = 64;
+    const BayerFormat bayer = *GetBayerFormat(V4L2_PIX_FMT_SRGGB10);
+    std::vector<uint8_t> data(static_cast<size_t>(kWidth) * kHeight * 2);
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const BayerColor color = bayer.ColorAt(x, y);
+            int value = 120 + x * 8 + y * 6;
+            if (color == BayerColor::kRed) value += 90;
+            if (color == BayerColor::kBlue) value -= 40;
+            if (y == 4 && x < 8) value = 1020;
+            const uint16_t sample = static_cast<uint16_t>(std::clamp(value, 0, 1023));
+            const size_t idx = (static_cast<size_t>(y) * kWidth + x) * 2;
+            data[idx] = static_cast<uint8_t>(sample & 0xff);
+            data[idx + 1] = static_cast<uint8_t>(sample >> 8);
+        }
+    }
+    CaptureFormat format;
+    format.fourcc = V4L2_PIX_FMT_SRGGB10;
+    format.width = kWidth;
+    format.height = kHeight;
+    format.planes = {{kWidth * 2, static_cast<uint32_t>(data.size())}};
+    CapturedFrame frame;
+    frame.planes = {{data.data(), data.size()}};
+
+    IspTuning tuning;
+    tuning.black_level = 64;
+    tuning.lens_shading = LensShading{
+            .columns = 2,
+            .rows = 2,
+            .gains = {{{1.0f, 1.3f, 1.1f, 1.4f},
+                       {1.0f, 1.1f, 1.0f, 1.2f},
+                       {1.0f, 1.1f, 1.0f, 1.2f},
+                       {1.0f, 1.2f, 1.2f, 1.5f}}},
+    };
+    IspParams params;
+    params.red_gain = 1.2;
+    params.blue_gain = 1.4;
+    params.digital_gain = 1.1;
+
+    SoftIsp full_isp(tuning);
+    I420Image full_img;
+    ASSERT_TRUE(full_isp.Process(format, frame, params, &full_img));
+
+    const Rect roi = {16, 16, 32, 32};
+    SoftIsp roi_isp(tuning);
+    roi_isp.SetScale(SoftIsp::kHalf);
+    I420Image roi_img;
+    ASSERT_TRUE(roi_isp.Process(format, frame, params, &roi_img, roi));
+
+    EXPECT_EQ(roi_img.size(), (Size{32, 32}));
+    for (int y = 2; y < roi.height - 2; ++y) {
+        for (int x = 2; x < roi.width - 2; ++x) {
+            const uint8_t full_y =
+                    full_img.y()[(roi.y + y) * full_img.y_stride() + (roi.x + x)];
+            const uint8_t roi_y = roi_img.y()[y * roi_img.y_stride() + x];
+            EXPECT_NEAR(roi_y, full_y, 2) << "y=" << y << " x=" << x;
+        }
+    }
+    for (int y = 1; y < roi.height / 2 - 1; ++y) {
+        for (int x = 1; x < roi.width / 2 - 1; ++x) {
+            const int fi = (roi.y / 2 + y) * full_img.uv_stride() + (roi.x / 2 + x);
+            const int ri = y * roi_img.uv_stride() + x;
+            EXPECT_NEAR(roi_img.u()[ri], full_img.u()[fi], 2) << "u y=" << y << " x=" << x;
+            EXPECT_NEAR(roi_img.v()[ri], full_img.v()[fi], 2) << "v y=" << y << " x=" << x;
+        }
+    }
+
+    const IspStats& full_stats = full_isp.stats();
+    const IspStats& roi_stats = roi_isp.stats();
+    ASSERT_TRUE(roi_stats.valid);
+    EXPECT_NEAR(roi_stats.red, full_stats.red, 1e-9);
+    EXPECT_NEAR(roi_stats.green, full_stats.green, 1e-9);
+    EXPECT_NEAR(roi_stats.blue, full_stats.blue, 1e-9);
+    EXPECT_NEAR(roi_stats.saturated, full_stats.saturated, 1e-9);
+    ASSERT_EQ(roi_stats.zones.size(), full_stats.zones.size());
+    for (size_t i = 0; i < full_stats.zones.size(); ++i) {
+        EXPECT_NEAR(roi_stats.zones[i].red, full_stats.zones[i].red, 1e-9) << i;
+        EXPECT_NEAR(roi_stats.zones[i].green, full_stats.zones[i].green, 1e-9) << i;
+        EXPECT_NEAR(roi_stats.zones[i].blue, full_stats.zones[i].blue, 1e-9) << i;
+        EXPECT_NEAR(roi_stats.zones[i].saturated, full_stats.zones[i].saturated, 1e-9) << i;
+    }
+}
+
 TEST_F(SoftIspTest, TwoThirdsResolution) {
     isp_.SetScale({2, 3});
     Run(128, 128, 128);

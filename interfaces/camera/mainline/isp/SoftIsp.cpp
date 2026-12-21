@@ -433,7 +433,7 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
 }
 
 void SoftIsp::UnpackRow(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y,
-                        Band* band, uint16_t* dst, bool stats) {
+                        Band* band, uint16_t* dst, bool stats, int roi_x, int roi_width) {
     const uint32_t width = width_;
     band->unpacked.resize(width);
     UnpackBayerRow(bayer, data + static_cast<size_t>(y) * stride, width, band->unpacked.data());
@@ -450,20 +450,34 @@ void SoftIsp::UnpackRow(const BayerFormat& bayer, const uint8_t* data, uint32_t 
         band->gains_generation[parity] = gains_generation_;
     }
 
+    const int count = roi_width < 0 ? static_cast<int>(width) : roi_width;
+    const int max_w = static_cast<int>(width);
     const uint16_t* raw = band->unpacked.data();
     const uint32_t* gains = band->gains[parity].data();
     const int black = black_;
-    for (uint32_t x = 0; x < width; ++x) {
-        const int sample = raw[x] - black;
-        const uint32_t value = (static_cast<uint32_t>(sample < 0 ? 0 : sample) * gains[x]) >> 10;
-        dst[x] = static_cast<uint16_t>(value > kLinearMax ? kLinearMax : value);
+    auto convert = [&](int sx) {
+        const int sample = raw[sx] - black;
+        const uint32_t value = (static_cast<uint32_t>(sample < 0 ? 0 : sample) * gains[sx]) >> 10;
+        return static_cast<uint16_t>(value > kLinearMax ? kLinearMax : value);
+    };
+    for (int x = 0; x < count; ++x) {
+        dst[x] = convert(roi_x + x);
     }
-    dst[-1] = dst[1];
-    dst[-2] = dst[2];
-    dst[width] = dst[width - 2];
-    dst[width + 1] = dst[width - 3];
+    dst[-1] = convert(Reflect(roi_x - 1, max_w));
+    dst[-2] = convert(Reflect(roi_x - 2, max_w));
+    dst[count] = convert(Reflect(roi_x + count, max_w));
+    dst[count + 1] = convert(Reflect(roi_x + count + 1, max_w));
 
-    if (!stats) return;
+    if (stats) AccumulateRowStats(bayer, y, band);
+}
+
+void SoftIsp::AccumulateRowStats(const BayerFormat& bayer, int y, Band* band) {
+    const uint32_t width = width_;
+    const int color_even = static_cast<int>(bayer.ColorAt(0, y));
+    const int color_odd = static_cast<int>(bayer.ColorAt(1, y));
+    const uint16_t* raw = band->unpacked.data();
+    const uint32_t* gains = band->gains[y & 1].data();
+    const int black = black_;
     auto unclipped = [&](uint32_t x) {
         const int sample = raw[x] - black;
         return static_cast<double>((static_cast<uint64_t>(sample < 0 ? 0 : sample) * gains[x]) >>
@@ -488,6 +502,25 @@ void SoftIsp::UnpackRow(const BayerFormat& bayer, const uint8_t* data, uint32_t 
         zone_clipped[zone] += clipped;
         zone_samples[zone] += 2;
     }
+}
+
+void SoftIsp::CollectStatsRow(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y,
+                              Band* band) {
+    const uint32_t width = width_;
+    band->unpacked.resize(width);
+    UnpackBayerRow(bayer, data + static_cast<size_t>(y) * stride, width, band->unpacked.data());
+    const int parity = y & 1;
+    const int group = y / kGainRows;
+    if (band->gains_group[parity] != group || band->gains_generation[parity] != gains_generation_) {
+        band->gains[parity].resize(width);
+        const int middle = std::min(group * kGainRows + kGainRows / 2 + parity,
+                                    static_cast<int>(height_) - 1);
+        RowGains(middle, static_cast<int>(bayer.ColorAt(0, y)),
+                 static_cast<int>(bayer.ColorAt(1, y)), band->gains[parity].data());
+        band->gains_group[parity] = group;
+        band->gains_generation[parity] = gains_generation_;
+    }
+    AccumulateRowStats(bayer, y, band);
 }
 
 void SoftIsp::EmitRows(Band* band, int rows, int y_first, int y0, int y1, int width,
@@ -590,34 +623,36 @@ void SoftIsp::EmitRows(Band* band, int rows, int y_first, int y0, int y1, int wi
     }
 }
 
-void SoftIsp::ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y0,
-                          int y1, I420Image* out, Band* band) {
-    const int width = static_cast<int>(width_);
+void SoftIsp::ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,
+                          const Rect& roi, int y0, int y1, I420Image* out, Band* band) {
     const int height = static_cast<int>(height_);
-    const int padded = width + 2 * kMargin;
+    const int out_width = roi.width;
+    const int out_height = roi.height;
+    const int padded = out_width + 2 * kMargin;
     const int p0 = std::max(y0 - kLumaMargin, 0);
-    const int p1 = std::min(y1 + kLumaMargin, height);
+    const int p1 = std::min(y1 + kLumaMargin, out_height);
     const int rows = p1 - p0 + 2 * kMargin;
     band->linear.resize(static_cast<size_t>(rows) * padded);
     for (int i = 0; i < rows; ++i) {
-        const int position = p0 - kMargin + i;
-        const int y = Reflect(position, height);
-        const bool stats = position >= y0 && position < y1 && ((y / 2) % kStatsStep == 0);
+        const int out_pos = p0 - kMargin + i;
+        const int y = Reflect(roi.y + out_pos, height);
+        const bool stats = out_pos >= y0 && out_pos < y1 && ((y / 2) % kStatsStep == 0);
         UnpackRow(bayer, data, stride, y, band,
-                  band->linear.data() + static_cast<size_t>(i) * padded + kMargin, stats);
+                  band->linear.data() + static_cast<size_t>(i) * padded + kMargin, stats, roi.x,
+                  out_width);
     }
 
     const ColorPipeline color{ccm_.data(), identity_ccm_, tone_.data()};
     const DemosaicPairFn demosaic = GetDemosaicPair(bayer);
     const int out_rows = p1 - p0;
-    band->rgb.resize(static_cast<size_t>(out_rows) * width * 3);
-    for (int y = p0; y < p1; y += 2) {
+    band->rgb.resize(static_cast<size_t>(out_rows) * out_width * 3);
+    for (int oy = p0; oy < p1; oy += 2) {
         const uint16_t* top = band->linear.data() +
-                              static_cast<size_t>(y - p0 + kMargin) * padded + kMargin;
-        uint8_t* rgb = band->rgb.data() + static_cast<size_t>(y - p0) * width * 3;
-        demosaic(top, padded, width, color, rgb, rgb + width * 3);
+                              static_cast<size_t>(oy - p0 + kMargin) * padded + kMargin;
+        uint8_t* rgb = band->rgb.data() + static_cast<size_t>(oy - p0) * out_width * 3;
+        demosaic(top, padded, out_width, color, rgb, rgb + out_width * 3);
     }
-    EmitRows(band, out_rows, p0, y0, y1, width, out);
+    EmitRows(band, out_rows, p0, y0, y1, out_width, out);
 }
 
 void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,
@@ -887,7 +922,7 @@ std::optional<double> SoftIsp::FocusMeasure(const CaptureFormat& format,
 }
 
 bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
-                      const IspParams& params, I420Image* out) {
+                      const IspParams& params, I420Image* out, std::optional<Rect> roi) {
     stats_ = {};
     const auto layout = GetLayout(format, frame);
     if (!layout.has_value()) return false;
@@ -899,8 +934,24 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
     Prepare(bayer, width, height, params);
 
+    const int32_t max_w = static_cast<int32_t>(width);
+    const int32_t max_h = static_cast<int32_t>(height);
+    Rect full_roi = {0, 0, max_w, max_h};
+    bool roi_active = false;
+    if (roi.has_value()) {
+        const int32_t x0 = std::clamp(roi->x & ~1, 0, std::max(0, max_w - 4));
+        const int32_t y0 = std::clamp(roi->y & ~1, 0, std::max(0, max_h - 4));
+        const int32_t x1 = std::clamp((roi->x + roi->width + 1) & ~1, x0 + 4, max_w);
+        const int32_t y1 = std::clamp((roi->y + roi->height + 1) & ~1, y0 + 4, max_h);
+        const Rect clamped = {x0, y0, x1 - x0, y1 - y0};
+        if (clamped != full_roi) {
+            full_roi = clamped;
+            roi_active = true;
+        }
+    }
+
     const Scale scale = scale_;
-    const bool blocks = scale.numerator < scale.denominator;
+    const bool blocks = !roi_active && scale.numerator < scale.denominator;
     denoise_ = 0;
     if (tuning_.luma_denoise > 0.0f) {
         // Below full resolution every pixel averages 2x2 samples: half the
@@ -909,8 +960,10 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
         denoise_ = static_cast<int>(std::clamp(
                 std::lround(tuning_.luma_denoise * std::sqrt(gain) * (blocks ? 1 : 2)), 1L, 64L));
     }
-    const int out_width = static_cast<int>(blocks ? Scaled(width, scale) : width);
-    const int out_height = static_cast<int>(blocks ? Scaled(height, scale) : height);
+    const int out_width = roi_active ? full_roi.width
+                                     : static_cast<int>(blocks ? Scaled(width, scale) : width);
+    const int out_height = roi_active ? full_roi.height
+                                      : static_cast<int>(blocks ? Scaled(height, scale) : height);
     out->Resize(out_width, out_height);
     out->full_range = false;
 
@@ -935,14 +988,43 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
         band->ResetStats();
         const int y0 = task * kBandRows;
         const int y1 = std::min(y0 + kBandRows, out_height);
-        if (scale == kHalf) {
+        if (roi_active) {
+            ProcessBand(bayer, data, stride, full_roi, y0, y1, out, band);
+        } else if (scale == kHalf) {
             ProcessBandHalf(bayer, data, stride, y0, y1, out, band);
         } else if (blocks) {
             ProcessBandScaled(bayer, data, stride, y0, y1, out, band);
         } else {
-            ProcessBand(bayer, data, stride, y0, y1, out, band);
+            ProcessBand(bayer, data, stride, full_roi, y0, y1, out, band);
         }
     });
+
+    int total_bands = tasks;
+    if (roi_active) {
+        std::vector<int> extra_rows;
+        for (int y = 0; y < full_roi.y; ++y) {
+            if ((y / 2) % kStatsStep == 0) extra_rows.push_back(y);
+        }
+        for (int y = full_roi.y + full_roi.height; y < max_h; ++y) {
+            if ((y / 2) % kStatsStep == 0) extra_rows.push_back(y);
+        }
+        if (!extra_rows.empty()) {
+            const int stats_tasks = std::min<int>(8, static_cast<int>(extra_rows.size()));
+            total_bands = std::max(tasks, stats_tasks);
+            while (bands_.size() < static_cast<size_t>(total_bands)) {
+                bands_.push_back(std::make_unique<Band>());
+            }
+            for (int t = tasks; t < total_bands; ++t) bands_[t]->ResetStats();
+            pool_->Run(stats_tasks, [&](int t) {
+                Band* band = bands_[t].get();
+                const size_t begin = static_cast<size_t>(t) * extra_rows.size() / stats_tasks;
+                const size_t end = static_cast<size_t>(t + 1) * extra_rows.size() / stats_tasks;
+                for (size_t i = begin; i < end; ++i) {
+                    CollectStatsRow(bayer, data, stride, extra_rows[i], band);
+                }
+            });
+        }
+    }
 
     constexpr size_t kZones = IspStats::kZoneColumns * IspStats::kZoneRows;
     double sums[4] = {};
@@ -951,7 +1033,7 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     std::vector<double> zone_sums(kZones * 4, 0.0);
     std::vector<uint64_t> zone_samples(kZones, 0);
     std::vector<uint64_t> zone_clipped(kZones, 0);
-    for (int task = 0; task < tasks; ++task) {
+    for (int task = 0; task < total_bands; ++task) {
         const Band& band = *bands_[task];
         for (int color = 0; color < 4; ++color) sums[color] += band.sums[color];
         samples += band.samples;

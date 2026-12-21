@@ -87,6 +87,10 @@ class CaptureStream {
     // Size of the images Capture() produces.
     Size size() const;
 
+    // Maps an active-array region into coordinates of the last image Capture()
+    // returned (accounting for full-resolution ROI demosaicing).
+    Rect MapRegion(const Rect& active_array_region) const;
+
     // State of AF after the last frame Capture() returned.
     const FocusState& focus() const { return focus_; }
     // Exposure state as of the last frame Capture() returned.
@@ -97,9 +101,11 @@ class CaptureStream {
         int64_t timestamp_ns;
         int64_t monotonic_ns;
         ExposureState exposure;
+        std::optional<Rect> roi;
     };
 
     ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns);
+    Rect MapRegionFor(const Rect& region, const std::optional<Rect>& roi) const;
     void Apply3ASettings(const RequestSettings& settings);
     void Settle();
     void Discard();
@@ -117,6 +123,8 @@ class CaptureStream {
     Autofocus af_;
     const Size active_array_;
     Rect af_region_;
+    std::optional<Rect> roi_;
+    std::optional<Rect> frame_roi_;
     // Frames of the current mode are measured for AF (the preview mode;
     // still captures in another mode are not comparable).
     bool af_frames_ = false;
