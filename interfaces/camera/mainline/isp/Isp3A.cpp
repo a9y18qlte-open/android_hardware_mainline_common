@@ -239,6 +239,10 @@ void Isp3A::SetExposureCompensation(double stops) {
     exposure_compensation_ = stops;
 }
 
+void Isp3A::SetMeteringRegion(std::optional<MeteringRegion> region) {
+    metering_region_ = std::move(region);
+}
+
 void Isp3A::Update(const IspStats& stats) {
     if (!stats.valid) return;
 
@@ -292,16 +296,51 @@ void Isp3A::Update(const IspStats& stats) {
         return;
     }
     // Luminance (BT.601 weights) after white balance and digital gain.
-    const double luminance = (0.299 * stats.red * params_.red_gain + 0.587 * stats.green +
-                              0.114 * stats.blue * params_.blue_gain) *
-                             params_.digital_gain;
+    auto luminance_of = [&](double red, double green, double blue) {
+        return (0.299 * red * params_.red_gain + 0.587 * green +
+                0.114 * blue * params_.blue_gain) *
+               params_.digital_gain;
+    };
+    double luminance = luminance_of(stats.red, stats.green, stats.blue);
+    double saturated = stats.saturated;
+    constexpr size_t kExpectedZones = IspStats::kZoneColumns * IspStats::kZoneRows;
+    if (metering_region_.has_value() && stats.zones.size() == kExpectedZones) {
+        const int cols = IspStats::kZoneColumns;
+        const int rows = IspStats::kZoneRows;
+        const int col0 = std::clamp(static_cast<int>(std::floor(metering_region_->x0 * cols)), 0,
+                                    cols - 1);
+        const int col1 = std::clamp(static_cast<int>(std::ceil(metering_region_->x1 * cols)),
+                                    col0 + 1, cols);
+        const int row0 = std::clamp(static_cast<int>(std::floor(metering_region_->y0 * rows)), 0,
+                                    rows - 1);
+        const int row1 = std::clamp(static_cast<int>(std::ceil(metering_region_->y1 * rows)),
+                                    row0 + 1, rows);
+        double red = 0.0, green = 0.0, blue = 0.0, sat = 0.0;
+        int count = 0;
+        for (int r = row0; r < row1; ++r) {
+            for (int c = col0; c < col1; ++c) {
+                const IspZone& zone = stats.zones[r * cols + c];
+                red += zone.red;
+                green += zone.green;
+                blue += zone.blue;
+                sat += zone.saturated;
+                ++count;
+            }
+        }
+        if (count > 0) {
+            const double region_lum = luminance_of(red / count, green / count, blue / count);
+            const double region_sat = sat / count;
+            luminance = 0.75 * region_lum + 0.25 * luminance;
+            saturated = 0.75 * region_sat + 0.25 * saturated;
+        }
+    }
     const double ev_scale = std::pow(2.0, exposure_compensation_);
     const double target = std::clamp(kTargetLuminance * ev_scale, 0.01, 0.85);
     const double max_saturated =
             std::clamp(kMaxSaturated * std::max(1.0, ev_scale), kMaxSaturated, 0.4);
     double ratio = target / std::max(luminance, kTiny);
-    if (stats.saturated > max_saturated) ratio = std::min(ratio, 0.7);
-    if (stats.saturated <= max_saturated && ratio < kTolerance && ratio > 1.0 / kTolerance) {
+    if (saturated > max_saturated) ratio = std::min(ratio, 0.7);
+    if (saturated <= max_saturated && ratio < kTolerance && ratio > 1.0 / kTolerance) {
         ae_settled_ = true;
         return;
     }

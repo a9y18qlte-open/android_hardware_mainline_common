@@ -712,6 +712,35 @@ TEST_F(Isp3ATest, ExposureCompensationShiftsTarget) {
     EXPECT_LT(exposure(), bright_exposure);
 }
 
+TEST_F(Isp3ATest, MeteringRegionPrioritizesSelectedZones) {
+    IspStats stats;
+    stats.valid = true;
+    stats.zones.resize(IspStats::kZoneColumns * IspStats::kZoneRows);
+    for (int r = 0; r < IspStats::kZoneRows; ++r) {
+        for (int c = 0; c < IspStats::kZoneColumns; ++c) {
+            const double v = c < IspStats::kZoneColumns / 2 ? 0.36 : 0.04;
+            stats.zones[r * IspStats::kZoneColumns + c] = {v, v, v, 0.0};
+            stats.red += v;
+            stats.green += v;
+            stats.blue += v;
+        }
+    }
+    const double n = static_cast<double>(stats.zones.size());
+    stats.red /= n;
+    stats.green /= n;
+    stats.blue /= n;
+
+    isp_3a_.SetLocks(/*ae=*/false, /*awb=*/true);
+    isp_3a_.SetMeteringRegion(Isp3A::MeteringRegion{0.5, 0.0, 1.0, 1.0});
+    Step(stats);
+    EXPECT_GT(exposure(), 100);
+    const int32_t dark_exposure = exposure();
+
+    isp_3a_.SetMeteringRegion(Isp3A::MeteringRegion{0.0, 0.0, 0.5, 1.0});
+    Step(stats);
+    EXPECT_LT(exposure(), dark_exposure);
+}
+
 TEST_F(Isp3ATest, TotalExposure) {
     EXPECT_DOUBLE_EQ(isp_3a_.TotalExposure(), 100.0);
     // Twice the exposure fits in the exposure range.

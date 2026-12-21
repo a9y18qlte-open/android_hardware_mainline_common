@@ -259,6 +259,26 @@ TEST(CameraDescriptionTest, IspExposureCompensation) {
               (std::vector<int32_t>{-6, 6}));
 }
 
+TEST(CameraDescriptionTest, IspAeRegions) {
+    auto webcam = CameraDescription::Create(Webcam());
+    ASSERT_NE(webcam, nullptr);
+    EXPECT_EQ(webcam->characteristics().GetI32s(ANDROID_CONTROL_MAX_REGIONS),
+              (std::vector<int32_t>{0, 0, 0}));
+    const auto webcam_req =
+            webcam->characteristics().GetI32s(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS);
+    EXPECT_EQ(std::find(webcam_req.begin(), webcam_req.end(), ANDROID_CONTROL_AE_REGIONS),
+              webcam_req.end());
+
+    auto isp = CameraDescription::Create(IspCamera(/*with_lens=*/true));
+    ASSERT_NE(isp, nullptr);
+    EXPECT_EQ(isp->characteristics().GetI32s(ANDROID_CONTROL_MAX_REGIONS),
+              (std::vector<int32_t>{1, 0, 1}));
+    const auto req = isp->characteristics().GetI32s(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS);
+    const auto res = isp->characteristics().GetI32s(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS);
+    EXPECT_NE(std::find(req.begin(), req.end(), ANDROID_CONTROL_AE_REGIONS), req.end());
+    EXPECT_NE(std::find(res.begin(), res.end(), ANDROID_CONTROL_AE_REGIONS), res.end());
+}
+
 TEST(PlanStreamsTest, Supported) {
     auto description = CameraDescription::Create(Webcam());
     ASSERT_NE(description, nullptr);

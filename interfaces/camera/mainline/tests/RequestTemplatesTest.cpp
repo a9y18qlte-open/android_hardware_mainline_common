@@ -103,5 +103,26 @@ TEST(RequestTemplatesTest, OnlyFastFrameRates) {
     EXPECT_EQ(video->GetI32s(ANDROID_CONTROL_AE_TARGET_FPS_RANGE), (std::vector<int32_t>{60, 60}));
 }
 
+TEST(RequestTemplatesTest, IspAeRegions) {
+    CameraCandidate candidate;
+    candidate.key = "/sys/devices/isp";
+    FormatDescription format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG10P;
+    format.sizes = {{2880, 2154, {{1, 30}}}};
+    candidate.formats = {format};
+    candidate.internal = true;
+    auto description = CameraDescription::Create(candidate);
+    ASSERT_NE(description, nullptr);
+    const auto listed =
+            description->characteristics().GetI32s(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS);
+    const std::set<int32_t> keys(listed.begin(), listed.end());
+    auto m = BuildRequestTemplate(*description, RequestTemplate::PREVIEW);
+    ASSERT_TRUE(m.has_value());
+    EXPECT_EQ(m->GetI32s(ANDROID_CONTROL_AE_REGIONS), (std::vector<int32_t>{0, 0, 0, 0, 0}));
+    for (const int32_t tag : m->Tags()) {
+        EXPECT_EQ(keys.count(tag), 1u) << get_camera_metadata_tag_name(tag);
+    }
+}
+
 }  // namespace
 }  // namespace aidl::android::hardware::camera::mainline

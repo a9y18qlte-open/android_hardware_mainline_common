@@ -226,6 +226,19 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     controls_.SetAwbLock(settings.awb_lock);
     isp_3a_.SetLocks(settings.ae_lock, settings.awb_lock);
     isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5);
+    if (settings.ae_region.has_value() && active_array_.width > 0 && active_array_.height > 0) {
+        const Rect& r = *settings.ae_region;
+        const double w = static_cast<double>(active_array_.width);
+        const double h = static_cast<double>(active_array_.height);
+        isp_3a_.SetMeteringRegion(Isp3A::MeteringRegion{
+                .x0 = r.x / w,
+                .y0 = r.y / h,
+                .x1 = (r.x + r.width) / w,
+                .y1 = (r.y + r.height) / h,
+        });
+    } else {
+        isp_3a_.SetMeteringRegion(std::nullopt);
+    }
     return {};
 }
 

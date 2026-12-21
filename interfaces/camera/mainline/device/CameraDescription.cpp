@@ -207,7 +207,8 @@ void CameraDescription::BuildCharacteristics() {
     m.Set(ANDROID_CONTROL_AWB_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_AWB_MODE_AUTO});
     m.SetU8(ANDROID_CONTROL_AWB_LOCK_AVAILABLE, ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE);
     // AE, AWB, AF.
-    m.Set(ANDROID_CONTROL_MAX_REGIONS, std::vector<int32_t>{0, 0, has_lens() ? 1 : 0});
+    m.Set(ANDROID_CONTROL_MAX_REGIONS,
+          std::vector<int32_t>{has_isp() ? 1 : 0, 0, has_lens() ? 1 : 0});
     m.Set(ANDROID_CONTROL_ZOOM_RATIO_RANGE, std::vector<float>{1.0f, max_zoom_});
 
     // android.edge, android.hotPixel, android.noiseReduction, android.shading
@@ -267,6 +268,9 @@ void CameraDescription::BuildCharacteristics() {
     m.SetI32(ANDROID_REQUEST_PARTIAL_RESULT_COUNT, 1);
     m.SetU8(ANDROID_REQUEST_PIPELINE_MAX_DEPTH, kPipelineMaxDepth);
     std::vector<int32_t> request_keys = kRequestKeys;
+    if (has_isp()) {
+        request_keys.push_back(ANDROID_CONTROL_AE_REGIONS);
+    }
     if (has_lens()) {
         request_keys.push_back(ANDROID_CONTROL_AF_REGIONS);
         request_keys.push_back(ANDROID_LENS_FOCUS_DISTANCE);

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "convert/Image.h"
@@ -38,6 +39,8 @@ struct RequestSettings {
     uint8_t af_mode = 0;
     uint8_t af_trigger = 0;
     float focus_distance = 0.0f;
+    // Optional AE metering window in active array coordinates.
+    std::optional<Rect> ae_region;
     // Window AF looks at, in active array coordinates: the request's AF
     // region, or the middle of the field of view.
     Rect af_region;

@@ -74,6 +74,9 @@ std::optional<Metadata> BuildRequestTemplate(const CameraDescription& descriptio
     m.SetU8(ANDROID_CONTROL_AE_LOCK, ANDROID_CONTROL_AE_LOCK_OFF);
     m.SetU8(ANDROID_CONTROL_AE_ANTIBANDING_MODE, ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO);
     m.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0);
+    if (description.has_isp()) {
+        m.Set(ANDROID_CONTROL_AE_REGIONS, std::vector<int32_t>{0, 0, 0, 0, 0});
+    }
     m.SetU8(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE);
     const auto fps = DefaultFpsRange(description, video);
     m.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, std::vector<int32_t>{fps[0], fps[1]});

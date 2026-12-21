@@ -45,9 +45,17 @@ class Isp3A {
 
     // When streaming starts: reads the sensor's current exposure and gain,
     // and their ranges.
+    struct MeteringRegion {
+        double x0 = 0.0;
+        double y0 = 0.0;
+        double x1 = 1.0;
+        double y1 = 1.0;
+    };
+
     void Start();
     void SetLocks(bool ae, bool awb);
     void SetExposureCompensation(double stops);
+    void SetMeteringRegion(std::optional<MeteringRegion> region);
 
     // Feeds the statistics of a frame.
     void Update(const IspStats& stats);
@@ -77,6 +85,7 @@ class Isp3A {
     bool ae_lock_ = false;
     bool awb_lock_ = false;
     double exposure_compensation_ = 0.0;
+    std::optional<MeteringRegion> metering_region_;
     bool awb_started_ = false;
     bool awb_settled_ = true;
     double awb_filter_red_ = 0.0;

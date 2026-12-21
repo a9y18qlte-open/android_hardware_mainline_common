@@ -27,18 +27,25 @@ Rect Centered(Size array, int32_t width, int32_t height) {
     return {(array.width - width) / 2, (array.height - height) / 2, width, height};
 }
 
-// The first AF region with a weight, clamped to the array; the middle of
-// `field` if there is none.
-Rect AfRegion(const Metadata& settings, Size array, const Rect& field) {
-    const auto regions = settings.GetI32s(ANDROID_CONTROL_AF_REGIONS);
+std::optional<Rect> ParseRegion(const Metadata& settings, uint32_t tag, Size array) {
+    const auto regions = settings.GetI32s(tag);
     for (size_t i = 0; i + 5 <= regions.size(); i += 5) {
         const int32_t left = std::clamp(regions[i], 0, array.width);
         const int32_t top = std::clamp(regions[i + 1], 0, array.height);
         const int32_t right = std::clamp(regions[i + 2], 0, array.width);
         const int32_t bottom = std::clamp(regions[i + 3], 0, array.height);
         if (regions[i + 4] > 0 && right > left && bottom > top) {
-            return {left, top, right - left, bottom - top};
+            return Rect{left, top, right - left, bottom - top};
         }
+    }
+    return std::nullopt;
+}
+
+// The first AF region with a weight, clamped to the array; the middle of
+// `field` if there is none.
+Rect AfRegion(const Metadata& settings, Size array, const Rect& field) {
+    if (auto region = ParseRegion(settings, ANDROID_CONTROL_AF_REGIONS, array)) {
+        return *region;
     }
     const int32_t width = field.width * kAfWindowPercent / 100;
     const int32_t height = field.height * kAfWindowPercent / 100;
@@ -85,6 +92,9 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
                    pattern == ANDROID_SENSOR_TEST_PATTERN_MODE_BLACK;
 
     const Size array = description.active_array();
+    if (description.has_isp()) {
+        parsed.ae_region = ParseRegion(settings, ANDROID_CONTROL_AE_REGIONS, array);
+    }
     const float max_zoom = description.max_zoom();
     const float zoom = std::clamp(settings.GetFloat(ANDROID_CONTROL_ZOOM_RATIO).value_or(1.0f),
                                   1.0f, max_zoom);
