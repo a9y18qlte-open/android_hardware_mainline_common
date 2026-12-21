@@ -173,12 +173,17 @@ void CameraDescription::BuildCharacteristics() {
     // android.control
     m.Set(ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
           std::vector<uint8_t>{ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
-    std::vector<uint8_t> ae_modes = {ANDROID_CONTROL_AE_MODE_ON};
+    ae_modes_ = {ANDROID_CONTROL_AE_MODE_ON};
     if (has_flash()) {
-        ae_modes.push_back(ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH);
-        ae_modes.push_back(ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+        ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH);
+        ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH);
     }
-    m.Set(ANDROID_CONTROL_AE_AVAILABLE_MODES, ae_modes);
+    if (has_isp()) {
+        ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY);
+        m.Set(ANDROID_CONTROL_LOW_LIGHT_BOOST_INFO_LUMINANCE_RANGE,
+              std::vector<float>{0.3f, 30.0f});
+    }
+    m.Set(ANDROID_CONTROL_AE_AVAILABLE_MODES, ae_modes_);
     std::vector<int32_t> fps_ranges;
     for (const auto& range : fps_ranges_) {
         fps_ranges.push_back(range[0]);
@@ -278,6 +283,9 @@ void CameraDescription::BuildCharacteristics() {
     m.Set(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, request_keys);
     std::vector<int32_t> result_keys = request_keys;
     result_keys.insert(result_keys.end(), kResultOnlyKeys.begin(), kResultOnlyKeys.end());
+    if (has_isp()) {
+        result_keys.push_back(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE);
+    }
     m.Set(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, result_keys);
 
     // android.scaler

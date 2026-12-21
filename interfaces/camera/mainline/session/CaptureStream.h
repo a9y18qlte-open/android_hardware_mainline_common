@@ -37,6 +37,11 @@ struct FocusState {
     float distance = 0.0f;
 };
 
+// Exposure state as of a captured frame.
+struct ExposureState {
+    bool low_light_boost_active = false;
+};
+
 // The capture device of a session: streams in the capture mode of the
 // current stream configuration and turns frames into I420 images.
 class CaptureStream {
@@ -80,11 +85,14 @@ class CaptureStream {
 
     // State of AF after the last frame Capture() returned.
     const FocusState& focus() const { return focus_; }
+    // Exposure state as of the last frame Capture() returned.
+    const ExposureState& exposure() const { return exposure_; }
 
   private:
     struct Frame {
         int64_t timestamp_ns;
         int64_t monotonic_ns;
+        ExposureState exposure;
     };
 
     ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns);
@@ -122,6 +130,7 @@ class CaptureStream {
     // Lines of a frame including vertical blanking (0 if unknown).
     int32_t frame_lines_ = 0;
     FocusState focus_;
+    ExposureState exposure_;
     I420Image next_;
     std::future<::android::base::Result<Frame>> pending_;
     std::optional<::android::base::Result<Frame>> prefetched_;

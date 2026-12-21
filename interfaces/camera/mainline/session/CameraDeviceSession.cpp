@@ -576,6 +576,12 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     Metadata metadata = BuildResult(*request.settings, parsed, timestamp, pipeline_depth);
     metadata.SetU8(ANDROID_CONTROL_AE_STATE, flash.ae_state);
     metadata.SetU8(ANDROID_FLASH_STATE, flash.flash_state);
+    if (description_->has_isp()) {
+        metadata.SetU8(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE,
+                       capture_.exposure().low_light_boost_active
+                               ? ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_ACTIVE
+                               : ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_INACTIVE);
+    }
     if (description_->has_lens()) {
         const FocusState& af = capture_.focus();
         metadata.SetU8(ANDROID_CONTROL_AF_STATE, af.state);

@@ -279,6 +279,25 @@ TEST(CameraDescriptionTest, IspAeRegions) {
     EXPECT_NE(std::find(res.begin(), res.end(), ANDROID_CONTROL_AE_REGIONS), res.end());
 }
 
+TEST(CameraDescriptionTest, IspLowLightBoost) {
+    auto isp = CameraDescription::Create(IspCamera());
+    ASSERT_NE(isp, nullptr);
+    const Metadata& m = isp->characteristics();
+    const auto modes = U8s(m, ANDROID_CONTROL_AE_AVAILABLE_MODES);
+    EXPECT_NE(std::find(modes.begin(), modes.end(),
+                        ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY),
+              modes.end());
+    const auto range = m.Find(ANDROID_CONTROL_LOW_LIGHT_BOOST_INFO_LUMINANCE_RANGE);
+    ASSERT_TRUE(range.has_value());
+    ASSERT_EQ(range->count, 2u);
+    EXPECT_FLOAT_EQ(range->data.f[0], 0.3f);
+    EXPECT_FLOAT_EQ(range->data.f[1], 30.0f);
+    const auto req = m.GetI32s(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS);
+    const auto res = m.GetI32s(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS);
+    EXPECT_EQ(std::find(req.begin(), req.end(), ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE), req.end());
+    EXPECT_NE(std::find(res.begin(), res.end(), ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE), res.end());
+}
+
 TEST(PlanStreamsTest, Supported) {
     auto description = CameraDescription::Create(Webcam());
     ASSERT_NE(description, nullptr);

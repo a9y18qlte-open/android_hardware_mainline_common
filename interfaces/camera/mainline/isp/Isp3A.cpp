@@ -201,6 +201,7 @@ Isp3A::Isp3A(ControlDevice* sensor, GainModel gain_model, std::vector<WhitePoint
 void Isp3A::Start() {
     settle_frames_ = 0;
     ae_settled_ = false;
+    low_light_boost_active_ = false;
     exposure_range_.reset();
     gain_range_.reset();
     if (sensor_ == nullptr) return;
@@ -241,6 +242,26 @@ void Isp3A::SetExposureCompensation(double stops) {
 
 void Isp3A::SetMeteringRegion(std::optional<MeteringRegion> region) {
     metering_region_ = std::move(region);
+}
+
+void Isp3A::SetLowLightBoost(bool enabled) {
+    low_light_boost_ = enabled;
+    if (!enabled) {
+        low_light_boost_active_ = false;
+        params_.digital_gain = std::min(params_.digital_gain, kMaxDigitalGain);
+    }
+}
+
+void Isp3A::UpdateLowLightBoostState() {
+    if (!low_light_boost_) {
+        low_light_boost_active_ = false;
+        return;
+    }
+    if (params_.digital_gain > 1.25) {
+        low_light_boost_active_ = true;
+    } else if (params_.digital_gain <= 1.05) {
+        low_light_boost_active_ = false;
+    }
 }
 
 void Isp3A::Update(const IspStats& stats) {
@@ -286,6 +307,7 @@ void Isp3A::Update(const IspStats& stats) {
         }
     }
 
+    UpdateLowLightBoostState();
     if (ae_lock_) {
         ae_settled_ = true;
         return;
@@ -346,6 +368,7 @@ void Isp3A::Update(const IspStats& stats) {
     }
     ratio = std::clamp(std::pow(ratio, kAeDamping), 1.0 / kMaxAeStep, kMaxAeStep);
     ae_settled_ = !Expose(ratio);
+    UpdateLowLightBoostState();
 }
 
 double Isp3A::TotalExposure() const {
@@ -385,8 +408,9 @@ bool Isp3A::Expose(double ratio) {
         target /= gain_model_.Factor(new_gain, minimum).value_or(1.0);
     }
     // Without sensor controls digital gain may also go below 1.
-    const double min_digital = exposure_range_ || gain_range_ ? 1.0 : 1.0 / kMaxDigitalGain;
-    params_.digital_gain = std::clamp(target, min_digital, kMaxDigitalGain);
+    const double max_digital = low_light_boost_ ? kMaxLowLightDigitalGain : kMaxDigitalGain;
+    const double min_digital = exposure_range_ || gain_range_ ? 1.0 : 1.0 / max_digital;
+    params_.digital_gain = std::clamp(target, min_digital, max_digital);
 
     bool changed = false;
     if (exposure_range_ && new_exposure != exposure_) {

@@ -239,6 +239,8 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     } else {
         isp_3a_.SetMeteringRegion(std::nullopt);
     }
+    isp_3a_.SetLowLightBoost(settings.ae_mode ==
+                             ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY);
     return {};
 }
 
@@ -296,6 +298,10 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                 measured = true;
             }
         }
+        ExposureState exposure;
+        if (raw_) {
+            exposure.low_light_boost_active = isp_3a_.low_light_boost_active();
+        }
         const bool converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image)
                                     : ConvertToI420(*format_, *frame, image);
         if (raw_ && converted) isp_3a_.Update(isp_.stats());
@@ -313,7 +319,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             if (queued.error().code().value() == ENODEV) return queued.error();
             LOG(WARNING) << queued.error().message();
         }
-        if (converted) return Frame{timestamp, frame->timestamp_ns};
+        if (converted) return Frame{timestamp, frame->timestamp_ns, exposure};
     }
     return Error(EIO) << device_->Info().name << ": no usable frame";
 }
@@ -334,6 +340,7 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) 
     if (!ready->ok()) return ready->error();
 
     focus_ = {.state = af_.state(), .moving = af_.moving(), .distance = af_.distance()};
+    exposure_ = (*ready)->exposure;
     if (prefetch_ && af_frames_) {
         pending_ = std::async(std::launch::async, [this] { return CaptureFrame(&next_, 0); });
     }

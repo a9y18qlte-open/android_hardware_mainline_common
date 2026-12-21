@@ -54,6 +54,7 @@ class CameraDescription {
     float max_zoom() const { return max_zoom_; }
     // ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES as (min, max) pairs.
     const std::vector<std::array<int32_t, 2>>& fps_ranges() const { return fps_ranges_; }
+    const std::vector<uint8_t>& ae_modes() const { return ae_modes_; }
     std::array<int32_t, 2> ae_compensation_range() const { return ae_compensation_range_; }
     int32_t jpeg_max_size() const { return jpeg_max_size_; }
     float focal_length() const { return focal_length_; }
@@ -73,6 +74,7 @@ class CameraDescription {
     StreamPlanner planner_;
     float max_zoom_ = 1.0f;
     std::vector<std::array<int32_t, 2>> fps_ranges_;
+    std::vector<uint8_t> ae_modes_;
     std::array<int32_t, 2> ae_compensation_range_ = {0, 0};
     int32_t jpeg_max_size_ = 0;
     float focal_length_ = 0.0f;

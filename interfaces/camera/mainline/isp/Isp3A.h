@@ -35,6 +35,7 @@ class Isp3A {
     // Frames AE skips after a change.
     static constexpr int kSettleFrames = 2;
     static constexpr double kMaxDigitalGain = 4.0;
+    static constexpr double kMaxLowLightDigitalGain = 8.0;
     static constexpr double kMinWhiteBalanceGain = 0.25;
     static constexpr double kMaxWhiteBalanceGain = 4.0;
 
@@ -56,12 +57,14 @@ class Isp3A {
     void SetLocks(bool ae, bool awb);
     void SetExposureCompensation(double stops);
     void SetMeteringRegion(std::optional<MeteringRegion> region);
+    void SetLowLightBoost(bool enabled);
 
     // Feeds the statistics of a frame.
     void Update(const IspStats& stats);
 
     const IspParams& params() const { return params_; }
     bool ae_settled() const { return ae_settled_; }
+    bool low_light_boost_active() const { return low_light_boost_active_; }
     // Exposure in sensor lines, when the sensor has the control.
     std::optional<int32_t> exposure_lines() const {
         return exposure_range_ ? std::optional<int32_t>(exposure_) : std::nullopt;
@@ -77,6 +80,7 @@ class Isp3A {
     // Applies a new total exposure (exposure lines x analogue gain factor x
     // digital gain, relative to the current one).
     bool Expose(double ratio);
+    void UpdateLowLightBoostState();
 
     ControlDevice* const sensor_;
     const GainModel gain_model_;
@@ -84,6 +88,8 @@ class Isp3A {
     IspParams params_;
     bool ae_lock_ = false;
     bool awb_lock_ = false;
+    bool low_light_boost_ = false;
+    bool low_light_boost_active_ = false;
     double exposure_compensation_ = 0.0;
     std::optional<MeteringRegion> metering_region_;
     bool awb_started_ = false;

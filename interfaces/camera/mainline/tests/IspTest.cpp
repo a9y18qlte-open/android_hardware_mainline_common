@@ -741,6 +741,19 @@ TEST_F(Isp3ATest, MeteringRegionPrioritizesSelectedZones) {
     EXPECT_LT(exposure(), dark_exposure);
 }
 
+TEST_F(Isp3ATest, LowLightBoostRaisesDigitalGainAndTracksState) {
+    isp_3a_.SetLowLightBoost(true);
+    for (int i = 0; i < 20; ++i) Step(Stats(0.001));
+    EXPECT_EQ(exposure(), 1000);
+    EXPECT_EQ(gain(), 1024);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().digital_gain, Isp3A::kMaxLowLightDigitalGain);
+    EXPECT_TRUE(isp_3a_.low_light_boost_active());
+
+    isp_3a_.SetLowLightBoost(false);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().digital_gain, Isp3A::kMaxDigitalGain);
+    EXPECT_FALSE(isp_3a_.low_light_boost_active());
+}
+
 TEST_F(Isp3ATest, TotalExposure) {
     EXPECT_DOUBLE_EQ(isp_3a_.TotalExposure(), 100.0);
     // Twice the exposure fits in the exposure range.
