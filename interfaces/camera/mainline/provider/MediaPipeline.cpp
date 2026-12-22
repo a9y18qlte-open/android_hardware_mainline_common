@@ -175,7 +175,26 @@ std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevic
                                                bool raw, bool mbus_jpeg) {
     // (sensor code, output code at the converters, code at the video node)
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> candidates;
+    // Use the sensor's active media-bus format first: some sensors enumerate
+    // a different default Bayer order before the active one, which would
+    // program the wrong pattern. When the active format is Bayer, ignore the
+    // other Bayer orders but keep non-Bayer codes so paths that use another
+    // format (for example JPEG still capture) stay visible.
     std::vector<uint32_t> sensor_codes = sensor->EnumerateCodes(pipeline->sensor_pad);
+    const auto active = sensor->GetFormat(pipeline->sensor_pad);
+    if (active.ok() && active->code != 0) {
+        if (IsBayerMbusCode(active->code)) {
+            sensor_codes.erase(std::remove_if(sensor_codes.begin(), sensor_codes.end(),
+                                              [&active](uint32_t code) {
+                                                  return code != active->code &&
+                                                         IsBayerMbusCode(code);
+                                              }),
+                               sensor_codes.end());
+        }
+        sensor_codes.erase(std::remove(sensor_codes.begin(), sensor_codes.end(), active->code),
+                           sensor_codes.end());
+        sensor_codes.insert(sensor_codes.begin(), active->code);
+    }
     // A still capture mode is the only one with the largest size, so planning
     // picks it and the session never gets a frame.
     if (!mbus_jpeg) {

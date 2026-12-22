@@ -104,8 +104,12 @@ the video node offers (`VIDIOC_ENUM_FMT` with the media bus code) for:
   (`MEDIA_ENT_F_PROC_VIDEO_PIXEL_ENC_CONV` / `_ISP`, e.g. a debayer), when
   one does,
 
-with the sensor's frame sizes and intervals. The path with the most formats
-wins, then the shortest, then the one with the most links enabled already.
+with the sensor's frame sizes and intervals. The sensor's active media-bus
+format is tried first. If it is a Bayer format, the other Bayer orders are
+ignored so the wrong color filter order is not exposed; remaining non-Bayer
+codes are kept, so paths that use another format (for example JPEG still
+capture) stay visible. The path with the most formats wins, then the shortest,
+then the one with the most links enabled already.
 Sensors with raw Bayer data only (e.g. behind Qualcomm CAMSS), and no
 converting stage, are captured raw from a path without one, in a format the
 [software ISP](#software-isp) reads (8, 10 or 12 bit, MIPI packed or not).

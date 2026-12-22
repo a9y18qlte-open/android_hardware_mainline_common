@@ -13,6 +13,7 @@ Everything `INITIAL_IMPLEMENTATION.md` asks for is implemented.
 | UVC cameras: discovery, hotplug, preview, still capture (JPEG) | `virtio_arm64only` with a USB camera |
 | VTS (`VtsAidlHalCameraProvider_TargetTest`) | passes on `virtio_arm64only`, also with `prefer_rgb` and `advertise_rgb` |
 | Media controller sensors, software ISP, facing / rotation from firmware | `msm8953-xiaomi-vince` (`mi8953_a` device tree; ov5675 behind CAMSS): preview, still capture, video |
+| Media controller sensor format discovery (active Bayer order selected; other Bayer orders filtered) | Tested live on nabu; verified running |
 | `mbus_jpeg=false` (`i9100_mainline`, rear sensor behind FIMC) | not verified: written after Aperture photo mode got no frames from the JPEG still capture mode; needs a rebuild and a retest |
 | Flash and torch | unit tests only; no test device has a flash LED yet |
 | Camera hwdb (`70-cameras.hwdb`, installed by the device tree) | not verified: tests pushed only the APEX. It covers few devices, mostly x86 laptops, so it is low priority |

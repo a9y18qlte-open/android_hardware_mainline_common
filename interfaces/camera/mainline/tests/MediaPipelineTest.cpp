@@ -206,6 +206,26 @@ TEST_F(CamssGraph, RawSensorThroughIsp) {
     EXPECT_TRUE(candidates[0].internal);
 }
 
+TEST_F(CamssGraph, ActiveSensorFormatWins) {
+    Build(MEDIA_BUS_FMT_SGRBG10_1X10);
+    auto& sensor = graph_.SubDevice("/dev/v4l-subdev10");
+    sensor.codes[0] = {MEDIA_BUS_FMT_SBGGR10_1X10, MEDIA_BUS_FMT_SGRBG10_1X10};
+    sensor.sizes[{0, MEDIA_BUS_FMT_SBGGR10_1X10}] = {{2592, 1944, {{1, 30}}}};
+    sensor.formats[0] = {MEDIA_BUS_FMT_SGRBG10_1X10, 2592, 1944};
+    graph_.SetVideoFormats("/dev/video0", MEDIA_BUS_FMT_SBGGR10_1X10,
+                           {Pixel(V4L2_PIX_FMT_SBGGR10P), Pixel(V4L2_PIX_FMT_SBGGR10)});
+    auto open = graph_.Openers();
+    auto media = open.media("/dev/media0");
+    ASSERT_TRUE(media.ok());
+    const auto cameras = DiscoverMediaCameras(media->get(), open, /*software_isp=*/true);
+    ASSERT_EQ(cameras.size(), 1u);
+    ASSERT_NE(cameras[0].pipeline, nullptr);
+    ASSERT_EQ(cameras[0].formats.size(), 2u);
+    EXPECT_EQ(cameras[0].formats[0].fourcc, V4L2_PIX_FMT_SGRBG10P);
+    EXPECT_EQ(cameras[0].formats[1].fourcc, V4L2_PIX_FMT_SGRBG10);
+    EXPECT_EQ(cameras[0].pipeline->formats[0].sensor_code, uint32_t{MEDIA_BUS_FMT_SGRBG10_1X10});
+}
+
 TEST_F(CamssGraph, YuvSensor) {
     Build(MEDIA_BUS_FMT_YUYV8_2X8);
     auto open = graph_.Openers();
@@ -338,6 +358,12 @@ TEST_F(JpegStillSensor, OffersJpegByDefault) {
 
 TEST_F(JpegStillSensor, LeavesJpegOut) {
     EXPECT_EQ(Fourccs(false), std::vector<uint32_t>{V4L2_PIX_FMT_VYUY});
+}
+
+TEST_F(JpegStillSensor, KeepsOtherFormatsWithActiveFormat) {
+    auto& subdev = graph_.SubDevice("/dev/v4l-subdev0");
+    subdev.formats[0] = {MEDIA_BUS_FMT_VYUY8_2X8, 1920, 1080};
+    EXPECT_EQ(Fourccs(true), (std::vector<uint32_t>{V4L2_PIX_FMT_VYUY, V4L2_PIX_FMT_JPEG}));
 }
 
 TEST(PixelFormatsForMbusCodeTest, Mapping) {
