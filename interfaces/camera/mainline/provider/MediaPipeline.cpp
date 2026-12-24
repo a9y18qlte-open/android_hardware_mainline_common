@@ -12,6 +12,7 @@
 #include <linux/videodev2.h>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -21,6 +22,7 @@
 #include <android-base/strings.h>
 
 #include "isp/BayerFormat.h"
+#include "isp/HardwareIsp.h"
 #include "v4l2/PixelFormats.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -236,6 +238,58 @@ std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevic
     return formats;
 }
 
+// The paths to an ISP that branch off `main`, see MediaPipeline::isp_paths.
+std::vector<MediaPipeline::IspPath> FindIspPaths(
+        const MediaTopology& topology, const std::vector<std::vector<const Link*>>& paths,
+        const MediaPipeline& main, const DeviceOpeners& open, VideoFormatCache* cache) {
+    std::set<std::string> main_entities;
+    for (const auto& hop : main.hops) main_entities.insert(hop.sink_entity);
+
+    std::map<std::string, bool> supported;
+    auto is_isp = [&](const std::string& subdev) {
+        auto [it, added] = supported.try_emplace(subdev, false);
+        if (added) {
+            auto device = open.subdev(subdev);
+            it->second = device.ok() && HardwareIsp::IsSupported(device->get());
+        }
+        return it->second;
+    };
+
+    // By the number of hops shared.
+    std::map<size_t, MediaPipeline::IspPath, std::greater<>> found;
+    for (const auto& links : paths) {
+        MediaPipeline candidate = BuildPipeline(topology, links);
+        MediaPipeline::IspPath path;
+        while (path.shared < candidate.hops.size() && path.shared < main.hops.size() &&
+               candidate.hops[path.shared].link.id == main.hops[path.shared].link.id) {
+            ++path.shared;
+        }
+        if (path.shared == 0 || found.count(path.shared) != 0) continue;
+
+        bool separate = true;
+        for (size_t i = path.shared; i < candidate.hops.size(); ++i) {
+            const auto& hop = candidate.hops[i];
+            separate &= main_entities.count(hop.sink_entity) == 0;
+            if (path.isp == 0 && !hop.sink_subdev.empty() && is_isp(hop.sink_subdev)) path.isp = i;
+        }
+        if (!separate || path.isp == 0) continue;
+
+        const auto* formats = cache->Formats(candidate.video_node, HardwareIsp::kOutputCode);
+        if (formats == nullptr ||
+            std::none_of(formats->begin(), formats->end(), [](const auto& format) {
+                return format.fourcc == HardwareIsp::kOutputFormat;
+            })) {
+            continue;
+        }
+        path.hops = std::move(candidate.hops);
+        path.video_node = std::move(candidate.video_node);
+        found.emplace(path.shared, std::move(path));
+    }
+    std::vector<MediaPipeline::IspPath> result;
+    for (auto& [shared, path] : found) result.push_back(std::move(path));
+    return result;
+}
+
 size_t EnabledLinks(const MediaPipeline& pipeline) {
     return std::count_if(pipeline.hops.begin(), pipeline.hops.end(), [](const auto& hop) {
         return (hop.link.flags & MEDIA_LNK_FL_ENABLED) != 0;
@@ -305,7 +359,8 @@ std::vector<uint32_t> PixelFormatsForMbusCode(uint32_t code) {
 }
 
 std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOpeners& open,
-                                              bool software_isp, bool mbus_jpeg) {
+                                              bool software_isp, bool mbus_jpeg,
+                                              bool hardware_isp) {
     const MediaTopology& topology = media->Topology();
     std::vector<MediaCamera> cameras;
     VideoFormatCache cache(open);
@@ -378,7 +433,13 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
         camera.raw_only = best == nullptr && all_bayer && !paths.empty();
         if (camera.raw_only && software_isp) {
             best = pick(/*raw=*/true);
-            if (best != nullptr) LOG(INFO) << what << ": raw Bayer only, using the software ISP";
+            if (best != nullptr) {
+                if (hardware_isp) {
+                    best->isp_paths = FindIspPaths(topology, paths, *best, open, &cache);
+                }
+                LOG(INFO) << what << ": raw Bayer only, using the software ISP"
+                          << (best->isp_paths.empty() ? "" : " and the hardware ISP");
+            }
         }
 
         if (best == nullptr) {

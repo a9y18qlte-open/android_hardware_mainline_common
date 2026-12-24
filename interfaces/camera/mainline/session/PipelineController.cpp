@@ -10,8 +10,11 @@
 #include <linux/media.h>
 
 #include <cerrno>
+#include <set>
 
 #include <android-base/logging.h>
+
+#include "isp/HardwareIsp.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -71,28 +74,61 @@ Result<SubDevice*> PipelineController::Stage(const std::string& path) {
     return it->second.get();
 }
 
-Result<void> PipelineController::EnableLinks() {
-    // The current state of the links, which other cameras of the same media
-    // device may have changed.
+Result<void> PipelineController::EnableLink(const MediaPipeline::Hop& hop) {
     const MediaTopology& topology = media_->Topology();
-    for (const auto& hop : pipeline_->hops) {
-        const MediaTopology::Link* link = nullptr;
-        for (const auto& candidate : topology.links) {
-            if (candidate.id == hop.link.id) link = &candidate;
-        }
-        if (link == nullptr) return Error(ENODEV) << "link " << hop.link.id << " is gone";
+    const MediaTopology::Link* link = nullptr;
+    for (const auto& candidate : topology.links) {
+        if (candidate.id == hop.link.id) link = &candidate;
+    }
+    if (link == nullptr) return Error(ENODEV) << "link " << hop.link.id << " is gone";
 
-        // A sink pad takes one stream: disable whatever else feeds it.
-        for (const auto& other : topology.links) {
-            if (other.id == link->id || other.sink != link->sink || !IsEnabled(other) ||
-                IsImmutable(other)) {
-                continue;
-            }
-            if (auto result = media_->SetupLink(other, false); !result.ok()) return result;
+    // A sink pad takes one stream: disable whatever else feeds it.
+    for (const auto& other : topology.links) {
+        if (other.id == link->id || other.sink != link->sink || !IsEnabled(other) ||
+            IsImmutable(other)) {
+            continue;
         }
-        if (!IsEnabled(*link) && !IsImmutable(*link)) {
-            if (auto result = media_->SetupLink(*link, true); !result.ok()) return result;
+        if (auto result = media_->SetupLink(other, false); !result.ok()) return result;
+    }
+    if (!IsEnabled(*link) && !IsImmutable(*link)) {
+        if (auto result = media_->SetupLink(*link, true); !result.ok()) return result;
+    }
+    return {};
+}
+
+Result<void> PipelineController::ReadTopology() {
+    auto media = open_.media(pipeline_->media_path);
+    if (!media.ok()) return media.error();
+    media_ = std::move(*media);
+    return {};
+}
+
+Result<void> PipelineController::EnableLinks(const std::vector<MediaPipeline::Hop>& hops,
+                                             size_t first) {
+    const MediaTopology& topology = media_->Topology();
+    std::set<uint32_t> links;
+    std::set<uint32_t> entities;
+    for (size_t i = first; i < hops.size(); ++i) {
+        links.insert(hops[i].link.id);
+        // The stage another path branches off at keeps feeding both.
+        if (i == first && first > 0) continue;
+        if (const auto* pad = topology.FindPad(hops[i].link.source); pad != nullptr) {
+            entities.insert(pad->entity);
         }
+    }
+    // Branches left enabled would have to be set up to stream as well.
+    for (const auto& link : topology.links) {
+        const auto* pad = topology.FindPad(link.source);
+        if (pad == nullptr || entities.count(pad->entity) == 0 || links.count(link.id) != 0 ||
+            !IsEnabled(link) || IsImmutable(link)) {
+            continue;
+        }
+        if (auto result = media_->SetupLink(link, false); !result.ok()) {
+            LOG(WARNING) << result.error().message();
+        }
+    }
+    for (size_t i = first; i < hops.size(); ++i) {
+        if (auto result = EnableLink(hops[i]); !result.ok()) return result;
     }
     return {};
 }
@@ -101,11 +137,8 @@ Result<Size> PipelineController::Configure(uint32_t fourcc, Size size) {
     const MediaPipeline::Format* format = pipeline_->FindFormat(fourcc);
     if (format == nullptr) return Error(EINVAL) << "the pipeline does not deliver this format";
 
-    // Reopen the media device so that its topology is current.
-    auto media = open_.media(pipeline_->media_path);
-    if (!media.ok()) return media.error();
-    media_ = std::move(*media);
-    if (auto result = EnableLinks(); !result.ok()) return result.error();
+    if (auto result = ReadTopology(); !result.ok()) return result.error();
+    if (auto result = EnableLinks(pipeline_->hops, 0); !result.ok()) return result.error();
 
     auto current = sensor_->SetFormat(pipeline_->sensor_pad,
                                       {format->sensor_code, static_cast<uint32_t>(size.width),
@@ -138,6 +171,82 @@ Result<Size> PipelineController::Configure(uint32_t fourcc, Size size) {
                    << stream.width << "x" << stream.height;
     }
     return Size{static_cast<int32_t>(stream.width), static_cast<int32_t>(stream.height)};
+}
+
+Result<Size> PipelineController::ConfigureIsp(Size output) {
+    std::vector<const MediaPipeline::IspPath*> paths;
+    if (isp_path_ != nullptr) paths.push_back(isp_path_);
+    for (const auto& path : pipeline_->isp_paths) {
+        if (&path != isp_path_) paths.push_back(&path);
+    }
+    Result<Size> size = Error(EINVAL) << "no hardware ISP";
+    for (const auto* path : paths) {
+        if (auto result = ReadTopology(); !result.ok()) return result.error();
+        isp_path_ = path;
+        size = SetUpIsp(*path, output);
+        if (size.ok()) return size;
+        LOG(DEBUG) << size.error().message();
+        DisableIsp();
+    }
+    isp_path_ = nullptr;
+    return size;
+}
+
+Result<Size> PipelineController::SetUpIsp(const MediaPipeline::IspPath& isp, Size output) {
+    if (auto result = EnableLinks(isp.hops, isp.shared); !result.ok()) return result.error();
+
+    const auto& branch = isp.hops[isp.shared - 1];
+    auto last = Stage(branch.sink_subdev);
+    if (!last.ok()) return last.error();
+    auto stream = (*last)->GetFormat(branch.source_pad);
+    if (!stream.ok()) return stream.error();
+
+    for (size_t i = isp.shared; i + 1 < isp.hops.size(); ++i) {
+        const auto& hop = isp.hops[i];
+        auto stage = Stage(hop.sink_subdev);
+        if (!stage.ok()) return stage.error();
+        auto sink = (*stage)->SetFormat(hop.sink_pad, *stream);
+        if (!sink.ok()) return sink.error();
+        if (i == isp.isp) {
+            isp_controls_ = *stage;
+            stream = (*stage)->SetScaledSize(hop.sink_pad, hop.source_pad,
+                                             {HardwareIsp::kOutputCode,
+                                              static_cast<uint32_t>(output.width),
+                                              static_cast<uint32_t>(output.height)});
+        } else {
+            stream = (*stage)->SetFormat(hop.source_pad, *sink);
+            if (!stream.ok()) stream = (*stage)->GetFormat(hop.source_pad);
+        }
+        if (!stream.ok()) return stream.error();
+        LOG(DEBUG) << hop.sink_entity << ": 0x" << std::hex << stream->code << std::dec << " "
+                   << stream->width << "x" << stream->height;
+    }
+
+    if (isp_device_ == nullptr || isp_device_->Info().path != isp.video_node) {
+        auto device = open_.video(isp.video_node);
+        if (!device.ok()) return device.error();
+        isp_device_ = std::move(*device);
+    }
+    auto format = isp_device_->SetFormat(HardwareIsp::kOutputFormat, stream->width, stream->height);
+    if (!format.ok()) return format.error();
+    if (format->fourcc != HardwareIsp::kOutputFormat || format->width != stream->width ||
+        format->height != stream->height) {
+        return Error(EINVAL) << isp.video_node << ": does not take " << stream->width << "x"
+                             << stream->height;
+    }
+    isp_format_ = *format;
+    return Size{static_cast<int32_t>(format->width), static_cast<int32_t>(format->height)};
+}
+
+void PipelineController::DisableIsp() {
+    if (isp_path_ == nullptr) return;
+    const auto& isp = *isp_path_;
+    for (size_t i = isp.shared; i < isp.hops.size(); ++i) {
+        if (IsImmutable(isp.hops[i].link)) continue;
+        if (auto result = media_->SetupLink(isp.hops[i].link, false); !result.ok()) {
+            LOG(WARNING) << result.error().message();
+        }
+    }
 }
 
 Result<Fraction> PipelineController::SetFrameInterval(const Fraction& interval) {

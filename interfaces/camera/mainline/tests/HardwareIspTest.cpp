@@ -1,0 +1,343 @@
+/*
+ * SPDX-FileCopyrightText: The LineageOS Project
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "isp/HardwareIsp.h"
+
+#include <linux/media-bus-format.h>
+#include <linux/media.h>
+#include <linux/videodev2.h>
+
+#include <algorithm>
+#include <cstring>
+
+#include <gtest/gtest.h>
+
+#include "provider/MediaPipeline.h"
+#include "session/CaptureStream.h"
+#include "session/PipelineController.h"
+#include "tests/FakeMedia.h"
+#include "tests/FakeVideoDevice.h"
+
+namespace aidl::android::hardware::camera::mainline {
+namespace {
+
+constexpr uint32_t kEnabled = MEDIA_LNK_FL_ENABLED;
+constexpr uint32_t kImmutable = MEDIA_LNK_FL_IMMUTABLE;
+constexpr uint32_t kWidth = 64;
+constexpr uint32_t kHeight = 48;
+
+template <typename T>
+std::vector<T> Values(const std::vector<uint8_t>& payload) {
+    std::vector<T> values(payload.size() / sizeof(T));
+    std::memcpy(values.data(), payload.data(), values.size() * sizeof(T));
+    return values;
+}
+
+// Sensor -> CSIPHY -> CSID -> ISPIF 0 or 1 -> PIX or RDI. An ISPIF only feeds
+// one of them at a time, while the CSID can feed both ISPIFs.
+class HardwareIspTest : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        constexpr uint32_t kStage = MEDIA_ENT_F_PROC_VIDEO_PIXEL_FORMATTER;
+        const uint32_t sensor =
+                graph_.AddEntity("imx576", MEDIA_ENT_F_CAM_SENSOR, "/dev/v4l-subdev10", 0, 1);
+        const uint32_t csiphy = graph_.AddEntity("csiphy0", kStage, "/dev/v4l-subdev0", 1, 1);
+        const uint32_t csid = graph_.AddEntity("csid0", kStage, "/dev/v4l-subdev1", 1, 1);
+        const uint32_t ispif0 = graph_.AddEntity("ispif0", kStage, "/dev/v4l-subdev2", 1, 1);
+        const uint32_t ispif1 = graph_.AddEntity("ispif1", kStage, "/dev/v4l-subdev3", 1, 1);
+        const uint32_t rdi = graph_.AddEntity("rdi0", kStage, "/dev/v4l-subdev4", 1, 1);
+        const uint32_t pix = graph_.AddEntity("pix", kStage, kPix, 1, 1);
+        const uint32_t raw = graph_.AddEntity("video0", MEDIA_ENT_F_IO_V4L, "/dev/video0", 1, 0);
+        const uint32_t image = graph_.AddEntity("video3", MEDIA_ENT_F_IO_V4L, "/dev/video3", 1, 0);
+        graph_.AddLink(sensor, 0, csiphy, 0, kEnabled | kImmutable);
+        graph_.AddLink(csiphy, 1, csid, 0, 0);
+        csid_ispif0_ = graph_.AddLink(csid, 1, ispif0, 0, 0);
+        csid_ispif1_ = graph_.AddLink(csid, 1, ispif1, 0, 0);
+        graph_.AddLink(ispif0, 1, pix, 0, 0);
+        graph_.AddLink(ispif1, 1, rdi, 0, 0);
+        ispif1_pix_ = graph_.AddLink(ispif1, 1, pix, 0, 0);
+        graph_.AddLink(ispif0, 1, rdi, 0, 0);
+        graph_.SetExclusiveSource(ispif0);
+        graph_.SetExclusiveSource(ispif1);
+        graph_.AddLink(rdi, 1, raw, 0, kEnabled | kImmutable);
+        graph_.AddLink(pix, 1, image, 0, kEnabled | kImmutable);
+
+        auto& subdev = graph_.SubDevice("/dev/v4l-subdev10");
+        subdev.codes[0] = {MEDIA_BUS_FMT_SRGGB10_1X10};
+        subdev.sizes[{0, MEDIA_BUS_FMT_SRGGB10_1X10}] = {{kWidth, kHeight, {{1, 30}}}};
+        FormatDescription format;
+        format.fourcc = V4L2_PIX_FMT_SRGGB10;
+        graph_.SetVideoFormats("/dev/video0", MEDIA_BUS_FMT_SRGGB10_1X10, {format});
+        format.fourcc = HardwareIsp::kOutputFormat;
+        graph_.SetVideoFormats("/dev/video3", HardwareIsp::kOutputCode, {format});
+        for (const uint32_t id :
+             {HardwareIsp::kBlackLevel, HardwareIsp::kWhiteBalance, HardwareIsp::kColorMatrix,
+              HardwareIsp::kGamma, HardwareIsp::kLensShading, uint32_t{V4L2_CID_SATURATION}}) {
+            graph_.SubDevice(kPix).controls[id] = 0;
+        }
+
+        raw_->frames = {std::vector<uint8_t>(kWidth * kHeight * 2, 1)};
+        // Half size, with a luma the software ISP would not make.
+        image_->frames = {std::vector<uint8_t>(32 * 24 * 3 / 2, 77)};
+    }
+
+    DeviceOpeners Openers() {
+        DeviceOpeners open = graph_.Openers();
+        open.video = [this, base = open.video](const std::string& path)
+                -> ::android::base::Result<std::unique_ptr<VideoDevice>> {
+            VideoDeviceInfo info;
+            info.path = path;
+            info.name = path;
+            if (discovering_) return base(path);
+            return std::make_unique<FakeVideoDevice>(info, std::vector<FormatDescription>{},
+                                                     path == "/dev/video3" ? image_ : raw_);
+        };
+        return open;
+    }
+
+    std::shared_ptr<const MediaPipeline> Discover(bool hardware_isp = true) {
+        discovering_ = true;
+        auto open = Openers();
+        auto media = open.media("/dev/media0");
+        EXPECT_TRUE(media.ok());
+        auto cameras = DiscoverMediaCameras(media->get(), open, true, true, hardware_isp);
+        discovering_ = false;
+        EXPECT_EQ(cameras.size(), 1u);
+        return cameras.empty() ? nullptr : cameras[0].pipeline;
+    }
+
+    std::unique_ptr<CaptureStream> Stream() {
+        auto open = Openers();
+        auto controller = PipelineController::Open(Discover(), open);
+        EXPECT_TRUE(controller.ok());
+        auto stream = std::make_unique<CaptureStream>(std::move(*open.video("/dev/video0")),
+                                                      std::move(*controller), IspTuning{},
+                                                      Size{kWidth, kHeight});
+        CapturePlan plan;
+        plan.mode = {V4L2_PIX_FMT_SRGGB10, {kWidth, kHeight}, false, {{1, 30}}};
+        plan.scale = SoftIsp::kHalf;
+        stream->Configure(plan);
+        return stream;
+    }
+
+    static RequestSettings Settings() {
+        RequestSettings settings;
+        settings.region = {0, 0, kWidth, kHeight};
+        settings.fps_range = {30, 30};
+        return settings;
+    }
+
+    bool LinkEnabled(uint32_t id) const {
+        for (const auto& link : graph_.topology().links) {
+            if (link.id == id) return (link.flags & MEDIA_LNK_FL_ENABLED) != 0;
+        }
+        return false;
+    }
+
+    static constexpr const char* kPix = "/dev/v4l-subdev5";
+    FakeMediaGraph graph_;
+    bool discovering_ = false;
+    std::shared_ptr<FakeVideoDevice::Stream> raw_ = std::make_shared<FakeVideoDevice::Stream>();
+    std::shared_ptr<FakeVideoDevice::Stream> image_ = std::make_shared<FakeVideoDevice::Stream>();
+    uint32_t csid_ispif0_, csid_ispif1_, ispif1_pix_;
+};
+
+TEST_F(HardwareIspTest, Discovery) {
+    const auto pipeline = Discover();
+    ASSERT_NE(pipeline, nullptr);
+    EXPECT_EQ(pipeline->video_node, "/dev/video0");
+    // Off the ISPIF, and off the CSID.
+    ASSERT_EQ(pipeline->isp_paths.size(), 2u);
+    EXPECT_EQ(pipeline->isp_paths[0].shared, 3u);
+    EXPECT_EQ(pipeline->isp_paths[1].shared, 2u);
+    for (const auto& path : pipeline->isp_paths) {
+        EXPECT_EQ(path.video_node, "/dev/video3");
+        EXPECT_EQ(path.hops[path.isp].sink_subdev, kPix);
+    }
+    EXPECT_TRUE(graph_.link_changes().empty());
+
+    EXPECT_TRUE(Discover(false)->isp_paths.empty());
+    // A driver without the controls.
+    graph_.SubDevice(kPix).controls.clear();
+    EXPECT_TRUE(Discover()->isp_paths.empty());
+}
+
+TEST_F(HardwareIspTest, Pipeline) {
+    auto controller = PipelineController::Open(Discover(), Openers());
+    ASSERT_TRUE(controller.ok());
+    ASSERT_TRUE((*controller)->Configure(V4L2_PIX_FMT_SRGGB10, {kWidth, kHeight}).ok());
+    EXPECT_TRUE(LinkEnabled(csid_ispif0_));
+    EXPECT_FALSE(LinkEnabled(csid_ispif1_));
+
+    auto size = (*controller)->ConfigureIsp({32, 24});
+    ASSERT_TRUE(size.ok()) << size.error().message();
+    EXPECT_EQ(*size, (Size{32, 24}));
+    EXPECT_TRUE(LinkEnabled(csid_ispif1_));
+    EXPECT_TRUE(LinkEnabled(csid_ispif0_));
+    const auto& pix = graph_.SubDevice(kPix).formats;
+    EXPECT_EQ(pix.at(0).code, uint32_t{MEDIA_BUS_FMT_SRGGB10_1X10});
+    EXPECT_EQ(pix.at(0).width, kWidth);
+    EXPECT_EQ(pix.at(1).code, HardwareIsp::kOutputCode);
+    EXPECT_EQ(pix.at(1).width, 32u);
+
+    // The next configuration starts without the branch.
+    ASSERT_TRUE((*controller)->Configure(V4L2_PIX_FMT_SRGGB10, {kWidth, kHeight}).ok());
+    EXPECT_FALSE(LinkEnabled(csid_ispif1_));
+    ASSERT_TRUE((*controller)->ConfigureIsp({32, 24}).ok());
+    (*controller)->DisableIsp();
+    EXPECT_FALSE(LinkEnabled(csid_ispif1_));
+    EXPECT_FALSE(LinkEnabled(ispif1_pix_));
+}
+
+TEST_F(HardwareIspTest, Settings) {
+    IspTuning tuning;
+    tuning.black_level = 64;
+    tuning.ccm = {1.504f, -0.252f, -0.252f, 0, 1, 0, 0, 0, 1};
+    LensShading shading;
+    shading.columns = 2;
+    shading.rows = 2;
+    // Twice the gain at the right edge, red half of it.
+    shading.gains[0] = {0.5f, 1.0f, 0.5f, 1.0f};
+    for (int color = 1; color < 4; ++color) shading.gains[color] = {1.0f, 2.0f, 1.0f, 2.0f};
+    tuning.lens_shading = shading;
+
+    auto device = Openers().subdev(kPix);
+    ASSERT_TRUE(device.ok());
+    ASSERT_TRUE(HardwareIsp::IsSupported(device->get()));
+    HardwareIsp isp(device->get(), tuning);
+    IspParams params;
+    params.red_gain = 2.0;
+    ASSERT_TRUE(isp.Start(params));
+
+    auto& state = graph_.SubDevice(kPix);
+    EXPECT_EQ(state.controls[HardwareIsp::kBlackLevel], 64);
+    EXPECT_EQ(state.controls[V4L2_CID_SATURATION], 128);
+
+    const auto ccm = Values<int32_t>(state.payloads[HardwareIsp::kColorMatrix]);
+    ASSERT_EQ(ccm.size(), 9u);
+    EXPECT_EQ(ccm[0] + ccm[1] + ccm[2], 128);
+    EXPECT_EQ(ccm[4], 128);
+
+    const auto gamma = Values<uint16_t>(state.payloads[HardwareIsp::kGamma]);
+    ASSERT_EQ(gamma.size(), 513u);
+    EXPECT_EQ(gamma.front(), 0);
+    EXPECT_EQ(gamma.back(), 16383);
+    EXPECT_TRUE(std::is_sorted(gamma.begin(), gamma.end()));
+
+    // The lowest gain (0.5) becomes 1, and white balance makes up for it.
+    // The driver keeps white at full scale, so the black level does not count.
+    const auto lsc = Values<uint16_t>(state.payloads[HardwareIsp::kLensShading]);
+    ASSERT_EQ(lsc.size(), 4u * 17 * 13);
+    EXPECT_EQ(lsc[0], 1024);
+    EXPECT_EQ(lsc[8], 1536);
+    EXPECT_EQ(lsc[16], 2048);
+    EXPECT_EQ(lsc[221], 2048);
+    EXPECT_EQ(lsc[221 + 16], 4096);
+    EXPECT_EQ(Values<uint16_t>(state.payloads[HardwareIsp::kWhiteBalance]),
+              (std::vector<uint16_t>{128, 64, 64}));
+
+    params.digital_gain = 2.0;
+    ASSERT_TRUE(isp.Apply(params));
+    EXPECT_EQ(Values<uint16_t>(state.payloads[HardwareIsp::kWhiteBalance]),
+              (std::vector<uint16_t>{256, 128, 128}));
+}
+
+TEST_F(HardwareIspTest, CorrectShadows) {
+    IspTuning tuning;
+    tuning.black_level = 64;
+    auto device = Openers().subdev(kPix);
+    ASSERT_TRUE(device.ok());
+    HardwareIsp isp(device->get(), tuning);
+    ASSERT_TRUE(isp.Start(IspParams{}));
+
+    LowBitStats stats;
+    stats.columns = 2;
+    stats.rows = 2;
+    stats.row_height = 32;
+    stats.sample.assign(4, {71.0f, 71.0f, 71.0f});
+    stats.low_bits.assign(4, {1.5f, 1.5f, 1.5f});
+    I420Image image;
+    // More than one vector wide, with a rest.
+    constexpr int kColumns = 21;
+    image.Resize(2 * kColumns, 4);
+    const auto fill = [&](int luma) {
+        std::fill_n(image.y(), 2 * kColumns * 4, static_cast<uint8_t>(luma));
+        std::fill_n(image.u(), kColumns * 2, 120);
+        std::fill_n(image.v(), kColumns * 2, 130);
+    };
+    // As the driver assumes.
+    fill(30);
+    isp.CorrectShadows(stats, &image);
+    EXPECT_EQ(image.u()[0], 120);
+    EXPECT_EQ(image.v()[0], 130);
+
+    // The ISP saw too little blue.
+    stats.low_bits.assign(4, {1.5f, 1.5f, 3.0f});
+    ASSERT_TRUE(isp.Start(IspParams{}));
+    isp.CorrectShadows(stats, &image);
+    EXPECT_EQ(image.u()[0], 122);
+    EXPECT_LE(image.v()[0], 130);
+    for (int i = 0; i < 2 * kColumns; ++i) {
+        EXPECT_EQ(image.u()[i], image.u()[0]) << i;
+        EXPECT_EQ(image.v()[i], image.v()[0]) << i;
+    }
+
+    // Bright pixels stay as they are.
+    fill(128);
+    isp.CorrectShadows(stats, &image);
+    EXPECT_EQ(image.u()[0], 120);
+    EXPECT_EQ(image.v()[0], 130);
+}
+
+TEST_F(HardwareIspTest, Captures) {
+    auto stream = Stream();
+    ASSERT_TRUE(stream->Prepare(Settings()).ok());
+    I420Image image;
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_EQ(image.size(), (Size{32, 24}));
+    EXPECT_EQ(image.y()[0], 77);
+    EXPECT_TRUE(stream->exposure().valid);
+
+    // Still captures come from the software ISP.
+    ASSERT_TRUE(stream->Prepare(Settings(), /*still=*/true).ok());
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_NE(image.y()[0], 77);
+    stream->Stop();
+}
+
+TEST_F(HardwareIspTest, StartsAgain) {
+    // A sensor that does not answer once.
+    image_->start_errors = {ETIMEDOUT};
+    auto stream = Stream();
+    I420Image image;
+    ASSERT_TRUE(stream->Prepare(Settings()).ok());
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_EQ(image.y()[0], 77);
+    stream->Stop();
+
+    // And one that never does while the ISP is in use.
+    image_->start_errors = {ETIMEDOUT, ETIMEDOUT};
+    ASSERT_TRUE(stream->Prepare(Settings()).ok());
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_NE(image.y()[0], 77);
+    stream->Stop();
+}
+
+TEST_F(HardwareIspTest, FallsBack) {
+    image_->dequeue_error = ETIMEDOUT;
+    auto stream = Stream();
+    I420Image image;
+    for (int i = 0; i < 5; ++i) {
+        ASSERT_TRUE(stream->Prepare(Settings()).ok());
+        ASSERT_TRUE(stream->Capture(&image).ok());
+        EXPECT_EQ(image.size(), (Size{32, 24}));
+        EXPECT_NE(image.y()[0], 77);
+    }
+    stream->Stop();
+    EXPECT_FALSE(LinkEnabled(csid_ispif1_));
+}
+
+}  // namespace
+}  // namespace aidl::android::hardware::camera::mainline

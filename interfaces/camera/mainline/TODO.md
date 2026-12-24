@@ -68,7 +68,8 @@ Quality, mostly for the phones (CAMSS + software ISP):
    300 ms on 8 Cortex-A73/A53 cores); colour correction matrix by colour
    temperature (one fixed matrix now); flicker (50 / 60 Hz) aware exposure;
    advertise longer minimum frame durations for raw modes where processing
-   is slower than the sensor.
+   is slower than the sensor. Hardware ISP (CAMSS): noise reduction and
+   sharpening, still captures.
 4. Autofocus tuning: verify calm continuous AF with hill climbing on real
    close-range scenes and add DW9808 ringing control if needed. Basic
    contrast detection AF (VCM ancillary links, modes/states/triggers, raw
@@ -79,7 +80,8 @@ Quality, mostly for the phones (CAMSS + software ISP):
    (`flash_brightness`, `flash_timeout`, `flash_strobe`) timed to the
    capture frame; auto flash decided from the ISP's exposure and gain rather
    than preview brightness.
-7. Media pipelines: use scaling stages instead of passing sizes through.
+7. Media pipelines: use scaling stages instead of passing sizes through
+   (only the hardware ISP scales).
 
 Larger features, deferred on purpose:
 

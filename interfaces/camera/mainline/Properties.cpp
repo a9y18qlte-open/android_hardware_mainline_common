@@ -107,6 +107,7 @@ Properties Properties::Load() {
     props.prefer_rgb = GetBoolProperty(Key("prefer_rgb"), props.prefer_rgb);
     props.advertise_rgb = GetBoolProperty(Key("advertise_rgb"), props.advertise_rgb);
     props.software_isp = GetBoolProperty(Key("software_isp"), props.software_isp);
+    props.hardware_isp = GetBoolProperty(Key("hardware_isp"), props.hardware_isp);
     props.mbus_jpeg = GetBoolProperty(Key("mbus_jpeg"), props.mbus_jpeg);
     props.verbose_logging = GetBoolProperty(Key("log.verbose"), props.verbose_logging);
 
@@ -120,7 +121,8 @@ std::string Properties::ToString() const {
        << " wait_internal_ms=" << wait_internal_ms << " external_id_offset=" << external_id_offset
        << " facing_by_resolution=" << facing_by_resolution << " include_ir=" << include_ir
        << " prefer_rgb=" << prefer_rgb << " advertise_rgb=" << advertise_rgb
-       << " software_isp=" << software_isp << " mbus_jpeg=" << mbus_jpeg
+       << " software_isp=" << software_isp
+       << " hardware_isp=" << hardware_isp << " mbus_jpeg=" << mbus_jpeg
        << " log.verbose=" << verbose_logging;
     return os.str();
 }

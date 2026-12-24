@@ -14,6 +14,7 @@
 #include "convert/Image.h"
 #include "device/StreamPlanner.h"
 #include "isp/Autofocus.h"
+#include "isp/HardwareIsp.h"
 #include "isp/Isp3A.h"
 #include "isp/SoftIsp.h"
 #include "session/DeviceControls.h"
@@ -54,6 +55,8 @@ class CaptureStream {
     // is configured before the video node, and the sensor gets the camera
     // controls, and its lens (if any) is focused by contrast detection AF.
     // Raw Bayer capture modes go through the software ISP, with `tuning`.
+    // When the pipeline has a hardware ISP, that one makes the images of the
+    // preview mode, and the software ISP only measures the raw frames.
     // AF regions are in coordinates of `active_array`.
     CaptureStream(std::unique_ptr<VideoDevice> device,
                   std::unique_ptr<PipelineController> pipeline = nullptr,
@@ -84,9 +87,6 @@ class CaptureStream {
     void Stop();
     void ParkLens() { af_.Park(); }
 
-    // Size of the images Capture() produces.
-    Size size() const;
-
     // Maps an active-array region into coordinates of the last image Capture()
     // returned (accounting for full-resolution ROI demosaicing).
     Rect MapRegion(const Rect& active_array_region) const;
@@ -102,10 +102,21 @@ class CaptureStream {
         int64_t monotonic_ns;
         ExposureState exposure;
         std::optional<Rect> roi;
+        Size size;
     };
 
     ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns);
-    Rect MapRegionFor(const Rect& region, const std::optional<Rect>& roi) const;
+    Rect MapRegionFor(const Rect& region, const std::optional<Rect>& roi, Size image) const;
+    // Size of the images of the software ISP, or of the frames of a mode that
+    // needs none.
+    Size ProcessedSize() const;
+    ::android::base::Result<void> StartStreaming();
+    void StopStreaming();
+    // Sets up the hardware ISP if it can serve the current mode.
+    void ConfigureHardwareIsp();
+    void DropHardwareIsp();
+    // The hardware ISP's image of the raw frame of that time.
+    bool ReadHardwareImage(int64_t frame_ns, I420Image* image);
     void Apply3ASettings(const RequestSettings& settings);
     void Settle();
     void Discard();
@@ -119,12 +130,18 @@ class CaptureStream {
     DeviceControls controls_;
     // For raw Bayer capture modes.
     SoftIsp isp_;
+    // Set while the hardware ISP is part of the pipeline.
+    std::optional<HardwareIsp> hardware_isp_;
+    // Images are taken from it (not for still captures).
+    bool hardware_images_ = false;
+    int hardware_failures_ = 0;
     Isp3A isp_3a_;
     Autofocus af_;
     const Size active_array_;
     Rect af_region_;
     std::optional<Rect> roi_;
     std::optional<Rect> frame_roi_;
+    Size image_size_;
     // Frames of the current mode are measured for AF (the preview mode;
     // still captures in another mode are not comparable).
     bool af_frames_ = false;

@@ -40,13 +40,14 @@ Commit subject prefix: `mainline/common: intf/camera/mainline: ...`.
 | `device/StreamPlanner.*`          | Output sizes / durations, capture mode selection for a set of outputs |
 | `device/RequestTemplates.*`       | Default request settings |
 | `session/CameraDeviceSession.*`   | `BnCameraDeviceSession`: stream configuration, request validation, buffer cache, FMQs, worker thread |
-| `session/CaptureStream.*`         | The session's V4L2 device: format, frame interval, streaming, frame to I420 (raw ones through the ISP) with boottime timestamp |
+| `session/CaptureStream.*`         | The session's V4L2 device: format, frame interval, streaming, frame to I420 (raw ones through the software or hardware ISP) with boottime timestamp |
 | `session/DeviceControls.*`        | AE / AWB lock, antibanding, constant frame rate on V4L2 controls |
 | `session/PipelineController.*`    | Enables a media pipeline's links, sets its formats, sensor frame interval and controls |
 | `session/RequestSettings.*`       | Per-request settings (zoom, fps range, locks, test pattern, flash), result metadata |
 | `session/FlashControl.*`          | When a session lights the flash (torch / single / auto / always, pre-flash), AE and flash states |
 | `isp/BayerFormat.*`               | Raw Bayer pixel formats the ISP reads: pattern, bit depth, packing, unpacking |
 | `isp/SoftIsp.*`                   | CPU ISP: black level, lens shading, WB, gain, demosaic, CCM, tone curve, I420, sharpening, chroma denoise, statistics |
+| `isp/HardwareIsp.*`               | Settings of the ISP of a Qualcomm VFE (CAMSS PIX line), through its sub-device's controls |
 | `isp/IspTuning.*`                 | Tuning files of the software ISP, sensor gain models |
 | `isp/ThreadPool.*`                | Worker threads the ISP spreads its bands over |
 | `isp/Isp3A.*`                     | Gray world AWB, AE on sensor exposure / analogue gain, then digital gain |

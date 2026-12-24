@@ -1,0 +1,79 @@
+/*
+ * SPDX-FileCopyrightText: The LineageOS Project
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include <linux/media-bus-format.h>
+#include <linux/videodev2.h>
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "convert/Image.h"
+#include "isp/IspTuning.h"
+#include "isp/SoftIsp.h"
+#include "v4l2/Controls.h"
+
+namespace aidl::android::hardware::camera::mainline {
+
+// The ISP of a Qualcomm CAMSS VFE: turns the sensor's raw Bayer data into NV12
+// on its way to a second video node. Set up through the controls of its
+// sub-device (linux/qcom-camss-isp.h) with what the software ISP would do.
+class HardwareIsp {
+  public:
+    static constexpr uint32_t kControlBase = V4L2_CID_USER_BASE + 0x1240;
+    static constexpr uint32_t kBlackLevel = kControlBase + 0;
+    static constexpr uint32_t kWhiteBalance = kControlBase + 1;
+    static constexpr uint32_t kColorMatrix = kControlBase + 2;
+    static constexpr uint32_t kGamma = kControlBase + 3;
+    static constexpr uint32_t kLensShading = kControlBase + 4;
+
+    static constexpr int kGammaPoints = 513;
+    static constexpr int kShadingColumns = 17;
+    static constexpr int kShadingRows = 13;
+
+    // Media bus code of its source pad, and the pixel format of its video node.
+    static constexpr uint32_t kOutputCode = MEDIA_BUS_FMT_YUYV8_1_5X8;
+    static constexpr uint32_t kOutputFormat = V4L2_PIX_FMT_NV12;
+    // Widest frame it takes.
+    static constexpr int32_t kMaxWidth = 4096;
+
+    // Whether a sub-device is such an ISP.
+    static bool IsSupported(ControlDevice* device);
+    // The closest size not above `size` that it can write.
+    static Size OutputSize(Size size);
+    HardwareIsp(ControlDevice* device, const IspTuning& tuning);
+
+    // Sets everything, before streaming starts.
+    bool Start(const IspParams& params);
+    // Sets what 3A changed, for one of the next frames.
+    bool Apply(const IspParams& params);
+    // Corrects the colours of dark areas. The VFE only sees the upper 8 of the
+    // sensor's 10 bits, which tints dark areas without enough noise. `stats`
+    // are those of the raw frame `image` was made of.
+    void CorrectShadows(const LowBitStats& stats, I420Image* image);
+
+  private:
+    ControlValue WhiteBalance(const IspParams& params) const;
+
+    ControlDevice* const device_;
+    const IspTuning& tuning_;
+    // Shading gains below 1 are not possible: what the grid was scaled up by.
+    double shading_scale_ = 1.0;
+    std::optional<IspParams> params_;
+    std::vector<int32_t> matrix_;
+    std::vector<uint16_t> gamma_;
+    double saturation_ = 1.0;
+    std::array<std::vector<double>, 4> shading_;
+    // Shading gains of the cells of the last statistics.
+    std::vector<std::array<float, 3>> cell_shading_;
+    // By how much the low bits of each cell differ from what the driver assumes,
+    // averaged over a few frames.
+    std::vector<std::array<float, 3>> low_bits_;
+};
+
+}  // namespace aidl::android::hardware::camera::mainline

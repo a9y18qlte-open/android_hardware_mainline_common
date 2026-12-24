@@ -27,8 +27,9 @@ bool FakeVideoDevice::SetControl(uint32_t id, int32_t value) {
 
 Result<CaptureFormat> FakeVideoDevice::SetFormat(uint32_t fourcc, uint32_t width, uint32_t height) {
     if (streaming_) return Error(EBUSY) << "streaming";
-    // Packed 16 bit formats only; enough for the tests.
+    // NV12 and packed 16 bit formats only; enough for the tests.
     CaptureFormat format = {fourcc, width, height, {{width * 2, width * height * 2}}};
+    if (fourcc == V4L2_PIX_FMT_NV12) format.planes = {{width, width * height * 3 / 2}};
     std::lock_guard<std::mutex> lock(stream_->lock);
     stream_->format = format;
     return format;
@@ -43,6 +44,11 @@ Result<Fraction> FakeVideoDevice::SetFrameInterval(const Fraction& interval) {
 Result<void> FakeVideoDevice::StartStreaming(uint32_t /*buffer_count*/) {
     std::lock_guard<std::mutex> lock(stream_->lock);
     if (!stream_->format.has_value()) return Error(EINVAL) << "no format";
+    if (!stream_->start_errors.empty()) {
+        const int error = stream_->start_errors.front();
+        stream_->start_errors.erase(stream_->start_errors.begin());
+        return Error(error) << "fake start error";
+    }
     streaming_ = true;
     ++stream_->starts;
     return {};

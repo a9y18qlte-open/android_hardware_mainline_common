@@ -112,7 +112,7 @@ converting stage, are captured raw from a path without one, in a format the
 With `software_isp` off they are logged and skipped.
 
 Before streaming, the session enables the path's links (disabling other links
-into the same sink pads), and sets the formats from the sensor through every
+into the same sink pads and out of the same stages), and sets the formats from the sensor through every
 stage: each stage's sink gets what the previous stage sends, its source the
 same (or the converted code). The sensor sets the frame interval and carries
 the camera controls (AE / AWB lock, firmware orientation and rotation).
@@ -335,6 +335,30 @@ most 35% larger than the processed frame. The limit lets 1080p video come
 from half of a 12 MP binned mode: the software ISP can't process two thirds
 of it at 30 fps.
 
+### Hardware ISP
+
+On Qualcomm CAMSS with a VFE that can process Bayer data on its PIX line, and
+a driver with the controls of `linux/qcom-camss-isp.h`, the sensor's frames go
+two ways: raw to the usual video node, and through the VFE, which scales them
+and writes NV12 to a video node of its own. The raw frames still give the
+timestamps, statistics (AE, AWB) and focus measure; the VFE's images replace
+those of the software ISP in the preview mode. The software ISP keeps making
+still captures, zoomed images cut out of the sensor's full resolution, and
+any image the VFE misses. When the VFE can not be set up or stops delivering,
+the software ISP takes over.
+
+Black level, white balance and digital gain, lens shading, colour correction,
+tone curve and saturation come from the same tuning file. The VFE does no
+sharpening or denoising. It only sees the upper 8 of the sensor's 10 bits,
+which tints dark areas without enough noise to hide the steps, so the HAL
+measures the lost bits in the raw frames and corrects the colours with them.
+
+Such a path is found by the black level control of a stage on a branch off the
+path of the raw frames. Where the paths can split shows when the links are
+enabled: each possible branch is tried, the longest common path first. It is
+only used with raw modes up to 4096 pixels
+wide. `hardware_isp` off ignores it.
+
 ## Flash and torch
 
 A camera's flash is one or more LEDs switched together (e.g. the two LEDs of
@@ -387,6 +411,7 @@ per-device keys when the device is discovered.
 | `prefer_rgb`           | bool | `false` | Write RGBA 8888 instead of YUV into `PRIVATE` streams that do not feed a video encoder, for GPU consumers that handle YUV buffers badly. |
 | `advertise_rgb`        | bool | `false` | Also offer RGBA 8888 output streams. Not a format camera apps expect; some CTS tests fail with it. |
 | `software_isp`         | bool | `true`  | Use raw Bayer only cameras through the software ISP; `false` skips them. |
+| `hardware_isp`         | bool | `true`  | Let a [hardware ISP](#hardware-isp) make the preview and video images of such cameras. |
 | `mbus_jpeg`            | bool | `true`  | Offer the JPEG media bus code of media controller sensors as a capture format; `false` when it is a still capture that cannot stream. |
 | `log.verbose`          | bool | `false` | VERBOSE instead of DEBUG logging. |
 

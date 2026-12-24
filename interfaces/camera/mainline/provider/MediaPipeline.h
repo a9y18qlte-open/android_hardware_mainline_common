@@ -46,6 +46,17 @@ struct MediaPipeline {
         uint32_t output_code = 0;
     };
 
+    // A second path from the same sensor, through an ISP that sends processed
+    // frames to a video node of its own (see isp/HardwareIsp.h).
+    struct IspPath {
+        // The first `shared` hops are those of the main path.
+        std::vector<Hop> hops;
+        size_t shared = 0;
+        // Index of the hop that leads to the ISP.
+        size_t isp = 0;
+        std::string video_node;
+    };
+
     std::string media_path;
     dev_t media_rdev = 0;
     std::string media_model;
@@ -55,6 +66,10 @@ struct MediaPipeline {
     std::vector<Hop> hops;
     std::string video_node;
     std::vector<Format> formats;
+    // For raw Bayer pipelines, when the hardware has one: one path per stage it
+    // can branch off at, the last stage first. Not every stage can feed two
+    // others at once, which only shows when the links are enabled.
+    std::vector<IspPath> isp_paths;
     // V4L2 flash sub-devices linked to the sensor (ancillary links).
     std::vector<std::string> flash_subdevs;
     // V4L2 lens sub-device linked to the sensor (ancillary link), empty if
@@ -77,10 +92,12 @@ struct MediaCamera {
 // video node for each. Sensors without a usable pipeline are logged and come
 // back with an empty `pipeline`. With `software_isp`, raw Bayer only sensors
 // get a pipeline delivering raw formats the software ISP reads, when no path
-// processes their data. Without `mbus_jpeg`, JPEG_1X8 is not offered.
+// processes their data, and with `hardware_isp` also the path through one, if
+// any. Without `mbus_jpeg`, JPEG_1X8 is not offered.
 std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOpeners& open,
                                               bool software_isp = false,
-                                              bool mbus_jpeg = true);
+                                              bool mbus_jpeg = true,
+                                              bool hardware_isp = true);
 
 // The pixel formats a media bus code can be captured as, ordered by
 // preference; empty when unknown.

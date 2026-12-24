@@ -27,6 +27,8 @@ class FakeVideoDevice : public VideoDevice {
         size_t next = 0;
         // errno value DequeueFrame() fails with, 0 for none.
         int dequeue_error = 0;
+        // errno values the next calls of StartStreaming() fail with.
+        std::vector<int> start_errors;
         // Recorded calls.
         std::optional<CaptureFormat> format;
         std::optional<Fraction> interval;
