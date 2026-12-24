@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,8 @@ class FakeMediaGraph {
         // Active formats per pad, as set.
         std::map<uint32_t, MbusFormat> formats;
         std::map<uint32_t, int32_t> controls;
+        // Payloads of array controls, as set.
+        std::map<uint32_t, std::vector<uint8_t>> payloads;
         int set_format_calls = 0;
     };
 
@@ -38,6 +41,8 @@ class FakeMediaGraph {
     uint32_t AddLink(uint32_t source, uint32_t source_pad, uint32_t sink, uint32_t sink_pad,
                      uint32_t flags);
     SubDeviceState& SubDevice(const std::string& devnode) { return subdevs_[devnode]; }
+    // Lets the source pads of an entity feed only one link at a time.
+    void SetExclusiveSource(uint32_t entity) { exclusive_.insert(entity); }
     // Formats a video node offers for a media bus code.
     void SetVideoFormats(const std::string& devnode, uint32_t code,
                          std::vector<FormatDescription> formats);
@@ -58,6 +63,7 @@ class FakeMediaGraph {
     std::map<std::string, SubDeviceState> subdevs_;
     std::map<std::string, std::map<uint32_t, std::vector<FormatDescription>>> video_formats_;
     std::vector<std::pair<uint32_t, bool>> link_changes_;
+    std::set<uint32_t> exclusive_;
 };
 
 }  // namespace aidl::android::hardware::camera::mainline

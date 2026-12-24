@@ -45,6 +45,12 @@ class SubDevice : public ControlDevice {
     // Sets the active format of a pad and returns what the driver made of it.
     virtual ::android::base::Result<MbusFormat> SetFormat(uint32_t pad,
                                                           const MbusFormat& format) = 0;
+    // Has a stage scale what arrives at its sink pad to the size of `output`
+    // and sets the format of its source pad; returns what the driver made of
+    // it.
+    virtual ::android::base::Result<MbusFormat> SetScaledSize(uint32_t sink_pad,
+                                                              uint32_t source_pad,
+                                                              const MbusFormat& output) = 0;
     // Sets the frame interval of a (sensor's source) pad, returns the one
     // applied.
     virtual ::android::base::Result<Fraction> SetFrameInterval(uint32_t pad,

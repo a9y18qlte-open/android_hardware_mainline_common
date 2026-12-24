@@ -53,4 +53,27 @@ bool SetV4l2Control(int fd, const char* name, uint32_t id, int32_t value) {
     return true;
 }
 
+bool SetV4l2Controls(int fd, const char* name, const std::vector<ControlValue>& controls) {
+    std::vector<v4l2_ext_control> values(controls.size());
+    for (size_t i = 0; i < controls.size(); ++i) {
+        values[i].id = controls[i].id;
+        if (controls[i].payload.empty()) {
+            values[i].value = controls[i].value;
+        } else {
+            values[i].size = static_cast<uint32_t>(controls[i].payload.size());
+            values[i].ptr = const_cast<uint8_t*>(controls[i].payload.data());
+        }
+    }
+    v4l2_ext_controls request = {};
+    request.which = V4L2_CTRL_WHICH_CUR_VAL;
+    request.count = static_cast<uint32_t>(values.size());
+    request.controls = values.data();
+    if (Xioctl(fd, VIDIOC_S_EXT_CTRLS, &request) != 0) {
+        PLOG(WARNING) << name << ": failed to set " << values.size() << " control(s), at "
+                      << request.error_idx;
+        return false;
+    }
+    return true;
+}
+
 }  // namespace aidl::android::hardware::camera::mainline

@@ -47,6 +47,9 @@ class V4l2SubDevice : public SubDevice {
     bool SetControl(uint32_t id, int32_t value) override {
         return SetV4l2Control(fd_.get(), path_.c_str(), id, value);
     }
+    bool SetControls(const std::vector<ControlValue>& controls) override {
+        return SetV4l2Controls(fd_.get(), path_.c_str(), controls);
+    }
 
     std::vector<uint32_t> EnumerateCodes(uint32_t pad) override {
         std::vector<uint32_t> codes;
@@ -103,6 +106,20 @@ class V4l2SubDevice : public SubDevice {
                                 << "x" << requested.height;
         }
         return MbusFormat{format.format.code, format.format.width, format.format.height};
+    }
+
+    Result<MbusFormat> SetScaledSize(uint32_t sink_pad, uint32_t source_pad,
+                                     const MbusFormat& output) override {
+        v4l2_subdev_selection selection = {};
+        selection.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+        selection.pad = sink_pad;
+        selection.target = V4L2_SEL_TGT_COMPOSE;
+        selection.r.width = output.width;
+        selection.r.height = output.height;
+        if (Xioctl(fd_.get(), VIDIOC_SUBDEV_S_SELECTION, &selection) != 0) {
+            return ErrnoError() << path_ << ": VIDIOC_SUBDEV_S_SELECTION pad " << sink_pad;
+        }
+        return SetFormat(source_pad, {output.code, selection.r.width, selection.r.height});
     }
 
     Result<Fraction> SetFrameInterval(uint32_t pad, const Fraction& requested) override {

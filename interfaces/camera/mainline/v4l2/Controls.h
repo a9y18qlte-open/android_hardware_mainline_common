@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -16,6 +17,13 @@ struct ControlRange {
     int32_t maximum = 0;
     int32_t step = 1;
     int32_t default_value = 0;
+};
+
+// A value for a control: `payload` for an array control, else `value`.
+struct ControlValue {
+    uint32_t id = 0;
+    int32_t value = 0;
+    std::vector<uint8_t> payload;
 };
 
 // Integer V4L2 controls, as offered by video nodes and sub-devices alike.
@@ -28,6 +36,8 @@ class ControlDevice {
     virtual bool HasControl(uint32_t id) = 0;
     virtual std::optional<int32_t> GetControl(uint32_t id) = 0;
     virtual bool SetControl(uint32_t id, int32_t value) = 0;
+    // Sets several controls at once.
+    virtual bool SetControls(const std::vector<ControlValue>& /*controls*/) { return false; }
     // The current range of a control (some change, e.g. a sensor's exposure
     // with its vertical blanking); nullopt when it does not exist.
     virtual std::optional<ControlRange> GetControlRange(uint32_t /*id*/) { return std::nullopt; }
@@ -42,5 +52,6 @@ bool HasV4l2Control(int fd, uint32_t id);
 std::optional<int32_t> GetV4l2Control(int fd, uint32_t id);
 std::optional<ControlRange> GetV4l2ControlRange(int fd, uint32_t id);
 bool SetV4l2Control(int fd, const char* name, uint32_t id, int32_t value);
+bool SetV4l2Controls(int fd, const char* name, const std::vector<ControlValue>& controls);
 
 }  // namespace aidl::android::hardware::camera::mainline

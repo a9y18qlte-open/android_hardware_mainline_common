@@ -27,6 +27,15 @@ class FakeMediaDevice : public MediaDevice {
         for (auto& candidate : graph_->topology_.links) {
             if (candidate.id != link.id) continue;
             if (candidate.flags & MEDIA_LNK_FL_IMMUTABLE) return Error(EINVAL) << "immutable";
+            const auto* source = graph_->topology_.FindPad(link.source);
+            if (enable && graph_->exclusive_.count(source->entity) != 0) {
+                for (const auto& other : graph_->topology_.links) {
+                    if (other.id != link.id && other.source == link.source &&
+                        (other.flags & MEDIA_LNK_FL_ENABLED)) {
+                        return Error(EBUSY) << "source pad in use";
+                    }
+                }
+            }
             candidate.flags = enable ? (candidate.flags | MEDIA_LNK_FL_ENABLED)
                                      : (candidate.flags & ~MEDIA_LNK_FL_ENABLED);
             graph_->link_changes_.emplace_back(link.id, enable);
@@ -58,6 +67,16 @@ class FakeSubDevice : public SubDevice {
         it->second = value;
         return true;
     }
+    bool SetControls(const std::vector<ControlValue>& controls) override {
+        for (const auto& control : controls) {
+            if (!HasControl(control.id)) return false;
+        }
+        for (const auto& control : controls) {
+            State().controls[control.id] = control.value;
+            State().payloads[control.id] = control.payload;
+        }
+        return true;
+    }
 
     std::vector<uint32_t> EnumerateCodes(uint32_t pad) override { return State().codes[pad]; }
     std::vector<FrameSize> EnumerateSizes(uint32_t pad, uint32_t code) override {
@@ -72,6 +91,10 @@ class FakeSubDevice : public SubDevice {
         ++State().set_format_calls;
         State().formats[pad] = format;
         return format;
+    }
+    Result<MbusFormat> SetScaledSize(uint32_t /*sink_pad*/, uint32_t source_pad,
+                                     const MbusFormat& output) override {
+        return SetFormat(source_pad, output);
     }
     Result<Fraction> SetFrameInterval(uint32_t /*pad*/, const Fraction& interval) override {
         return interval;
