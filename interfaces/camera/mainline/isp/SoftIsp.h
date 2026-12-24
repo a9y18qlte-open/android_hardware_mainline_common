@@ -43,6 +43,28 @@ struct IspStats {
     std::vector<IspZone> zones;
 };
 
+// Mean samples of a raw 10 bit frame and of their two low bits (red, green,
+// blue), on a coarse grid (row major).
+struct LowBitStats {
+    // Width of a column, in samples.
+    static constexpr int kColumnWidth = 64;
+
+    int columns = 0;
+    int rows = 0;
+    // Distance of the rows, in samples.
+    int row_height = 0;
+    std::vector<std::array<float, 3>> sample;
+    std::vector<std::array<float, 3>> low_bits;
+};
+
+// The tone curve: linear light to output level (both 0-1), sRGB with more
+// contrast for `contrast` above 0.
+double ToneCurve(double linear, double contrast);
+
+// Gains on the grid of `lsc`, per BayerColor, that correct the colour shading
+// fully and `luma_share` of the luminance shading.
+std::array<std::vector<double>, 4> ShadingGains(const LensShading& lsc, double luma_share);
+
 // What 3A tells the ISP to apply.
 struct IspParams {
     double red_gain = 1.0;
@@ -100,6 +122,11 @@ class SoftIsp {
     bool Process(const CaptureFormat& format, const CapturedFrame& frame, const IspParams& params,
                  I420Image* out, std::optional<Rect> roi = std::nullopt);
 
+    // Only gathers the statistics Process() would, for frames another ISP turns
+    // into images. `low_bits` is left empty for frames that do not have 10 bits.
+    bool Analyze(const CaptureFormat& format, const CapturedFrame& frame, const IspParams& params,
+                 LowBitStats* low_bits = nullptr);
+
     // FocusMeasure() of `window` (in pixels of the output) of the image
     // Process() would make, estimated from the frame's samples without
     // processing it. Nullopt at full resolution or when the frame is
@@ -131,6 +158,7 @@ class SoftIsp {
     void AccumulateRowStats(const BayerFormat& bayer, int y, Band* band);
     void CollectStatsRow(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y,
                          Band* band);
+    void FinishStats(int bands);
     void ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,
                      const Rect& roi, int y0, int y1, I420Image* out, Band* band);
     void ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y0,

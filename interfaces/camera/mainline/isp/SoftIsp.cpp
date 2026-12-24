@@ -25,6 +25,8 @@ namespace {
 
 // Statistics come from every kStatsStep-th 2x2 block in both directions.
 constexpr uint32_t kStatsStep = 4;
+// Without an image to make, only every kAnalyzeStep-th row of blocks is read.
+constexpr uint32_t kAnalyzeStep = 4 * kStatsStep;
 // Samples at or above this fraction of the white level count as clipped.
 constexpr double kClipped = 0.95;
 
@@ -271,6 +273,25 @@ void DenoiseRow(const uint8_t* above, const uint8_t* row, const uint8_t* below, 
 
 }  // namespace
 
+double ToneCurve(double linear, double contrast) {
+    const double value = SrgbGamma(linear);
+    return (1.0 - contrast) * value + contrast * value * value * (3.0 - 2.0 * value);
+}
+
+std::array<std::vector<double>, 4> ShadingGains(const LensShading& lsc, double luma_share) {
+    const size_t cells = static_cast<size_t>(lsc.columns) * lsc.rows;
+    std::array<std::vector<double>, 4> grids;
+    for (int color = 0; color < 4; ++color) grids[color].resize(cells);
+    for (size_t i = 0; i < cells; ++i) {
+        const double green = (lsc.gains[1][i] + lsc.gains[2][i]) / 2.0;
+        const double luma = std::pow(green, luma_share);
+        for (int color = 0; color < 4; ++color) {
+            grids[color][i] = lsc.gains[color][i] / green * luma;
+        }
+    }
+    return grids;
+}
+
 struct SoftIsp::Band {
     // Linear rows with kMargin samples of padding on both sides.
     std::vector<uint16_t> linear;
@@ -321,16 +342,7 @@ void SoftIsp::BuildShading(uint32_t width, uint32_t /*height*/) {
     if (!tuning_.lens_shading.has_value()) return;
 
     const LensShading& lsc = *tuning_.lens_shading;
-    const size_t cells = static_cast<size_t>(lsc.columns) * lsc.rows;
-    std::array<std::vector<double>, 4> grids;
-    for (int color = 0; color < 4; ++color) grids[color].resize(cells);
-    for (size_t i = 0; i < cells; ++i) {
-        const double green = (lsc.gains[1][i] + lsc.gains[2][i]) / 2.0;
-        const double luma = std::pow(green, tuning_.lens_shading_luma);
-        for (int color = 0; color < 4; ++color) {
-            grids[color][i] = lsc.gains[color][i] / green * luma;
-        }
-    }
+    const auto grids = ShadingGains(lsc, tuning_.lens_shading_luma);
 
     shading_rows_ = lsc.rows;
     for (int color = 0; color < 4; ++color) {
@@ -419,8 +431,7 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
         tone_.resize(kLinearMax + 1);
         const double contrast = tuning_.contrast;
         for (int i = 0; i <= kLinearMax; ++i) {
-            double value = SrgbGamma(static_cast<double>(i) / kLinearMax);
-            value = (1.0 - contrast) * value + contrast * value * value * (3.0 - 2.0 * value);
+            const double value = ToneCurve(static_cast<double>(i) / kLinearMax, contrast);
             tone_[i] = static_cast<uint8_t>(std::clamp(std::lround(255.0 * value), 0L, 255L));
         }
         const double saturation =
@@ -921,6 +932,121 @@ std::optional<double> SoftIsp::FocusMeasure(const CaptureFormat& format,
     return mainline::FocusMeasure(blocks, columns, rows, scale, noise);
 }
 
+void SoftIsp::FinishStats(int bands) {
+    constexpr size_t kZones = IspStats::kZoneColumns * IspStats::kZoneRows;
+    double sums[4] = {};
+    uint64_t samples = 0;
+    uint64_t clipped_samples = 0;
+    std::vector<double> zone_sums(kZones * 4, 0.0);
+    std::vector<uint64_t> zone_samples(kZones, 0);
+    std::vector<uint64_t> zone_clipped(kZones, 0);
+    for (int task = 0; task < bands; ++task) {
+        const Band& band = *bands_[task];
+        for (int color = 0; color < 4; ++color) sums[color] += band.sums[color];
+        samples += band.samples;
+        clipped_samples += band.clipped;
+        for (size_t i = 0; i < kZones * 4; ++i) zone_sums[i] += band.zone_sums[i];
+        for (size_t i = 0; i < kZones; ++i) {
+            zone_samples[i] += band.zone_samples[i];
+            zone_clipped[i] += band.zone_clipped[i];
+        }
+    }
+    // A quarter of the samples are red, a quarter blue, half green.
+    auto means = [&](const double* color_sums, uint64_t count, uint64_t clipped) {
+        IspZone zone;
+        if (count == 0) return zone;
+        const double quarter = count / 4.0;
+        auto mean = [&](BayerColor color) {
+            const int index = static_cast<int>(color);
+            return color_sums[index] * stats_scale_[index] / quarter / kLinearMax;
+        };
+        zone.red = mean(BayerColor::kRed);
+        zone.blue = mean(BayerColor::kBlue);
+        zone.green = (mean(BayerColor::kGreenRed) + mean(BayerColor::kGreenBlue)) / 2;
+        zone.saturated = static_cast<double>(clipped) / count;
+        return zone;
+    };
+    if (samples > 0) {
+        stats_.valid = true;
+        const IspZone whole = means(sums, samples, clipped_samples);
+        stats_.red = whole.red;
+        stats_.green = whole.green;
+        stats_.blue = whole.blue;
+        stats_.saturated = whole.saturated;
+        stats_.zones.resize(kZones);
+        for (size_t i = 0; i < kZones; ++i) {
+            stats_.zones[i] = means(&zone_sums[i * 4], zone_samples[i], zone_clipped[i]);
+        }
+    }
+}
+
+namespace {
+
+// Two rows of samples, starting at an even one, to one row of `stats`.
+void AddLowBits(const BayerFormat& bayer, const uint16_t* raw, int y, int row, LowBitStats* stats) {
+    constexpr int kPairs = LowBitStats::kColumnWidth / 2;
+    for (int column = 0; column < stats->columns; ++column) {
+        const uint16_t* block = raw + column * LowBitStats::kColumnWidth;
+        uint32_t sums[2] = {};
+        uint32_t low[2] = {};
+        for (int i = 0; i < kPairs; ++i) {
+            sums[0] += block[2 * i];
+            sums[1] += block[2 * i + 1];
+            low[0] += block[2 * i] & 3;
+            low[1] += block[2 * i + 1] & 3;
+        }
+        const size_t cell = static_cast<size_t>(row) * stats->columns + column;
+        for (int i = 0; i < 2; ++i) {
+            const BayerColor color = bayer.ColorAt(i, y);
+            const int channel = color == BayerColor::kRed ? 0 : color == BayerColor::kBlue ? 2 : 1;
+            const float share = (channel == 1 ? 0.5f : 1.0f) / kPairs;
+            stats->sample[cell][channel] += sums[i] * share;
+            stats->low_bits[cell][channel] += low[i] * share;
+        }
+    }
+}
+
+}  // namespace
+
+bool SoftIsp::Analyze(const CaptureFormat& format, const CapturedFrame& frame,
+                      const IspParams& params, LowBitStats* low_bits) {
+    stats_ = {};
+    if (low_bits != nullptr) *low_bits = {};
+    const auto layout = GetLayout(format, frame);
+    if (!layout.has_value()) return false;
+
+    if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
+    Prepare(layout->bayer, layout->width, layout->height, params);
+
+    const int groups = static_cast<int>((layout->height / 2 + kAnalyzeStep - 1) / kAnalyzeStep);
+    const int tasks = std::min(4, groups);
+    while (bands_.size() < static_cast<size_t>(tasks)) bands_.push_back(std::make_unique<Band>());
+    if (low_bits != nullptr && layout->bayer.bits == 10) {
+        low_bits->columns = static_cast<int>(layout->width) / LowBitStats::kColumnWidth;
+        low_bits->rows = groups;
+        low_bits->row_height = 2 * kAnalyzeStep;
+        low_bits->sample.resize(static_cast<size_t>(low_bits->columns) * groups);
+        low_bits->low_bits.resize(low_bits->sample.size());
+    } else {
+        low_bits = nullptr;
+    }
+    pool_->Run(tasks, [&](int task) {
+        Band* band = bands_[task].get();
+        band->ResetStats();
+        for (int i = task * groups / tasks; i < (task + 1) * groups / tasks; ++i) {
+            const int y = 2 * kAnalyzeStep * i;
+            for (const int row : {y, y + 1}) {
+                CollectStatsRow(layout->bayer, frame.planes[0].data, layout->stride, row, band);
+                if (low_bits != nullptr) {
+                    AddLowBits(layout->bayer, band->unpacked.data(), row, i, low_bits);
+                }
+            }
+        }
+    });
+    FinishStats(tasks);
+    return true;
+}
+
 bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
                       const IspParams& params, I420Image* out, std::optional<Rect> roi) {
     stats_ = {};
@@ -1026,52 +1152,7 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
         }
     }
 
-    constexpr size_t kZones = IspStats::kZoneColumns * IspStats::kZoneRows;
-    double sums[4] = {};
-    uint64_t samples = 0;
-    uint64_t clipped_samples = 0;
-    std::vector<double> zone_sums(kZones * 4, 0.0);
-    std::vector<uint64_t> zone_samples(kZones, 0);
-    std::vector<uint64_t> zone_clipped(kZones, 0);
-    for (int task = 0; task < total_bands; ++task) {
-        const Band& band = *bands_[task];
-        for (int color = 0; color < 4; ++color) sums[color] += band.sums[color];
-        samples += band.samples;
-        clipped_samples += band.clipped;
-        for (size_t i = 0; i < kZones * 4; ++i) zone_sums[i] += band.zone_sums[i];
-        for (size_t i = 0; i < kZones; ++i) {
-            zone_samples[i] += band.zone_samples[i];
-            zone_clipped[i] += band.zone_clipped[i];
-        }
-    }
-    // A quarter of the samples are red, a quarter blue, half green.
-    auto means = [&](const double* color_sums, uint64_t count, uint64_t clipped) {
-        IspZone zone;
-        if (count == 0) return zone;
-        const double quarter = count / 4.0;
-        auto mean = [&](BayerColor color) {
-            const int index = static_cast<int>(color);
-            return color_sums[index] * stats_scale_[index] / quarter / kLinearMax;
-        };
-        zone.red = mean(BayerColor::kRed);
-        zone.blue = mean(BayerColor::kBlue);
-        zone.green = (mean(BayerColor::kGreenRed) + mean(BayerColor::kGreenBlue)) / 2;
-        zone.saturated = static_cast<double>(clipped) / count;
-        return zone;
-    };
-    if (samples > 0) {
-        stats_.valid = true;
-        const IspZone whole = means(sums, samples, clipped_samples);
-        stats_.red = whole.red;
-        stats_.green = whole.green;
-        stats_.blue = whole.blue;
-        stats_.saturated = whole.saturated;
-        stats_.zones.resize(kZones);
-        for (size_t i = 0; i < kZones; ++i) {
-            stats_.zones[i] = means(&zone_sums[i * 4], zone_samples[i], zone_clipped[i]);
-        }
-    }
-
+    FinishStats(total_bands);
     DenoiseChroma(out);
     return true;
 }
