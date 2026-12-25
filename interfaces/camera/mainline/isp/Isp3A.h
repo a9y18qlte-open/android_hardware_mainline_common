@@ -55,6 +55,8 @@ class Isp3A {
         double y0 = 0.0;
         double x1 = 1.0;
         double y1 = 1.0;
+        // What it counts, against the whole frame.
+        double weight = 0.75;
     };
 
     enum class AwbMode {

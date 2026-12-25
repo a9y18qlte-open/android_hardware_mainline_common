@@ -479,8 +479,9 @@ Isp3A::Metered Isp3A::Meter(const IspStats& stats, double red_gain, double blue_
         if (count > 0) {
             const double region_lum = luminance_of(red / count, green / count, blue / count);
             const double region_sat = sat / count;
-            luminance = 0.75 * region_lum + 0.25 * luminance;
-            saturated = 0.75 * region_sat + 0.25 * saturated;
+            const double weight = metering_region_->weight;
+            luminance = weight * region_lum + (1.0 - weight) * luminance;
+            saturated = weight * region_sat + (1.0 - weight) * saturated;
         }
     }
     return {luminance, saturated};
