@@ -25,6 +25,8 @@ cc_defaults {
     defaults: ["android.hardware.graphics.common-ndk_static"],
     shared_libs: [
         "libbase",
+        "libEGL",
+        "libGLESv3",
         "libbinder_ndk",
         "libcamera_metadata",
         "libcutils",
@@ -42,6 +44,7 @@ cc_defaults {
     // depend on them being installed, and neither does the unit test, which
     // runs outside of the APEX.
     static_libs: [
+        "android.frameworks.sensorservice-V1-ndk",
         "android.hardware.camera.common-V1-ndk",
         "android.hardware.camera.common-helper",
         "android.hardware.camera.device-V4-ndk",
@@ -49,8 +52,10 @@ cc_defaults {
         "android.hardware.camera.provider-V4-ndk",
         "android.hardware.common-V2-ndk",
         "android.hardware.common.fmq-V1-ndk",
+        "android.hardware.sensors-V3-ndk",
         "libcamera_mainline_neven",
     ],
+    header_libs: ["libdrm_headers"],
 }
 
 // Everything but main(), shared by the service and the unit tests.
@@ -103,6 +108,8 @@ cc_library_static {
         "session/RequestSettings.cpp",
         "session/SessionLens.cpp",
         "session/StandbyLens.cpp",
+        "stab/GlWarper.cpp",
+        "stab/GyroSource.cpp",
         "stab/GyroTrack.cpp",
         "stab/Stabilizer.cpp",
         "utils/Metadata.cpp",

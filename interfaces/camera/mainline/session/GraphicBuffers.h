@@ -32,6 +32,12 @@ class GraphicBuffers {
     // CPU writes.
     virtual std::optional<RgbaDestination> Lock(buffer_handle_t buffer, Size size) = 0;
     virtual void Unlock(buffer_handle_t buffer) = 0;
+
+    // How a YUV 4:2:0 buffer of `size` lies in memory, for access by other
+    // hardware. nullopt when that is not possible.
+    virtual std::optional<DmaBufYuv> Describe(buffer_handle_t /*buffer*/, Size /*size*/) {
+        return std::nullopt;
+    }
 };
 
 // The real thing, backed by the device's gralloc mapper.

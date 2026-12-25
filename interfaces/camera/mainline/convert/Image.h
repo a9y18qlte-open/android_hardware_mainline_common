@@ -99,6 +99,19 @@ struct YuvDestination {
     int32_t c_step = 1;
 };
 
+// A semi-planar YUV 4:2:0 image in a dma-buf, without tiling or compression.
+struct DmaBufYuv {
+    // Belongs to whoever described the buffer.
+    int fd = -1;
+    Size size;
+    int32_t y_offset = 0;
+    int32_t y_stride = 0;
+    int32_t c_offset = 0;
+    int32_t c_stride = 0;
+    // NV21 rather than NV12.
+    bool cr_first = false;
+};
+
 // Where to write an RGBA 8888 output (bytes R, G, B, A in memory).
 struct RgbaDestination {
     uint8_t* data = nullptr;
