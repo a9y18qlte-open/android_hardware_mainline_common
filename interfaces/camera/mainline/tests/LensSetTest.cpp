@@ -25,7 +25,8 @@ using metadata::RequestAvailableDynamicRangeProfilesMap;
 
 std::shared_ptr<const CameraDescription> Camera(const std::string& name, Size size,
                                                 const std::string& optics,
-                                                const std::string& more = "") {
+                                                const std::string& more = "",
+                                                std::vector<FrameSize> fast = {}) {
     TemporaryFile tuning;
     ::android::base::WriteStringToFile("lens " + optics + "\n" + more, tuning.path);
     CameraCandidate candidate;
@@ -34,6 +35,12 @@ std::shared_ptr<const CameraDescription> Camera(const std::string& name, Size si
     FormatDescription raw;
     raw.fourcc = V4L2_PIX_FMT_SRGGB10P;
     raw.sizes = {{static_cast<uint32_t>(size.width), static_cast<uint32_t>(size.height), {{1, 30}}}};
+    if (!fast.empty()) {
+        raw.sizes.insert(raw.sizes.end(), fast.begin(), fast.end());
+        auto pipeline = std::make_shared<MediaPipeline>();
+        pipeline->isp_paths.emplace_back();
+        candidate.pipeline = pipeline;
+    }
     candidate.formats = {raw};
     candidate.internal = true;
     candidate.properties.tuning = tuning.path;
@@ -204,6 +211,34 @@ TEST(LensSetTest, LogicalDescription) {
     settings.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, 0.7f);
     EXPECT_EQ(ParseSettings(settings, *logical).result_zoom_ratio, 0.7f);
     EXPECT_EQ(ParseSettings(settings, *(*lenses)[1].description).result_zoom_ratio, 1.0f);
+}
+
+TEST(LensSetTest, OnlyFrameRatesOfAllLenses) {
+    const auto main = Camera("main", {4000, 3000}, "4 1.7 53.1301", "",
+                             {{2880, 1620, {{1, 60}}}, {1920, 1080, {{1, 120}}}});
+    ASSERT_NE(main, nullptr);
+    EXPECT_EQ(main->fps_ranges().back()[1], 60);
+    EXPECT_FALSE(main->high_speed_outputs().empty());
+    const auto lenses =
+            LensSet::Create({{"0", main}, {"2", Camera("wide", {3200, 2400}, "2 2.4 90")}});
+    ASSERT_NE(lenses, nullptr);
+    const auto logical = CameraDescription::CreateLogical(lenses);
+    ASSERT_NE(logical, nullptr);
+    EXPECT_EQ(logical->fps_ranges().back()[1], 30);
+    EXPECT_TRUE(logical->high_speed_outputs().empty());
+    const Metadata& m = logical->characteristics();
+    EXPECT_FALSE(m.Has(ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS));
+    for (const int32_t rate : m.GetI32s(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)) {
+        EXPECT_LE(rate, 30);
+    }
+    const auto durations = m.Find(ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS);
+    ASSERT_TRUE(durations.has_value());
+    for (size_t i = 3; i < durations->count; i += 4) {
+        EXPECT_GE(durations->data.i64[i], 33'333'333);
+    }
+    // The main camera itself keeps them.
+    EXPECT_TRUE(main->characteristics().Has(
+            ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS));
 }
 
 TEST(LensSetTest, PlansStreamsOfSingleLenses) {

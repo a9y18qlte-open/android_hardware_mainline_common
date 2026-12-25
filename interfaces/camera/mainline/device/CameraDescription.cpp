@@ -7,6 +7,7 @@
 
 #include "device/CameraDescription.h"
 
+#include <iterator>
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -154,9 +155,36 @@ std::shared_ptr<const CameraDescription> CameraDescription::CreateLogical(
     // Every sensor starts its frames when it likes.
     m.SetU8(ANDROID_LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE,
             ANDROID_LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE_APPROXIMATE);
+
+    // Zooming may change the lens at any time: no faster than all of them can.
+    int32_t max_rate = INT32_MAX;
+    for (const auto& lens : lenses->lenses()) {
+        max_rate = std::min(max_rate, lens.description->fps_ranges().back()[1]);
+    }
+    auto& ranges = description->fps_ranges_;
+    ranges.erase(std::remove_if(ranges.begin(), ranges.end(),
+                                [&](const auto& range) { return range[1] > max_rate; }),
+                 ranges.end());
+    std::vector<int32_t> fps_ranges;
+    for (const auto& range : ranges) fps_ranges.insert(fps_ranges.end(), range.begin(), range.end());
+    m.Set(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, fps_ranges);
+    if (const auto entry = m.Find(ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS)) {
+        std::vector<int64_t> durations(entry->data.i64, entry->data.i64 + entry->count);
+        for (size_t i = 3; i < durations.size(); i += 4) {
+            durations[i] = std::max<int64_t>(durations[i], 1'000'000'000LL / max_rate);
+        }
+        m.Set(ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS, durations);
+    }
+    description->high_speed_outputs_.clear();
+    m.Erase(ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS);
+
     std::vector<uint8_t> capabilities;
     if (const auto entry = m.Find(ANDROID_REQUEST_AVAILABLE_CAPABILITIES)) {
-        capabilities.assign(entry->data.u8, entry->data.u8 + entry->count);
+        std::copy_if(entry->data.u8, entry->data.u8 + entry->count, std::back_inserter(capabilities),
+                     [](uint8_t capability) {
+                         return capability !=
+                                ANDROID_REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO;
+                     });
     }
     capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA);
     m.Set(ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
