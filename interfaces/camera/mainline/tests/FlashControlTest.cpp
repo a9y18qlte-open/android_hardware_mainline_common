@@ -160,6 +160,38 @@ TEST(FlashControlTest, AutoFlash) {
     EXPECT_FALSE(control.WantsBrightness(Settings(mode)));
 }
 
+TEST(FlashControlTest, AutoFlashByExposure) {
+    FlashControl control(true);
+    const uint8_t mode = ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH;
+    const auto dark = [&] { return control.Begin(Still(mode), 0).lit; };
+    control.SetExposure(20'000'000, 140);
+    EXPECT_FALSE(dark());
+    control.SetExposure(33'000'000, 700);
+    EXPECT_FALSE(dark());
+    control.SetExposure(66'000'000, 800);
+    EXPECT_TRUE(dark());
+    // Does not flip at the limit.
+    control.SetExposure(33'000'000, 700);
+    EXPECT_TRUE(dark());
+    control.SetExposure(33'000'000, 300);
+    EXPECT_FALSE(dark());
+}
+
+TEST(FlashControlTest, RedEye) {
+    FlashControl control(true);
+    const uint8_t mode = ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE;
+    EXPECT_FALSE(control.Begin(Still(mode), 0).lit);
+    control.SetBrightness(10);
+    auto plan = control.Begin(Trigger(mode, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_START), 0);
+    EXPECT_TRUE(plan.lit);
+    plan = control.Begin(Settings(mode), FlashControl::kPrecaptureNs);
+    EXPECT_EQ(plan.ae_state, ANDROID_CONTROL_AE_STATE_PRECAPTURE);
+    plan = control.Begin(Still(mode), 2 * FlashControl::kPrecaptureNs);
+    EXPECT_TRUE(plan.lit);
+    EXPECT_FALSE(plan.keep_lit);
+    EXPECT_EQ(plan.not_before_ns, FlashControl::kRedEyeNs);
+}
+
 TEST(FlashControlTest, Searching) {
     for (const bool flash : {false, true}) {
         FlashControl control(flash);

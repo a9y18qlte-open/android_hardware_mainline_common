@@ -241,7 +241,7 @@ Everything is derived from what the capture node offers:
   The effects `MONO`, `NEGATIVE`, `SOLARIZE`, `SEPIA`, `POSTERIZE` and `AQUA`
   come with it.
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
-  the AE modes `ON_AUTO_FLASH` and `ON_ALWAYS_FLASH`, and
+  the AE modes `ON_AUTO_FLASH`, `ON_ALWAYS_FLASH` and `ON_AUTO_FLASH_REDEYE`, and
   torch strength levels when the LEDs have more than one.
 * V4L2 does not describe optics. By default, focal length, aperture and
   physical sensor size are nominal values of a typical webcam (3.6 mm wide
@@ -407,11 +407,14 @@ disables the LED's sysfs interface.
   are reported to the framework.
 * `FLASH_MODE_TORCH` lights the LEDs at full torch brightness while requested,
   `FLASH_MODE_SINGLE` fires the flash for the request's frame. With
-  `AE_MODE_ON_ALWAYS_FLASH` and `ON_AUTO_FLASH` still captures fire it: always,
-  or when the preview is dark (mean luma below 60 of 255). `AE_STATE` is
+  `AE_MODE_ON_ALWAYS_FLASH`, `ON_AUTO_FLASH` and `ON_AUTO_FLASH_REDEYE` still
+  captures fire it: always, or when the scene is dark. `AE_STATE` is
   `FLASH_REQUIRED` while it is.
+* Dark means that the software ISP's exposure (seconds x ISO) went above
+  800/30, until it falls below half of that; for cameras without it, a mean
+  luma below 60 of 255.
 * A precapture trigger lights the LEDs ahead at torch brightness (pre-flash,
-  `AE_STATE_PRECAPTURE` for 500 ms), so that auto exposure
+  `AE_STATE_PRECAPTURE` for 500 ms, 1 s against red eyes), so that auto exposure
   adapts; they stay lit up to 3 s waiting for the still capture.
 * LED flash class devices with a writable `flash_brightness`, `flash_timeout`
   and `flash_strobe` fire at their full flash current when the camera has a raw

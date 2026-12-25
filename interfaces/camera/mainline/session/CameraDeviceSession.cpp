@@ -565,8 +565,16 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         return;
     }
     const int64_t timestamp = *captured;
+    const ExposureState& exposed = capture_.exposure();
     if (!strobe && HasCurrentLight()) (flash_lit_ ? lit_ : unlit_) = capture_.measurement();
-    if (!raw_only && flash_control_.WantsBrightness(parsed)) {
+    if (exposed.valid && exposed.exposure_time_ns.has_value() && exposed.sensitivity.has_value()) {
+        if (flash_control_.WantsBrightness(parsed) && exposed.ae_settled && HasCurrentLight()) {
+            flash_control_.SetExposure(
+                    *exposed.exposure_time_ns,
+                    *exposed.sensitivity * exposed.post_raw_sensitivity_boost / 100.0 /
+                            std::exp2(parsed.ae_compensation * 0.5));
+        }
+    } else if (!raw_only && flash_control_.WantsBrightness(parsed)) {
         flash_control_.SetBrightness(MeanLuma(frame_));
     }
 

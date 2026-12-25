@@ -190,6 +190,7 @@ void CameraDescription::BuildCharacteristics() {
     if (has_flash()) {
         ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH);
         ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+        ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE);
     }
     if (has_isp()) {
         post_raw_boost_range_ = {100, 800};

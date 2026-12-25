@@ -9,9 +9,19 @@
 
 namespace aidl::android::hardware::camera::mainline {
 
-void FlashControl::UpdatePrecapture(int64_t since_trigger_ns, bool ae_settled) {
+namespace {
+
+bool IsAutoFlash(uint8_t ae_mode) {
+    return ae_mode == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH ||
+           ae_mode == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE;
+}
+
+}  // namespace
+
+void FlashControl::UpdatePrecapture(int64_t since_trigger_ns, bool ae_settled,
+                                    bool red_eye) {
     if (precapture_ != Precapture::kRunning) return;
-    const int64_t shortest_ns = preflash_ ? kPrecaptureNs : 1;
+    const int64_t shortest_ns = !preflash_ ? 1 : red_eye ? kRedEyeNs : kPrecaptureNs;
     if ((ae_settled && since_trigger_ns >= shortest_ns) || since_trigger_ns >= kMaxPrecaptureNs) {
         precapture_ = Precapture::kDone;
     }
@@ -30,7 +40,8 @@ uint8_t FlashControl::AeState(const RequestSettings& settings, bool ae_settled,
 FlashControl::Plan FlashControl::Begin(const RequestSettings& settings, int64_t now_ns,
                                        bool ae_settled) {
     Plan plan;
-    const bool auto_flash = settings.ae_mode == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH;
+    const bool auto_flash = IsAutoFlash(settings.ae_mode);
+    const bool red_eye = settings.ae_mode == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE;
     const bool flash_ae = auto_flash || settings.ae_mode == ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH;
     const bool needs_flash = available_ && flash_ae && (!auto_flash || dark_);
 
@@ -48,7 +59,7 @@ FlashControl::Plan FlashControl::Begin(const RequestSettings& settings, int64_t 
             break;
     }
     const int64_t since_trigger = now_ns - precapture_start_ns_;
-    UpdatePrecapture(since_trigger, ae_settled);
+    UpdatePrecapture(since_trigger, ae_settled, red_eye);
     if (!available_) {
         plan.ae_state = AeState(settings, ae_settled, false);
         plan.flash_state = ANDROID_FLASH_STATE_UNAVAILABLE;
@@ -82,14 +93,14 @@ FlashControl::Plan FlashControl::Begin(const RequestSettings& settings, int64_t 
     if (lit && !lit_) lit_since_ns_ = now_ns;
     lit_ = lit;
     plan.lit = lit;
-    plan.not_before_ns = wait ? lit_since_ns_ + kSettleNs : 0;
+    plan.not_before_ns = wait ? lit_since_ns_ + (red_eye ? kRedEyeNs : kSettleNs) : 0;
     plan.flash_state = lit ? ANDROID_FLASH_STATE_FIRED : ANDROID_FLASH_STATE_READY;
     plan.ae_state = AeState(settings, ae_settled, auto_flash && dark_ && !lit);
     return plan;
 }
 
 bool FlashControl::WantsBrightness(const RequestSettings& settings) const {
-    return available_ && !lit_ && settings.ae_mode == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH;
+    return available_ && !lit_ && IsAutoFlash(settings.ae_mode);
 }
 
 }  // namespace aidl::android::hardware::camera::mainline

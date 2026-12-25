@@ -173,7 +173,8 @@ TEST(CameraDescriptionTest, Flash) {
     EXPECT_EQ(
             U8s(m, ANDROID_CONTROL_AE_AVAILABLE_MODES),
             (std::vector<uint8_t>{ANDROID_CONTROL_AE_MODE_ON, ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH,
-                                  ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH}));
+                                  ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH,
+                                  ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE}));
 
     // A single level: no strength control.
     auto single = CameraDescription::Create(Webcam(true, Facing::kBack, 90), 1);
