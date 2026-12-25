@@ -493,6 +493,29 @@ TEST_F(HardwareIspTest, StartsAgain) {
     stream->Stop();
 }
 
+TEST_F(HardwareIspTest, ResyncsWhenAhead) {
+    // Hardware ISP starts one frame ahead of raw (ts 1.033s vs 1.000s).
+    // Capture() prefetches one frame in the background whose synthetic 1 s
+    // timestamp is older than CLOCK_MONOTONIC, so every other raw sequence is
+    // discarded while the ISP stays locked onto the matching sequence.
+    image_->frames = {std::vector<uint8_t>(32 * 24 * 3 / 2, 77),
+                      std::vector<uint8_t>(32 * 24 * 3 / 2, 88),
+                      std::vector<uint8_t>(32 * 24 * 3 / 2, 99)};
+    image_->dequeued = 1;
+    auto stream = Stream();
+    I420Image image;
+    ASSERT_TRUE(stream->Prepare(Settings()).ok());
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_NE(image.y()[0], 77);
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_EQ(image.y()[0], 88);
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_EQ(image.y()[0], 99);
+    stream->Stop();
+    EXPECT_EQ(image_->dequeued, raw_->dequeued);
+    EXPECT_TRUE(LinkEnabled(csid_ispif1_));
+}
+
 TEST_F(HardwareIspTest, FallsBack) {
     image_->dequeue_error = ETIMEDOUT;
     auto stream = Stream();

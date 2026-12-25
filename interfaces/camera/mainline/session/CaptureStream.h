@@ -198,8 +198,9 @@ class CaptureStream {
     // Sets up the hardware ISP if it can serve the current mode.
     void ConfigureHardwareIsp();
     void DropHardwareIsp();
+    enum class HardwareImage { kOk, kAhead, kFailed };
     // The hardware ISP's image of the raw frame of that time.
-    bool ReadHardwareImage(int64_t frame_ns, I420Image* image);
+    HardwareImage ReadHardwareImage(int64_t frame_ns, I420Image* image);
     // Gives back the images the hardware ISP has made.
     void SkipHardwareImages();
     // Duration of a line and of the frames as they are now, 0 if unknown.
@@ -233,6 +234,7 @@ class CaptureStream {
     // Images are taken from it (not for still captures).
     bool hardware_images_ = false;
     int hardware_failures_ = 0;
+    std::optional<CapturedFrame> pending_isp_frame_;
     // Of the last frame measured, for the images of the hardware ISP.
     LowBitStats low_bits_;
     Isp3A isp_3a_;

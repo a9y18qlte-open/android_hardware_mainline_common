@@ -251,6 +251,7 @@ void CaptureStream::ConfigureHardwareIsp() {
 
 void CaptureStream::DropHardwareIsp() {
     if (!hardware_isp_.has_value()) return;
+    pending_isp_frame_.reset();
     pipeline_->isp_device()->StopStreaming();
     pipeline_->DisableIsp();
     hardware_isp_.reset();
@@ -293,37 +294,58 @@ Result<void> CaptureStream::StartStreaming() {
 void CaptureStream::StopStreaming() {
     if (raw_) isp_3a_.ResetFrameLength();
     settled_after_ns_ = 0;
+    pending_isp_frame_.reset();
     device_->StopStreaming();
     if (hardware_isp_.has_value()) pipeline_->isp_device()->StopStreaming();
 }
 
-bool CaptureStream::ReadHardwareImage(int64_t frame_ns, I420Image* image) {
+CaptureStream::HardwareImage CaptureStream::ReadHardwareImage(int64_t frame_ns, I420Image* image) {
     VideoDevice* device = pipeline_->isp_device();
     const int64_t interval_ns = FrameNs();
     const auto timeout = std::max(std::chrono::milliseconds(100),
                                   std::chrono::milliseconds(2 * interval_ns / 1'000'000));
     const size_t attempts = kCaptureBuffers + Backlog() + frame_step_;
     for (size_t attempt = 0; attempt < attempts; ++attempt) {
-        auto frame = device->DequeueFrame(timeout);
-        if (!frame.ok()) {
-            LOG(WARNING) << frame.error().message();
-            return false;
+        std::optional<CapturedFrame> frame = std::exchange(pending_isp_frame_, std::nullopt);
+        if (!frame.has_value()) {
+            auto dequeued = device->DequeueFrame(timeout);
+            if (!dequeued.ok()) {
+                LOG(WARNING) << dequeued.error().message();
+                return HardwareImage::kFailed;
+            }
+            frame = std::move(*dequeued);
         }
         const bool older = frame_ns > 0 && frame->timestamp_ns > 0 &&
                            frame->timestamp_ns < frame_ns - interval_ns / 2;
+        const bool newer = frame_ns > 0 && frame->timestamp_ns > 0 &&
+                           frame->timestamp_ns > frame_ns + interval_ns / 2;
+        if (newer) {
+            LOG(WARNING) << device->Info().name << ": hardware ISP frame is "
+                         << (frame->timestamp_ns - frame_ns) / 1'000'000
+                         << " ms ahead of the raw frame";
+            pending_isp_frame_ = std::move(frame);
+            return HardwareImage::kAhead;
+        }
         const bool converted =
                 !older && ConvertToI420(pipeline_->isp_format(), *frame, image);
         if (auto queued = device->QueueFrame(frame->index); !queued.ok()) {
             LOG(WARNING) << queued.error().message();
         }
-        if (!older) return converted;
+        if (!older) return converted ? HardwareImage::kOk : HardwareImage::kFailed;
     }
-    return false;
+    return HardwareImage::kFailed;
 }
 
 void CaptureStream::SkipHardwareImages() {
     if (!hardware_isp_.has_value()) return;
     VideoDevice* device = pipeline_->isp_device();
+    if (pending_isp_frame_.has_value()) {
+        if (auto queued = device->QueueFrame(pending_isp_frame_->index); !queued.ok()) {
+            LOG(WARNING) << queued.error().message();
+        }
+        pending_isp_frame_.reset();
+        return;
+    }
     if (auto frame = device->DequeueFrame(std::chrono::milliseconds(0)); frame.ok()) {
         if (auto queued = device->QueueFrame(frame->index); !queued.ok()) {
             LOG(WARNING) << queued.error().message();
@@ -839,16 +861,16 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         bool converted = false;
         bool measured_frame = false;
         if (hardware_images_ && !roi.has_value() && image != nullptr) {
-            converted = ReadHardwareImage(frame->timestamp_ns, image);
-            hardware_failures_ = converted ? 0 : hardware_failures_ + 1;
+            const HardwareImage hw = ReadHardwareImage(frame->timestamp_ns, image);
+            converted = hw == HardwareImage::kOk;
+            hardware_failures_ = hw == HardwareImage::kFailed ? hardware_failures_ + 1 : 0;
             if (hardware_failures_ >= kMaxHardwareFailures) {
                 LOG(ERROR) << "the hardware ISP delivers no images, using the software ISP";
                 hardware_images_ = false;
                 DropHardwareIsp();
             }
-            if (!skip_measuring) {
-                converted = converted &&
-                            isp_.Analyze(*format_, *frame, isp_3a_.params(), &low_bits_);
+            if (converted && !skip_measuring) {
+                converted = isp_.Analyze(*format_, *frame, isp_3a_.params(), &low_bits_);
                 measured_frame = converted;
             }
             if (converted) {
