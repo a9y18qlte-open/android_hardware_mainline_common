@@ -90,6 +90,11 @@ struct IspLook {
     bool denoise = true;
     bool sharpen = true;
     HotPixelMode hot_pixel = HotPixelMode::kOff;
+    // Multipliers for white balance gains (red, blue) and saturation, and
+    // contrast offset added to the tuning curve.
+    std::array<float, 2> wb_scale = {1.0f, 1.0f};
+    float saturation_scale = 1.0f;
+    float contrast_delta = 0.0f;
 
     bool operator==(const IspLook&) const = default;
 };

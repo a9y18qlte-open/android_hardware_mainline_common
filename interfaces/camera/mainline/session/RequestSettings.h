@@ -71,6 +71,13 @@ struct RequestSettings {
     // Report faces, and let them decide what to expose for and focus on.
     bool face_detection = false;
     bool face_priority = false;
+    // Active scene mode when CONTROL_MODE_USE_SCENE_MODE is selected.
+    uint8_t scene_mode = 0;
+    double scene_ev_bias = 0.0;
+    std::optional<int64_t> scene_max_exposure_ns;
+    bool scene_low_light_boost = false;
+    double scene_shadow_lift_scale = 1.0;
+    bool scene_force_burst = false;
     // The video and preview images have to be stabilised, of which less than the
     // field of view is shown then.
     bool stabilize = false;

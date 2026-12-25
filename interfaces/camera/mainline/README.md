@@ -326,6 +326,26 @@ Everything is derived from what the capture node offers:
   hot pixel correction (`OFF`, `FAST`, `HIGH_QUALITY`).
   The effects `MONO`, `NEGATIVE`, `SOLARIZE`, `SEPIA`, `POSTERIZE` and `AQUA`
   come with it.
+* Scene modes (`CONTROL_MODE_USE_SCENE_MODE`) for raw Bayer sensors: `ACTION`
+  (when the sensor has exposure controls; caps AE exposure at 8 ms with extra
+  gain headroom), `PORTRAIT` (face-priority AE/AF when face detection is on,
+  gentler contrast and saturation), `LANDSCAPE` (infinity focus on focusing
+  lenses, higher contrast and saturation), `NIGHT` (allows 15 fps long
+  exposure, stronger shadow lift, extra gain headroom and multi-frame still
+  merging), `HDR` (-0.5 EV highlight protection, stronger shadow lift and
+  multi-frame still merging), `SUNSET` (warm white balance bias, -0.33 EV,
+  higher saturation) and `CANDLELIGHT` (warmer white balance bias, -0.25 EV,
+  stronger shadow lift). `FACE_PRIORITY` keeps the request's AE/AWB/AF modes;
+  the other scene modes override them to automatic (except `LANDSCAPE`, which
+  forces `AF_MODE_OFF` at infinity on focusing lenses). `CONTROL_MODE_AUTO` and
+  `OFF` ignore the scene mode.
+* `BURST_CAPTURE`, finite `SYNC_MAX_LATENCY` / `PER_FRAME_CONTROL`,
+  `ULTRA_HIGH_RESOLUTION_SENSOR` and hardware level `FULL` are not advertised:
+  full-size YUV capture on 24 MP IMX576 runs through the CPU ISP (~1.7 fps),
+  exposure stepping is not request-synchronized to SOF (`SensorHistory` tracks
+  actual exposure with ~2-frame lag), and offering binned `RAW16` alongside
+  full size would require shrinking default `ACTIVE_ARRAY_SIZE` and moving 24 MP
+  outputs behind `MAXIMUM_RESOLUTION`.
 * Video stabilisation, see [there](#video-stabilisation).
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
   the AE modes `ON_AUTO_FLASH`, `ON_ALWAYS_FLASH` and `ON_AUTO_FLASH_REDEYE`, and
@@ -491,7 +511,8 @@ Black level, white balance and digital gain, lens shading, colour correction,
 tone curve and saturation come from the same tuning file. The VFE does no
 sharpening, denoising or hot pixel correction, and has one tone curve for all colours: still
 captures with `HIGH_QUALITY` noise reduction, edge enhancement or hot pixel correction and requests
-with different curves take the software ISP. It only sees the upper 8 of the sensor's 10 bits,
+with different curves take the software ISP. Scene mode white balance, contrast and saturation biases
+apply in both paths. It only sees the upper 8 of the sensor's 10 bits,
 which tints dark areas without enough noise to hide the steps, so the HAL
 measures the lost bits in the raw frames and corrects the colours with them.
 

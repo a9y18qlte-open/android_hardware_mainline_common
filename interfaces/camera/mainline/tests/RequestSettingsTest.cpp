@@ -402,6 +402,132 @@ TEST(ParseSettingsTest, ManualExposureAndBoost) {
               ANDROID_CONTROL_AE_STATE_INACTIVE);
 }
 
+TEST(ParseSettingsTest, SceneModes) {
+    const std::string path = "/tmp/request_settings_scene_test.tuning";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << "black_level 64\nccm 1.5 -0.5 0 0 1 0 0 -0.5 1.5\n"
+            << "awb_locus 0.4703 0.572 1.2057 0.2243\n"
+            << "lsc_grid 2 2\nlsc_r 1 2 1 2\nlsc_gr 1 2 1 2\nlsc_gb 1 2 1 2\nlsc_b 1 2 1 2\n";
+    }
+    CameraCandidate candidate;
+    candidate.key = "/sys/devices/isp";
+    FormatDescription format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG10P;
+    format.sizes = {{2880, 2154, {{1, 30}}}};
+    candidate.formats = {format};
+    candidate.internal = true;
+    candidate.face_detection = true;
+    candidate.properties.tuning = path;
+    auto pipeline = std::make_shared<MediaPipeline>();
+    pipeline->lens_subdev = "/dev/v4l-subdev1";
+    candidate.pipeline = pipeline;
+    candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
+            .exposure = {4, 3000, 1, 100},
+            .gain = {32, 512, 1, 32},
+            .line_ns = 15'000,
+    };
+    auto isp = CameraDescription::Create(candidate);
+    std::remove(path.c_str());
+    ASSERT_NE(isp, nullptr);
+
+    const auto make = [](uint8_t control, uint8_t scene) {
+        Metadata s;
+        s.SetU8(ANDROID_CONTROL_MODE, control);
+        s.SetU8(ANDROID_CONTROL_SCENE_MODE, scene);
+        s.SetU8(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_OFF);
+        s.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_OFF);
+        s.SetU8(ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_MODE_MACRO);
+        s.SetI64(ANDROID_SENSOR_FRAME_DURATION, 50'000'000);
+        s.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, std::vector<int32_t>{30, 30});
+        return s;
+    };
+
+    // AUTO and OFF ignore scene modes completely.
+    const RequestSettings auto_ignored =
+            ParseSettings(make(ANDROID_CONTROL_MODE_AUTO, ANDROID_CONTROL_SCENE_MODE_NIGHT), *isp);
+    EXPECT_EQ(auto_ignored.scene_mode, ANDROID_CONTROL_SCENE_MODE_DISABLED);
+    EXPECT_EQ(auto_ignored.ae_mode, ANDROID_CONTROL_AE_MODE_OFF);
+    EXPECT_DOUBLE_EQ(auto_ignored.scene_shadow_lift_scale, 1.0);
+    EXPECT_FALSE(auto_ignored.scene_force_burst);
+    const RequestSettings off_ignored =
+            ParseSettings(make(ANDROID_CONTROL_MODE_OFF, ANDROID_CONTROL_SCENE_MODE_SUNSET), *isp);
+    EXPECT_EQ(off_ignored.ae_mode, ANDROID_CONTROL_AE_MODE_OFF);
+    EXPECT_EQ(off_ignored.awb_mode, ANDROID_CONTROL_AWB_MODE_OFF);
+    EXPECT_FLOAT_EQ(off_ignored.look.wb_scale[0], 1.0f);
+
+    // FACE_PRIORITY does not override AE/AWB/AF modes.
+    const RequestSettings face = ParseSettings(
+            make(ANDROID_CONTROL_MODE_USE_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY),
+            *isp);
+    EXPECT_TRUE(face.face_priority);
+    EXPECT_EQ(face.ae_mode, ANDROID_CONTROL_AE_MODE_OFF);
+    EXPECT_EQ(face.af_mode, ANDROID_CONTROL_AF_MODE_MACRO);
+
+    // ACTION caps exposure time and enables low-light gain headroom.
+    const Metadata action_req =
+            make(ANDROID_CONTROL_MODE_USE_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_ACTION);
+    const RequestSettings action = ParseSettings(action_req, *isp);
+    EXPECT_EQ(action.ae_mode, ANDROID_CONTROL_AE_MODE_ON);
+    EXPECT_EQ(action.awb_mode, ANDROID_CONTROL_AWB_MODE_AUTO);
+    EXPECT_EQ(action.af_mode, ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+    EXPECT_FALSE(action.frame_duration_ns.has_value());
+    EXPECT_EQ(action.scene_max_exposure_ns, 8'000'000);
+    EXPECT_TRUE(action.scene_low_light_boost);
+    const Metadata action_res = BuildResult(action_req, action, 1, 1);
+    EXPECT_EQ(action_res.GetU8(ANDROID_CONTROL_AE_MODE), ANDROID_CONTROL_AE_MODE_ON);
+    EXPECT_EQ(action_res.GetU8(ANDROID_CONTROL_AWB_MODE), ANDROID_CONTROL_AWB_MODE_AUTO);
+    EXPECT_EQ(action_res.GetU8(ANDROID_CONTROL_AF_MODE), ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+
+    // PORTRAIT enables face priority with gentler contrast and saturation.
+    const RequestSettings portrait = ParseSettings(
+            make(ANDROID_CONTROL_MODE_USE_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_PORTRAIT), *isp);
+    EXPECT_TRUE(portrait.face_priority);
+    EXPECT_LT(portrait.look.contrast_delta, 0.0f);
+    EXPECT_LT(portrait.look.saturation_scale, 1.0f);
+
+    // LANDSCAPE forces infinity focus and crisp saturation/contrast.
+    const Metadata land_req =
+            make(ANDROID_CONTROL_MODE_USE_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_LANDSCAPE);
+    const RequestSettings land = ParseSettings(land_req, *isp);
+    EXPECT_EQ(land.af_mode, ANDROID_CONTROL_AF_MODE_OFF);
+    EXPECT_FLOAT_EQ(land.focus_distance, 0.0f);
+    EXPECT_GT(land.look.saturation_scale, 1.0f);
+    EXPECT_GT(land.look.contrast_delta, 0.0f);
+    EXPECT_FLOAT_EQ(BuildResult(land_req, land, 1, 1).GetFloat(ANDROID_LENS_FOCUS_DISTANCE)
+                            .value_or(-1.0f),
+                    0.0f);
+
+    // NIGHT allows 15 fps long exposure, lifts shadows, and forces multi-frame still merge.
+    const RequestSettings night = ParseSettings(
+            make(ANDROID_CONTROL_MODE_USE_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_NIGHT), *isp);
+    EXPECT_EQ(night.min_frame_rate, 15);
+    EXPECT_TRUE(night.scene_low_light_boost);
+    EXPECT_GT(night.scene_shadow_lift_scale, 1.0);
+    EXPECT_TRUE(night.scene_force_burst);
+
+    // HDR protects highlights (-EV), lifts shadows, and merges stills.
+    const RequestSettings hdr = ParseSettings(
+            make(ANDROID_CONTROL_MODE_USE_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_HDR), *isp);
+    EXPECT_LT(hdr.scene_ev_bias, 0.0);
+    EXPECT_GT(hdr.scene_shadow_lift_scale, 1.5);
+    EXPECT_TRUE(hdr.scene_force_burst);
+
+    // SUNSET and CANDLELIGHT apply warm white-balance biases.
+    const RequestSettings sunset = ParseSettings(
+            make(ANDROID_CONTROL_MODE_USE_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_SUNSET), *isp);
+    EXPECT_GT(sunset.look.wb_scale[0], 1.0f);
+    EXPECT_LT(sunset.look.wb_scale[1], 1.0f);
+    EXPECT_GT(sunset.look.saturation_scale, 1.0f);
+    const RequestSettings candle = ParseSettings(
+            make(ANDROID_CONTROL_MODE_USE_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_CANDLELIGHT),
+            *isp);
+    EXPECT_GT(candle.look.wb_scale[0], sunset.look.wb_scale[0]);
+    EXPECT_LT(candle.look.wb_scale[1], sunset.look.wb_scale[1]);
+    EXPECT_GT(candle.scene_shadow_lift_scale, 1.0);
+}
+
 TEST(ToCaptureCoordinatesTest, FieldOfView) {
     const FieldOfView field = {0.0, 0.125, 1.0, 0.75};
     // More than the frame shows.

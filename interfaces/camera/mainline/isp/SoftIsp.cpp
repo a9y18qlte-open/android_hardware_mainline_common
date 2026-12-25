@@ -556,6 +556,8 @@ void SoftIsp::BuildColor(const IspLook& look) {
             ccm_[i] = static_cast<int32_t>(std::lround((*ccm)[i] * (1 << kCcmShift)));
         }
     }
+    const double contrast = std::clamp(
+            static_cast<double>(tuning_.contrast) + look.contrast_delta, 0.0, 1.0);
     for (int channel = 0; channel < 3; ++channel) {
         const auto& curve = look.curves[channel];
         const auto same = std::find(look.curves.begin(), look.curves.begin() + channel, curve);
@@ -568,14 +570,15 @@ void SoftIsp::BuildColor(const IspLook& look) {
         tone.resize(kLinearMax + 1);
         for (int i = 0; i <= kLinearMax; ++i) {
             const double value =
-                    ToneCurve(static_cast<double>(i) / kLinearMax, tuning_.contrast, curve,
-                              curve_lift_);
+                    ToneCurve(static_cast<double>(i) / kLinearMax, contrast, curve, curve_lift_);
             tone[i] = static_cast<uint8_t>(std::clamp(std::lround(255.0 * value), 0L, 255L));
         }
         tones_[channel] = tone.data();
     }
-    const double saturation =
-            tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : kSaturation);
+    const double saturation = std::clamp<double>(
+            tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : kSaturation) *
+                    look.saturation_scale,
+            0.0, 4.0);
     for (int i = 0; i < 256; ++i) {
         chroma_[i] = static_cast<uint8_t>(std::clamp(
                 static_cast<int>(std::lround(128 + (i - 128) * saturation)), 16, 240));
@@ -608,7 +611,8 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
             BuildColor(params.look);
         }
         const double scale = static_cast<double>(kLinearMax) / ((1 << bits_) - 1 - black_);
-        const double gains[4] = {params.red_gain, 1.0, 1.0, params.blue_gain};
+        const double gains[4] = {params.red_gain * params.look.wb_scale[0], 1.0, 1.0,
+                                 params.blue_gain * params.look.wb_scale[1]};
         for (int color = 0; color < 4; ++color) {
             const double total = scale * gains[color] * params.digital_gain;
             gain_[color] = static_cast<uint32_t>(std::lround(total * 256));

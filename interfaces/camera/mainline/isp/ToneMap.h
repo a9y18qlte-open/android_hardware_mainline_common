@@ -28,7 +28,8 @@ double LiftGain(double luminance, double lift);
 // `blue_gain` and `digital_gain` are those of the ISP, `analogue_gain` that of
 // the sensor: noise limits the lift.
 double WantedShadowLift(const IspStats& stats, double red_gain, double blue_gain,
-                        double digital_gain, double analogue_gain, const NoiseModel& noise);
+                        double digital_gain, double analogue_gain, const NoiseModel& noise,
+                        double scale = 1.0);
 
 // How much of a lift the tone curve of the preview and videos may do. The
 // hardware ISP drops the low bits of the samples: without enough noise to hide

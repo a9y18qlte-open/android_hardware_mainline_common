@@ -334,12 +334,6 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
             parsed.frame_duration_ns = std::clamp<int64_t>(*duration, 0, longest);
         }
     }
-    if (description.post_processing().has_value()) {
-        ParsePostProcessing(settings, description, &parsed);
-        ApplyEffect(Mode(settings, ANDROID_CONTROL_EFFECT_MODE, description.characteristics(),
-                         ANDROID_CONTROL_AVAILABLE_EFFECTS, ANDROID_CONTROL_EFFECT_MODE_OFF),
-                    *description.post_processing(), &parsed.look);
-    }
     parsed.flash_mode = settings.GetU8(ANDROID_FLASH_MODE).value_or(ANDROID_FLASH_MODE_OFF);
     parsed.precapture_trigger = settings.GetU8(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER)
                                         .value_or(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE);
@@ -358,11 +352,72 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
                  ANDROID_STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES,
                  ANDROID_STATISTICS_FACE_DETECT_MODE_OFF) !=
             ANDROID_STATISTICS_FACE_DETECT_MODE_OFF;
-    parsed.face_priority =
-            control_mode == ANDROID_CONTROL_MODE_USE_SCENE_MODE &&
-            Mode(settings, ANDROID_CONTROL_SCENE_MODE, description.characteristics(),
-                 ANDROID_CONTROL_AVAILABLE_SCENE_MODES, ANDROID_CONTROL_SCENE_MODE_DISABLED) ==
-                    ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY;
+    parsed.scene_mode = ANDROID_CONTROL_SCENE_MODE_DISABLED;
+    if (control_mode == ANDROID_CONTROL_MODE_USE_SCENE_MODE) {
+        parsed.scene_mode = Mode(settings, ANDROID_CONTROL_SCENE_MODE, description.characteristics(),
+                                 ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
+                                 ANDROID_CONTROL_SCENE_MODE_DISABLED);
+        switch (parsed.scene_mode) {
+            case ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY:
+                parsed.face_priority = description.has_face_detection();
+                break;
+            case ANDROID_CONTROL_SCENE_MODE_ACTION:
+            case ANDROID_CONTROL_SCENE_MODE_PORTRAIT:
+            case ANDROID_CONTROL_SCENE_MODE_LANDSCAPE:
+            case ANDROID_CONTROL_SCENE_MODE_NIGHT:
+            case ANDROID_CONTROL_SCENE_MODE_HDR:
+            case ANDROID_CONTROL_SCENE_MODE_SUNSET:
+            case ANDROID_CONTROL_SCENE_MODE_CANDLELIGHT:
+                parsed.ae_mode = ANDROID_CONTROL_AE_MODE_ON;
+                parsed.awb_mode = ANDROID_CONTROL_AWB_MODE_AUTO;
+                parsed.af_mode = description.has_lens()
+                                         ? (parsed.scene_mode ==
+                                                            ANDROID_CONTROL_SCENE_MODE_LANDSCAPE
+                                                    ? ANDROID_CONTROL_AF_MODE_OFF
+                                                    : ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                         : ANDROID_CONTROL_AF_MODE_OFF;
+                parsed.white_balance.reset();
+                parsed.frame_duration_ns.reset();
+                if (parsed.scene_mode == ANDROID_CONTROL_SCENE_MODE_ACTION) {
+                    parsed.scene_max_exposure_ns = 8'000'000;
+                    parsed.scene_low_light_boost = true;
+                } else if (parsed.scene_mode == ANDROID_CONTROL_SCENE_MODE_PORTRAIT) {
+                    parsed.face_priority = description.has_face_detection();
+                    parsed.look.contrast_delta = -0.10f;
+                    parsed.look.saturation_scale = 0.95f;
+                } else if (parsed.scene_mode == ANDROID_CONTROL_SCENE_MODE_LANDSCAPE) {
+                    parsed.focus_distance = 0.0f;
+                    parsed.look.contrast_delta = 0.08f;
+                    parsed.look.saturation_scale = 1.15f;
+                } else if (parsed.scene_mode == ANDROID_CONTROL_SCENE_MODE_NIGHT) {
+                    parsed.min_frame_rate = std::min(parsed.min_frame_rate, 15);
+                    parsed.scene_low_light_boost = true;
+                    parsed.scene_shadow_lift_scale = 1.5;
+                    parsed.scene_force_burst = true;
+                } else if (parsed.scene_mode == ANDROID_CONTROL_SCENE_MODE_HDR) {
+                    parsed.scene_ev_bias = -0.5;
+                    parsed.scene_shadow_lift_scale = 1.8;
+                    parsed.scene_force_burst = true;
+                } else if (parsed.scene_mode == ANDROID_CONTROL_SCENE_MODE_SUNSET) {
+                    parsed.scene_ev_bias = -0.33;
+                    parsed.look.wb_scale = {1.18f, 0.84f};
+                    parsed.look.saturation_scale = 1.15f;
+                } else if (parsed.scene_mode == ANDROID_CONTROL_SCENE_MODE_CANDLELIGHT) {
+                    parsed.scene_ev_bias = -0.25;
+                    parsed.look.wb_scale = {1.28f, 0.72f};
+                    parsed.scene_shadow_lift_scale = 1.3;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    if (description.post_processing().has_value()) {
+        ParsePostProcessing(settings, description, &parsed);
+        ApplyEffect(Mode(settings, ANDROID_CONTROL_EFFECT_MODE, description.characteristics(),
+                         ANDROID_CONTROL_AVAILABLE_EFFECTS, ANDROID_CONTROL_EFFECT_MODE_OFF),
+                    *description.post_processing(), &parsed.look);
+    }
     parsed.stabilize = description.stabilization().has_value() && high_speed.empty() &&
                        settings.GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE) ==
                                ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON;
@@ -468,6 +523,14 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
     result.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, parsed.result_zoom_ratio);
     result.SetU8(ANDROID_CONTROL_AE_MODE, parsed.ae_mode);
     result.SetU8(ANDROID_CONTROL_AWB_MODE, parsed.awb_mode);
+    if (parsed.scene_mode != ANDROID_CONTROL_SCENE_MODE_DISABLED &&
+        parsed.scene_mode != ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY) {
+        result.SetU8(ANDROID_CONTROL_SCENE_MODE, parsed.scene_mode);
+        result.SetU8(ANDROID_CONTROL_AF_MODE, parsed.af_mode);
+        if (parsed.scene_mode == ANDROID_CONTROL_SCENE_MODE_LANDSCAPE) {
+            result.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, parsed.focus_distance);
+        }
+    }
     result.SetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE,
                  parsed.stabilize ? ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON
                                   : ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF);

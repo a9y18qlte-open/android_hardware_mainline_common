@@ -354,13 +354,26 @@ void CameraDescription::BuildCharacteristics() {
     m.Set(ANDROID_CONTROL_AVAILABLE_EFFECTS, effects);
     std::vector<uint8_t> modes = {ANDROID_CONTROL_MODE_AUTO};
     if (post_processing_.has_value()) modes.push_back(ANDROID_CONTROL_MODE_OFF);
-    if (has_face_detection()) modes.push_back(ANDROID_CONTROL_MODE_USE_SCENE_MODE);
+    if (has_face_detection() || has_isp()) modes.push_back(ANDROID_CONTROL_MODE_USE_SCENE_MODE);
     m.Set(ANDROID_CONTROL_AVAILABLE_MODES, modes);
     // DISABLED is only listed when there is no other one.
-    m.Set(ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
-          has_face_detection()
-                  ? std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY}
-                  : std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_DISABLED});
+    std::vector<uint8_t> scene_modes;
+    if (has_face_detection()) {
+        scene_modes.push_back(ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY);
+    }
+    if (has_isp()) {
+        if (candidate_.sensor_exposure.has_value()) {
+            scene_modes.push_back(ANDROID_CONTROL_SCENE_MODE_ACTION);
+        }
+        scene_modes.insert(scene_modes.end(), {ANDROID_CONTROL_SCENE_MODE_PORTRAIT,
+                                               ANDROID_CONTROL_SCENE_MODE_LANDSCAPE,
+                                               ANDROID_CONTROL_SCENE_MODE_NIGHT,
+                                               ANDROID_CONTROL_SCENE_MODE_HDR,
+                                               ANDROID_CONTROL_SCENE_MODE_SUNSET,
+                                               ANDROID_CONTROL_SCENE_MODE_CANDLELIGHT});
+    }
+    if (scene_modes.empty()) scene_modes.push_back(ANDROID_CONTROL_SCENE_MODE_DISABLED);
+    m.Set(ANDROID_CONTROL_AVAILABLE_SCENE_MODES, scene_modes);
     // The images need a hardware ISP: the software ISP has no time to spare, and
     // less for all of the field of view.
     std::vector<uint8_t> stabilization_modes = {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF};

@@ -399,6 +399,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     if (isp_.scale() != scale) prefetched_.reset();
     still_quality_ = still && raw_ && settings.still_capture && isp_.scale() == SoftIsp::kFull;
     still_burst_ = still_quality_ && !raw && settings.ae_mode != ANDROID_CONTROL_AE_MODE_OFF;
+    force_burst_ = settings.scene_force_burst;
     if (!still) isp_.FinishStills();
 
     const Fraction target = ChooseFrameInterval(mode_.intervals, settings.fps_range[1]);
@@ -588,13 +589,18 @@ SensorHistory::State CaptureStream::SensorState() const {
 
 void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     isp_3a_.SetLocks(settings.ae_lock, settings.awb_lock);
-    isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5);
+    isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5 + settings.scene_ev_bias);
     int32_t longest = 0;
+    int32_t max_exposure = 0;
     double flicker_period = 0.0;
     if (const int64_t line_ns = LineNs(); line_ns > 0) {
         if (settings.min_frame_rate > 0) {
             const int64_t lines = 1'000'000'000LL / settings.min_frame_rate / line_ns;
             longest = static_cast<int32_t>(lines) - exposure_margin_;
+        }
+        if (settings.scene_max_exposure_ns.has_value()) {
+            max_exposure = std::max<int32_t>(
+                    1, static_cast<int32_t>(*settings.scene_max_exposure_ns / line_ns));
         }
         if (settings.mains_hz > 0) {
             // Light brightens twice per period of the mains.
@@ -602,6 +608,8 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
         }
     }
     isp_3a_.SetLongestExposure(longest);
+    isp_3a_.SetMaxExposure(max_exposure);
+    isp_3a_.SetShadowLiftScale(settings.scene_shadow_lift_scale);
     int32_t extra_lines = 0;
     if (const int64_t line_ns = LineNs(); line_ns > 0 && settings.frame_duration_ns.has_value()) {
         extra_lines = std::max<int32_t>(
@@ -624,8 +632,9 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     } else {
         isp_3a_.SetMeteringRegion(std::nullopt);
     }
-    isp_3a_.SetLowLightBoost(settings.ae_mode ==
-                             ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY);
+    isp_3a_.SetLowLightBoost(
+            settings.ae_mode == ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY ||
+            settings.scene_low_light_boost);
     isp_3a_.SetAwbMode(ToAwbMode(settings.awb_mode));
     if (settings.white_balance.has_value()) {
         isp_3a_.SetWhiteBalance((*settings.white_balance)[0], (*settings.white_balance)[1]);
@@ -673,7 +682,7 @@ bool CaptureStream::WantsBurst() const {
     return still_burst_ && params.look.denoise &&
            std::all_of(curves.begin(), curves.end(),
                        [](const auto& curve) { return curve.empty(); }) &&
-           (params.analogue_gain * params.digital_gain >= kBurstGain ||
+           (force_burst_ || params.analogue_gain * params.digital_gain >= kBurstGain ||
             params.shadow_lift >= kBurstLift);
 }
 

@@ -78,6 +78,11 @@ class Isp3A {
     // Longest exposure AE may use, in lines; longer frames make room for it.
     // 0: what fits the frames as they are.
     void SetLongestExposure(int32_t lines) { longest_exposure_ = lines; }
+    // Hard upper bound on AE exposure time in lines (e.g. ACTION scene mode),
+    // even if the frame is longer. 0: no scene cap.
+    void SetMaxExposure(int32_t lines) { max_exposure_ = lines; }
+    // Multiplier on WantedShadowLift() (still noise-limited and capped).
+    void SetShadowLiftScale(double scale) { shadow_lift_scale_ = std::max(scale, 1.0); }
     // Lines the frames are at least longer than when streaming started.
     void SetShortestFrame(int32_t extra_lines);
     // Exposures AE makes that are longer than this many lines are multiples
@@ -187,6 +192,8 @@ class Isp3A {
     int32_t blanking_ = 0;
     int32_t extra_lines_ = 0;
     int32_t longest_exposure_ = 0;
+    int32_t max_exposure_ = 0;
+    double shadow_lift_scale_ = 1.0;
     int32_t shortest_frame_ = 0;
     double flicker_period_ = 0.0;
     int manual_changes_ = 0;

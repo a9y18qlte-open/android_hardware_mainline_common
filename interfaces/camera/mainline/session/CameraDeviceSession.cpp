@@ -1234,9 +1234,10 @@ void CameraDeviceSession::AddPostProcessingMetadata(const CameraDescription& cam
                                                     Metadata* metadata) {
     const auto& defaults = *camera.post_processing();
     const IspLook& look = exposure.look;
-    metadata->Set(ANDROID_COLOR_CORRECTION_GAINS,
-                  std::vector<float>{static_cast<float>(exposure.red_gain), 1.0f, 1.0f,
-                                     static_cast<float>(exposure.blue_gain)});
+    metadata->Set(
+            ANDROID_COLOR_CORRECTION_GAINS,
+            std::vector<float>{static_cast<float>(exposure.red_gain * look.wb_scale[0]), 1.0f,
+                               1.0f, static_cast<float>(exposure.blue_gain * look.wb_scale[1])});
     // Keeps the fractions of the request when they apply.
     if (!look.ccm.has_value() || look.ccm != settings.look.ccm) {
         metadata->Set(ANDROID_COLOR_CORRECTION_TRANSFORM,

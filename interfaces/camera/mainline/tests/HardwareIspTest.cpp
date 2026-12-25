@@ -330,6 +330,20 @@ TEST_F(HardwareIspTest, Look) {
     EXPECT_EQ(state.payloads.count(HardwareIsp::kColorMatrix), 0u);
     EXPECT_EQ(state.payloads.count(HardwareIsp::kLensShading), 0u);
 
+    // Scene look biases update WB, saturation, and gamma independently.
+    state.payloads.clear();
+    IspParams scene;
+    scene.look.wb_scale = {1.25f, 0.75f};
+    scene.look.saturation_scale = 1.2f;
+    scene.look.contrast_delta = 0.1f;
+    ASSERT_TRUE(isp.Apply(scene));
+    EXPECT_EQ(Values<uint16_t>(state.payloads[HardwareIsp::kWhiteBalance]),
+              (std::vector<uint16_t>{160, 128, 96}));
+    EXPECT_GT(state.controls[V4L2_CID_SATURATION], 128);
+    EXPECT_NE(state.payloads[HardwareIsp::kGamma], gamma);
+    EXPECT_EQ(state.payloads.count(HardwareIsp::kColorMatrix), 0u);
+    EXPECT_EQ(state.payloads.count(HardwareIsp::kLensShading), 0u);
+
     EXPECT_TRUE(HardwareIsp::Supports(params.look));
     params.look.curves[2] = {};
     EXPECT_FALSE(HardwareIsp::Supports(params.look));

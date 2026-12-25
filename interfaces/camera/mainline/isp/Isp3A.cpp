@@ -587,8 +587,9 @@ void Isp3A::EndFlash(std::optional<double> exposure) {
 }
 
 void Isp3A::UpdateShadowLift(const IspStats& stats) {
-    const double wanted = WantedShadowLift(stats, params_.red_gain, params_.blue_gain,
-                                           params_.digital_gain, params_.analogue_gain, noise_);
+    const double wanted =
+            WantedShadowLift(stats, params_.red_gain, params_.blue_gain, params_.digital_gain,
+                             params_.analogue_gain, noise_, shadow_lift_scale_);
     const double distance = std::log(wanted / params_.shadow_lift);
     if (lift_settled_ && std::abs(distance) > kLiftStartThreshold) lift_settled_ = false;
     if (lift_settled_) return;
@@ -664,8 +665,13 @@ void Isp3A::Update(const IspStats& stats) {
             std::clamp(kMaxSaturated * std::max(1.0, ev_scale), kMaxSaturated, 0.4);
     double ratio = target / std::max(luminance, kTiny);
     if (saturated > max_saturated) ratio = std::min(ratio, 0.7);
-    // A manual exposure or a lower frame rate may have left it too long.
-    const bool too_long = exposure_range_ && exposure_ > LongestAeExposure();
+    // A manual exposure, lower frame rate, or scene cap may have left it too long.
+    const int32_t max_allowed =
+            max_exposure_ > 0 && exposure_range_
+                    ? std::min(LongestAeExposure(),
+                               std::max(max_exposure_, exposure_range_->minimum))
+                    : (exposure_range_ ? LongestAeExposure() : 0);
+    const bool too_long = exposure_range_ && exposure_ > max_allowed;
     if (too_long && ratio < kTolerance && ratio > 1.0 / kTolerance) {
         ae_settled_ = !Expose(1.0);
         return;
@@ -698,8 +704,12 @@ bool Isp3A::Expose(double ratio) {
     int32_t new_exposure = exposure_;
     if (exposure_range_) {
         const int32_t minimum = std::max(exposure_range_->minimum, 1);
-        const int32_t normal = std::max(exposure_range_->maximum, minimum);
-        const int32_t longest = std::max(LongestAeExposure(), minimum);
+        int32_t normal = std::max(exposure_range_->maximum, minimum);
+        int32_t longest = std::max(LongestAeExposure(), minimum);
+        if (max_exposure_ > 0) {
+            normal = std::clamp(max_exposure_, minimum, normal);
+            longest = std::min(longest, normal);
+        }
         double wanted = std::min<double>(target, std::min(normal, longest));
         if (longest > normal) {
             double gain = 1.0;

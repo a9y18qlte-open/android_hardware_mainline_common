@@ -254,6 +254,7 @@ class CaptureStream {
     // The next frame becomes a still capture, whose exposure is automatic.
     bool still_quality_ = false;
     bool still_burst_ = false;
+    bool force_burst_ = false;
     // Only every so many frames are used.
     uint32_t frame_step_ = 1;
     bool raw_ = false;

@@ -75,7 +75,8 @@ double LiftGain(double luminance, double lift) {
 }
 
 double WantedShadowLift(const IspStats& stats, double red_gain, double blue_gain,
-                        double digital_gain, double analogue_gain, const NoiseModel& noise) {
+                        double digital_gain, double analogue_gain, const NoiseModel& noise,
+                        double scale) {
     if (!stats.valid) return 1.0;
     std::vector<double> luminances;
     for (const IspZone& zone : stats.zones) {
@@ -89,7 +90,7 @@ double WantedShadowLift(const IspStats& stats, double red_gain, double blue_gain
     double logs = 0.0;
     for (size_t i = 0; i < half; ++i) logs += std::log(std::clamp(luminances[i], kDarkest, 1.0));
     const double mean = std::exp(logs / half);
-    const double lift = kDarkHalf / mean;
+    const double lift = kDarkHalf * std::max(scale, 1.0) / mean;
 
     const double gain = std::max(analogue_gain, 1.0);
     const double sample = mean / std::max(digital_gain, 1.0);

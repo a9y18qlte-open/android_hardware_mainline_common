@@ -133,7 +133,8 @@ HardwareIsp::HardwareIsp(ControlDevice* device, const IspTuning& tuning)
 
 ControlValue HardwareIsp::WhiteBalance(const IspParams& params) const {
     std::vector<uint16_t> gains;
-    for (const double gain : {params.red_gain, 1.0, params.blue_gain}) {
+    for (const double gain : {params.red_gain * params.look.wb_scale[0], 1.0,
+                              params.blue_gain * params.look.wb_scale[1]}) {
         const double value = gain * params.digital_gain / shading_scale_ * kGainOne;
         gains.push_back(static_cast<uint16_t>(std::clamp<long>(std::lround(value), 1, kMaxGain)));
     }
@@ -141,10 +142,12 @@ ControlValue HardwareIsp::WhiteBalance(const IspParams& params) const {
 }
 
 void HardwareIsp::AddGamma(const IspLook& look, std::vector<ControlValue>* controls) {
+    const double contrast = std::clamp(
+            static_cast<double>(tuning_.contrast) + look.contrast_delta, 0.0, 1.0);
     gamma_.resize(kGammaPoints);
     for (int i = 0; i < kGammaPoints; ++i) {
-        const double value = ToneCurve(static_cast<double>(i) / (kGammaPoints - 1),
-                                       tuning_.contrast, look.curves[1], curve_lift_);
+        const double value = ToneCurve(static_cast<double>(i) / (kGammaPoints - 1), contrast,
+                                       look.curves[1], curve_lift_);
         gamma_[i] = static_cast<uint16_t>(
                 std::clamp<long>(std::lround(value * kGammaMax), 0, kGammaMax));
     }
@@ -209,8 +212,10 @@ bool HardwareIsp::Start(const IspParams& params) {
     AddGamma(params.look, &controls);
     AddLook(params.look, &controls);
 
-    const double saturation =
-            tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : SoftIsp::kSaturation);
+    const double saturation = std::clamp<double>(
+            tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : SoftIsp::kSaturation) *
+                    params.look.saturation_scale,
+            0.0, 4.0);
     saturation_ = saturation;
     controls.push_back({V4L2_CID_SATURATION,
                         static_cast<int32_t>(std::clamp<long>(std::lround(saturation * 128), 0,
@@ -232,18 +237,32 @@ bool SameHardwareLook(const IspLook& a, const IspLook& b) {
 bool HardwareIsp::Apply(const IspParams& params) {
     const bool same_look = params_.has_value() && SameHardwareLook(params_->look, params.look);
     const double lift = CurveLift(params.shadow_lift, params.analogue_gain, tuning_.noise);
-    const bool same_gamma = same_look && lift == curve_lift_;
-    if (same_gamma && params_->red_gain == params.red_gain &&
-        params_->blue_gain == params.blue_gain && params_->digital_gain == params.digital_gain) {
+    const bool same_gamma = same_look && lift == curve_lift_ &&
+                            params_->look.contrast_delta == params.look.contrast_delta;
+    const double saturation = std::clamp<double>(
+            tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : SoftIsp::kSaturation) *
+                    params.look.saturation_scale,
+            0.0, 4.0);
+    const bool same_saturation = std::abs(saturation - saturation_) < 1e-4;
+    if (same_gamma && same_saturation && params_->red_gain == params.red_gain &&
+        params_->blue_gain == params.blue_gain && params_->digital_gain == params.digital_gain &&
+        params_->look.wb_scale == params.look.wb_scale) {
         return true;
     }
     std::vector<ControlValue> controls;
     curve_lift_ = lift;
     if (!same_gamma) AddGamma(params.look, &controls);
     if (!same_look) AddLook(params.look, &controls);
+    if (!same_saturation) {
+        saturation_ = saturation;
+        controls.push_back({V4L2_CID_SATURATION,
+                            static_cast<int32_t>(std::clamp<long>(std::lround(saturation * 128), 0,
+                                                                  511)),
+                            {}});
+    }
     controls.push_back(WhiteBalance(params));
     if (!device_->SetControls(controls)) {
-        if (!same_gamma) params_.reset();
+        if (!same_gamma || !same_saturation) params_.reset();
         return false;
     }
     Applied(params);
@@ -329,9 +348,10 @@ void HardwareIsp::UpdateCorrection(const LowBitStats& stats, const I420Image& im
         return std::array<double, 2>{(rgb[2] - luma) * 0.564 * scale,
                                      (rgb[0] - luma) * 0.713 * scale};
     };
-    const std::array<double, 3> gains = {params_->red_gain * params_->digital_gain,
-                                         params_->digital_gain,
-                                         params_->blue_gain * params_->digital_gain};
+    const std::array<double, 3> gains = {
+            params_->red_gain * params_->look.wb_scale[0] * params_->digital_gain,
+            params_->digital_gain,
+            params_->blue_gain * params_->look.wb_scale[1] * params_->digital_gain};
     std::vector<float> correction[2];
     for (auto& plane : correction) plane.resize(cells);
     std::vector<float> row_largest(rows, 0.0f);

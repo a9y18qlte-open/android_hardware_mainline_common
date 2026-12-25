@@ -168,10 +168,12 @@ bool SoftIsp::ProcessStill(const BayerFormat& bayer, const RawImage& raw, int bi
 
     const bool own_curves = std::any_of(params.look.curves.begin(), params.look.curves.end(),
                                         [](const auto& curve) { return !curve.empty(); });
+    const double contrast = std::clamp(
+            static_cast<double>(tuning_.contrast) + params.look.contrast_delta, 0.0, 1.0);
     const auto level = [&](int channel, double linear) {
         // Odd, so that noise around black stays around black.
         const double value =
-                ToneCurve(std::abs(linear), tuning_.contrast, params.look.curves[channel]);
+                ToneCurve(std::abs(linear), contrast, params.look.curves[channel]);
         return linear < 0.0 && !own_curves ? -value : value;
     };
     for (int channel = 0; channel < 3; ++channel) {
@@ -521,8 +523,10 @@ void SoftIsp::FinishStillBand(int y0, int y1, I420Image* out) {
                     std::clamp(((value + kHalf) >> kLevelShift) + 16, 16, 235));
         }
     }
-    const double saturation =
-            tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : kSaturation);
+    const double saturation = std::clamp<double>(
+            tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : kSaturation) *
+                    params_->look.saturation_scale,
+            0.0, 4.0);
     const int factor = static_cast<int>(std::lround(saturation * 256));
     const auto finish = [&](const int16_t* __restrict in, uint8_t* __restrict dst) {
         for (int x = 0; x < width / 2; ++x) {

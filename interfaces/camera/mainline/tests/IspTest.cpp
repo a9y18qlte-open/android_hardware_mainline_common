@@ -352,6 +352,37 @@ TEST(SoftIspLookTest, StepsOff) {
     EXPECT_EQ(process(&tuned, {}), all);
 }
 
+TEST_F(SoftIspTest, SceneLookBiases) {
+    Run(128, 128, 128);
+    const int base_y = image_.y()[0];
+    const int base_u = image_.u()[0];
+    const int base_v = image_.v()[0];
+
+    IspParams warm;
+    warm.look.wb_scale = {1.28f, 0.72f};
+    Run(128, 128, 128, warm);
+    EXPECT_GT(image_.v()[0], base_v + 5);
+    EXPECT_LT(image_.u()[0], base_u - 5);
+    // Statistics stay unbiased by wb_scale so AWB does not fight the scene bias.
+    EXPECT_NEAR(isp_.stats().red, isp_.stats().green, 0.001);
+    EXPECT_NEAR(isp_.stats().blue, isp_.stats().green, 0.001);
+
+    Run(180, 120, 80);
+    const int base_chroma = std::abs(image_.v()[0] - 128);
+    IspParams vivid;
+    vivid.look.saturation_scale = 1.4f;
+    Run(180, 120, 80, vivid);
+    EXPECT_GT(std::abs(image_.v()[0] - 128), base_chroma + 3);
+
+    Run(40, 40, 40);
+    const int dark_plain = image_.y()[0];
+    IspParams punchy;
+    punchy.look.contrast_delta = 0.4f;
+    Run(40, 40, 40, punchy);
+    EXPECT_LT(image_.y()[0], dark_plain);
+    EXPECT_LT(base_y, 235);
+}
+
 TEST(SoftIspHotPixelTest, RemovesIsolatedHotAndColdPreservesEdgesAndCheckerboard) {
     constexpr int kWidth = 64;
     constexpr int kHeight = 48;
@@ -1373,6 +1404,33 @@ TEST_F(Isp3ATest, AvoidsFlicker) {
     // Bright: no way around it.
     isp_3a_.SetTotalExposure(200.0);
     EXPECT_EQ(exposure(), 200);
+}
+
+TEST_F(Isp3ATest, SceneExposureCapAndShadowLiftScale) {
+    isp_3a_.SetLocks(/*ae=*/false, /*awb=*/true);
+    isp_3a_.SetMaxExposure(250);
+    for (int i = 0; i < 20; ++i) Step(Stats(0.01));
+    EXPECT_EQ(exposure(), 250);
+    EXPECT_GT(gain(), 128);
+
+    // Half dark (0.04) and half bright (0.32) keeps mean at 0.18 so AE holds
+    // digital gain at 1.0 while shadow lift responds to the dark half.
+    IspStats contrast;
+    contrast.valid = true;
+    contrast.zones.resize(IspStats::kZoneColumns * IspStats::kZoneRows);
+    for (size_t i = 0; i < contrast.zones.size(); ++i) {
+        const double v = i % IspStats::kZoneColumns < IspStats::kZoneColumns / 2 ? 0.04 : 0.32;
+        contrast.zones[i] = {v, v, v, 0.0};
+    }
+    contrast.red = contrast.green = contrast.blue = 0.18;
+    Isp3A plain(nullptr);
+    Isp3A boosted(nullptr);
+    boosted.SetShadowLiftScale(1.8);
+    for (int i = 0; i < 40; ++i) {
+        plain.Update(contrast);
+        boosted.Update(contrast);
+    }
+    EXPECT_GT(boosted.params().shadow_lift, plain.params().shadow_lift + 0.3);
 }
 
 TEST(Isp3AWithoutSensorTest, DigitalGainOnly) {
