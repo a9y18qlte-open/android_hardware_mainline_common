@@ -138,6 +138,15 @@ class VideoDevice : public ControlDevice {
                                                              uint32_t height) = 0;
     // Returns the interval the driver actually applied.
     virtual ::android::base::Result<Fraction> SetFrameInterval(const Fraction& interval) = 0;
+    // Allocates and queues `buffer_count` buffers without starting streaming.
+    virtual ::android::base::Result<void> PrepareBuffers(uint32_t buffer_count) {
+        prepared_buffers_ = buffer_count;
+        return {};
+    }
+    // Starts streaming using buffers prepared by PrepareBuffers().
+    virtual ::android::base::Result<void> StreamOn() {
+        return StartStreaming(prepared_buffers_);
+    }
     // Allocates and queues `buffer_count` buffers and starts streaming.
     virtual ::android::base::Result<void> StartStreaming(uint32_t buffer_count) = 0;
     // Stops streaming and frees the buffers. Harmless when not streaming.
@@ -153,6 +162,9 @@ class VideoDevice : public ControlDevice {
     virtual void SetBacklog(size_t /*frames*/) {}
     // Hands a dequeued buffer back to the driver.
     virtual ::android::base::Result<void> QueueFrame(uint32_t index) = 0;
+
+  protected:
+    uint32_t prepared_buffers_ = 0;
 };
 
 // Opens video nodes. A parameter wherever the unit tests need a fake.

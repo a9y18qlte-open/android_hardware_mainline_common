@@ -86,6 +86,8 @@ class V4l2VideoDevice : public VideoDevice {
 
     Result<CaptureFormat> SetFormat(uint32_t fourcc, uint32_t width, uint32_t height) override;
     Result<Fraction> SetFrameInterval(const Fraction& interval) override;
+    Result<void> PrepareBuffers(uint32_t buffer_count) override;
+    Result<void> StreamOn() override;
     Result<void> StartStreaming(uint32_t buffer_count) override;
     void StopStreaming() override;
     bool IsStreaming() const override { return streaming_; }
@@ -366,8 +368,9 @@ void V4l2VideoDevice::PrepareBuffer(v4l2_buffer* buffer, v4l2_plane* planes, uin
     }
 }
 
-Result<void> V4l2VideoDevice::StartStreaming(uint32_t buffer_count) {
+Result<void> V4l2VideoDevice::PrepareBuffers(uint32_t buffer_count) {
     if (streaming_) return {};
+    ReleaseBuffers();
 
     v4l2_requestbuffers request = {};
     request.count = buffer_count;
@@ -411,7 +414,12 @@ Result<void> V4l2VideoDevice::StartStreaming(uint32_t buffer_count) {
             return result.error();
         }
     }
+    return {};
+}
 
+Result<void> V4l2VideoDevice::StreamOn() {
+    if (streaming_) return {};
+    if (buffers_.empty()) return Error(EINVAL) << info_.name << ": no buffers prepared";
     int type = static_cast<int>(BufferType());
     if (Xioctl(fd_.get(), VIDIOC_STREAMON, &type) != 0) {
         const int error = errno;
@@ -421,6 +429,12 @@ Result<void> V4l2VideoDevice::StartStreaming(uint32_t buffer_count) {
     streaming_ = true;
     LOG(DEBUG) << info_.name << ": streaming with " << buffers_.size() << " buffers";
     return {};
+}
+
+Result<void> V4l2VideoDevice::StartStreaming(uint32_t buffer_count) {
+    if (streaming_) return {};
+    if (auto prepared = PrepareBuffers(buffer_count); !prepared.ok()) return prepared;
+    return StreamOn();
 }
 
 void V4l2VideoDevice::StopStreaming() {

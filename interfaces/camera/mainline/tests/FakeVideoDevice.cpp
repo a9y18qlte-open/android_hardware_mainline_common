@@ -41,6 +41,26 @@ Result<Fraction> FakeVideoDevice::SetFrameInterval(const Fraction& interval) {
     return interval;
 }
 
+Result<void> FakeVideoDevice::PrepareBuffers(uint32_t buffer_count) {
+    prepared_buffers_ = buffer_count;
+    std::lock_guard<std::mutex> lock(stream_->lock);
+    if (stream_->events != nullptr) stream_->events->push_back(info_.name + ":prepare");
+    return {};
+}
+
+Result<void> FakeVideoDevice::StreamOn() {
+    {
+        std::lock_guard<std::mutex> lock(stream_->lock);
+        if (stream_->events != nullptr) stream_->events->push_back(info_.name + ":streamon");
+    }
+    return StartStreaming(prepared_buffers_);
+}
+
+void FakeVideoDevice::SetBacklog(size_t frames) {
+    std::lock_guard<std::mutex> lock(stream_->lock);
+    stream_->backlog = frames;
+}
+
 Result<void> FakeVideoDevice::StartStreaming(uint32_t /*buffer_count*/) {
     std::lock_guard<std::mutex> lock(stream_->lock);
     if (!stream_->format.has_value()) return Error(EINVAL) << "no format";

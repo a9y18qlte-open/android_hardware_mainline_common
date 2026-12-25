@@ -32,6 +32,9 @@ class FakeVideoDevice : public VideoDevice {
         // Recorded calls.
         std::optional<CaptureFormat> format;
         std::optional<Fraction> interval;
+        size_t backlog = 0;
+        // Optional shared event log for verifying call ordering across devices.
+        std::vector<std::string>* events = nullptr;
         int starts = 0;
         int dequeued = 0;
     };
@@ -62,10 +65,13 @@ class FakeVideoDevice : public VideoDevice {
     ::android::base::Result<CaptureFormat> SetFormat(uint32_t fourcc, uint32_t width,
                                                      uint32_t height) override;
     ::android::base::Result<Fraction> SetFrameInterval(const Fraction& interval) override;
+    ::android::base::Result<void> PrepareBuffers(uint32_t buffer_count) override;
+    ::android::base::Result<void> StreamOn() override;
     ::android::base::Result<void> StartStreaming(uint32_t buffer_count) override;
     void StopStreaming() override { streaming_ = false; }
     bool IsStreaming() const override { return streaming_; }
     ::android::base::Result<CapturedFrame> DequeueFrame(std::chrono::milliseconds timeout) override;
+    void SetBacklog(size_t frames) override;
     ::android::base::Result<void> QueueFrame(uint32_t index) override;
 
     std::map<uint32_t, int32_t>& controls() { return controls_; }

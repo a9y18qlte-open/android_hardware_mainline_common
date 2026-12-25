@@ -538,6 +538,19 @@ TEST_F(HardwareIspTest, ResyncsWhenAhead) {
     EXPECT_TRUE(LinkEnabled(csid_ispif1_));
 }
 
+TEST_F(HardwareIspTest, PrepAndStreamOrder) {
+    std::vector<std::string> events;
+    raw_->events = &events;
+    image_->events = &events;
+    auto stream = Stream();
+    ASSERT_TRUE(stream->Prepare(Settings()).ok());
+    stream->Stop();
+    EXPECT_EQ(events, (std::vector<std::string>{"/dev/video3:prepare", "/dev/video0:prepare",
+                                                 "/dev/video3:streamon", "/dev/video0:streamon"}));
+    EXPECT_GE(image_->backlog, 6u);
+    EXPECT_EQ(raw_->backlog, 0u);
+}
+
 TEST_F(HardwareIspTest, FallsBack) {
     image_->dequeue_error = ETIMEDOUT;
     auto stream = Stream();

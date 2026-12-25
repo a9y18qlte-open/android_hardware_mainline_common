@@ -263,12 +263,18 @@ Result<void> CaptureStream::StartStreaming() {
             still_quality_ && !hardware_isp_.has_value()
                     ? kStillBuffers
                     : kCaptureBuffers + static_cast<uint32_t>(Backlog());
-    const auto start = [&](VideoDevice* device) {
-        device->SetBacklog(Backlog());
-        auto started = device->StartStreaming(buffers);
+    const auto prepare = [&](VideoDevice* device, size_t backlog) {
+        device->SetBacklog(backlog);
+        return device->PrepareBuffers(buffers);
+    };
+    const auto stream_on = [&](VideoDevice* device) {
+        auto started = device->StreamOn();
         if (!started.ok() && started.error().code().value() == ETIMEDOUT) {
             LOG(WARNING) << started.error().message() << ", trying again";
-            started = device->StartStreaming(buffers);
+            if (auto prepared = device->PrepareBuffers(buffers); !prepared.ok()) {
+                return prepared;
+            }
+            started = device->StreamOn();
         }
         return started;
     };
@@ -277,12 +283,28 @@ Result<void> CaptureStream::StartStreaming() {
         if (!hardware_isp_->Start(isp_3a_.params())) {
             LOG(WARNING) << "not using the hardware ISP: it does not take its settings";
             DropHardwareIsp();
-        } else if (auto started = start(pipeline_->isp_device()); !started.ok()) {
-            LOG(WARNING) << "not using the hardware ISP: " << started.error().message();
+        } else if (auto prepared = prepare(pipeline_->isp_device(), buffers); !prepared.ok()) {
+            LOG(WARNING) << "not using the hardware ISP: " << prepared.error().message();
             DropHardwareIsp();
         }
     }
-    auto started = start(device_.get());
+    if (auto prepared = prepare(device_.get(), Backlog()); !prepared.ok()) {
+        if (hardware_isp_.has_value()) DropHardwareIsp();
+        return prepared;
+    }
+    // Prepare both buffer rings while the sensor is still idle, then issue
+    // STREAMON on the hardware ISP right before the raw stream so both nodes
+    // arm within <1 ms and the ISP can never start a frame ahead of raw due to
+    // buffer allocation delay (and any rare race leaves the ISP older, not
+    // ahead). Keep all ready ISP frames so ReadHardwareImage() matches
+    // timestamps instead of dropping a matching frame when a newer one arrives.
+    if (hardware_isp_.has_value()) {
+        if (auto isp_started = stream_on(pipeline_->isp_device()); !isp_started.ok()) {
+            LOG(WARNING) << "not using the hardware ISP: " << isp_started.error().message();
+            DropHardwareIsp();
+        }
+    }
+    auto started = stream_on(device_.get());
     if (!started.ok() && hardware_isp_.has_value() && started.error().code().value() != ENODEV) {
         LOG(WARNING) << "not using the hardware ISP: " << started.error().message();
         DropHardwareIsp();
@@ -304,7 +326,7 @@ CaptureStream::HardwareImage CaptureStream::ReadHardwareImage(int64_t frame_ns, 
     const int64_t interval_ns = FrameNs();
     const auto timeout = std::max(std::chrono::milliseconds(100),
                                   std::chrono::milliseconds(2 * interval_ns / 1'000'000));
-    const size_t attempts = kCaptureBuffers + Backlog() + frame_step_;
+    const size_t attempts = kCaptureBuffers + Backlog() + frame_step_ + 1;
     for (size_t attempt = 0; attempt < attempts; ++attempt) {
         std::optional<CapturedFrame> frame = std::exchange(pending_isp_frame_, std::nullopt);
         if (!frame.has_value()) {
@@ -344,9 +366,11 @@ void CaptureStream::SkipHardwareImages() {
             LOG(WARNING) << queued.error().message();
         }
         pending_isp_frame_.reset();
-        return;
     }
-    if (auto frame = device->DequeueFrame(std::chrono::milliseconds(0)); frame.ok()) {
+    const size_t limit = kCaptureBuffers + Backlog();
+    for (size_t i = 0; i < limit; ++i) {
+        auto frame = device->DequeueFrame(std::chrono::milliseconds(0));
+        if (!frame.ok()) break;
         if (auto queued = device->QueueFrame(frame->index); !queued.ok()) {
             LOG(WARNING) << queued.error().message();
         }
