@@ -33,7 +33,7 @@ using ::aidl::android::hardware::graphics::common::PixelFormat;
 using ::android::base::StringPrintf;
 
 // Largest digital zoom (center crop and upscale).
-constexpr float kMaxDigitalZoom = 4.0f;
+constexpr float kMaxDigitalZoom = 8.0f;
 
 // V4L2 knows nothing about optics. These nominal values, a 3.6 mm wide
 // sensor behind a 70 degree (horizontal) lens at f/2.0, are typical for

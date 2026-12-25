@@ -76,7 +76,7 @@ TEST(ParseSettingsTest, ZoomRatio) {
     settings.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, 100.0f);
     parsed = ParseSettings(settings, *description);
     EXPECT_EQ(parsed.result_zoom_ratio, description->max_zoom());
-    EXPECT_EQ(parsed.region.width, 480);
+    EXPECT_EQ(parsed.region.width, 240);
 }
 
 TEST(ParseSettingsTest, CropRegion) {
@@ -91,7 +91,7 @@ TEST(ParseSettingsTest, CropRegion) {
     // Too small (more than the maximum zoom) and outside the array.
     settings.Set(ANDROID_SCALER_CROP_REGION, std::vector<int32_t>{1900, 1070, 10, 10});
     parsed = ParseSettings(settings, *description);
-    EXPECT_EQ(parsed.region, (Rect{1440, 810, 480, 270}));
+    EXPECT_EQ(parsed.region, (Rect{1680, 945, 240, 135}));
 }
 
 TEST(ParseSettingsTest, LocksAndTestPattern) {

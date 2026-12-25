@@ -222,7 +222,7 @@ Everything is derived from what the capture node offers:
   stream, then uncompressed over MJPEG, then native over emulated formats.
 * AE target fps ranges: a fixed range for every frame rate the device offers,
   plus a variable one from 15 fps up.
-* Digital zoom up to 4x, center crop only.
+* Digital zoom up to 8x, center crop only.
 * Contrast detection autofocus (`AUTO`, `MACRO`, `CONTINUOUS_PICTURE`,
   `CONTINUOUS_VIDEO` and manual focus distance in `OFF`) when the sensor has
   a lens sub-device linked in the media graph. Passive continuous AF waits for
