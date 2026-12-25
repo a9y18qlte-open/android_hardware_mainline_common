@@ -350,6 +350,7 @@ TEST(CameraDescriptionTest, IspManualExposure) {
     EXPECT_EQ(exp_range->data.i64[0], 60'000);
     EXPECT_LE(exp_range->data.i64[1],
               m.GetI64(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION).value_or(0));
+    EXPECT_EQ(exp_range->data.i64[1], 45'000'000);
     EXPECT_EQ(m.GetI32s(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE), (std::vector<int32_t>{100, 1600}));
     EXPECT_EQ(m.GetI32(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY), 1600);
     const auto caps = U8s(m, ANDROID_REQUEST_AVAILABLE_CAPABILITIES);

@@ -231,6 +231,8 @@ void Isp3A::Start() {
     low_light_boost_active_ = false;
     exposure_range_.reset();
     gain_range_.reset();
+    blanking_range_.reset();
+    extra_lines_ = 0;
     if (sensor_ == nullptr) return;
 
     exposure_range_ = sensor_->GetControlRange(V4L2_CID_EXPOSURE);
@@ -239,6 +241,11 @@ void Isp3A::Start() {
         exposure_range_.reset();
     } else {
         exposure_ = *exposure;
+        const auto blanking = sensor_->GetControl(V4L2_CID_VBLANK);
+        if (blanking.has_value()) {
+            blanking_range_ = sensor_->GetControlRange(V4L2_CID_VBLANK);
+            blanking_ = *blanking;
+        }
     }
     for (const uint32_t id : {V4L2_CID_ANALOGUE_GAIN, V4L2_CID_GAIN}) {
         const auto range = sensor_->GetControlRange(id);
@@ -256,6 +263,39 @@ void Isp3A::Start() {
     LOG(DEBUG) << "AE: exposure "
                << (exposure_range_ ? std::to_string(exposure_) : std::string("n/a")) << ", gain "
                << (gain_range_ ? std::to_string(gain_) : std::string("n/a"));
+}
+
+void Isp3A::ResetFrameLength() {
+    if (extra_lines_ == 0) return;
+    SetExposureLines(std::min(exposure_, exposure_range_->maximum));
+}
+
+int32_t Isp3A::LongestAeExposure() const {
+    int32_t longest = exposure_range_->maximum;
+    if (blanking_range_.has_value()) {
+        const int32_t room = std::max(0, blanking_range_->maximum - blanking_);
+        longest = std::clamp(longest_exposure_, longest, longest + room);
+    }
+    return longest;
+}
+
+bool Isp3A::SetExposureLines(int32_t lines) {
+    int32_t extra = 0;
+    if (blanking_range_.has_value()) {
+        extra = std::clamp(lines - exposure_range_->maximum, 0,
+                           std::max(0, blanking_range_->maximum - blanking_));
+    }
+    lines = std::clamp(lines, std::max(exposure_range_->minimum, 1),
+                       exposure_range_->maximum + extra);
+    // The frame has to be long enough for the exposure at any time.
+    if (extra > extra_lines_ && !sensor_->SetControl(V4L2_CID_VBLANK, blanking_ + extra)) {
+        return false;
+    }
+    const bool set = lines == exposure_ || sensor_->SetControl(V4L2_CID_EXPOSURE, lines);
+    if (set) exposure_ = lines;
+    if (extra < extra_lines_ && set) sensor_->SetControl(V4L2_CID_VBLANK, blanking_ + extra);
+    if (extra > extra_lines_ || set) extra_lines_ = extra;
+    return set;
 }
 
 void Isp3A::SetLocks(bool ae, bool awb) {
@@ -330,13 +370,9 @@ void Isp3A::SetManualExposure(bool manual, std::optional<int32_t> exposure_lines
     low_light_boost_active_ = false;
     ae_settled_ = true;
     if (exposure_range_ && exposure_lines.has_value()) {
-        if (auto range = sensor_->GetControlRange(V4L2_CID_EXPOSURE)) exposure_range_ = range;
-        const int32_t new_exposure =
-                std::clamp(*exposure_lines, std::max(exposure_range_->minimum, 1),
-                           exposure_range_->maximum);
-        if (new_exposure != exposure_ &&
-            sensor_->SetControl(V4L2_CID_EXPOSURE, new_exposure)) {
-            exposure_ = new_exposure;
+        if (*exposure_lines != exposure_) {
+            const int32_t old_exposure = exposure_;
+            if (SetExposureLines(*exposure_lines) && exposure_ != old_exposure) ++manual_changes_;
         }
     }
     if (gain_range_ && analogue_factor.has_value()) {
@@ -348,6 +384,7 @@ void Isp3A::SetManualExposure(bool manual, std::optional<int32_t> exposure_lines
         int32_t new_gain = minimum + (gain_model_.Value(factor, minimum) - minimum) / step * step;
         new_gain = std::clamp(new_gain, minimum, gain_range_->maximum);
         if (new_gain != gain_ && sensor_->SetControl(gain_id_, new_gain)) {
+            ++manual_changes_;
             gain_ = new_gain;
             params_.analogue_gain = gain_model_.Factor(gain_, minimum).value_or(1.0);
         }
@@ -467,6 +504,12 @@ void Isp3A::Update(const IspStats& stats) {
             std::clamp(kMaxSaturated * std::max(1.0, ev_scale), kMaxSaturated, 0.4);
     double ratio = target / std::max(luminance, kTiny);
     if (saturated > max_saturated) ratio = std::min(ratio, 0.7);
+    // A manual exposure or a lower frame rate may have left it too long.
+    const bool too_long = exposure_range_ && exposure_ > LongestAeExposure();
+    if (too_long && ratio < kTolerance && ratio > 1.0 / kTolerance) {
+        ae_settled_ = !Expose(1.0);
+        return;
+    }
     if (saturated <= max_saturated && ratio < kTolerance && ratio > 1.0 / kTolerance) {
         ae_settled_ = true;
         return;
@@ -494,11 +537,20 @@ bool Isp3A::Expose(double ratio) {
 
     int32_t new_exposure = exposure_;
     if (exposure_range_) {
-        // The range follows the frame length, which may have changed.
-        if (auto range = sensor_->GetControlRange(V4L2_CID_EXPOSURE)) exposure_range_ = range;
-        new_exposure = static_cast<int32_t>(std::clamp(
-                std::lround(target), static_cast<long>(std::max(exposure_range_->minimum, 1)),
-                static_cast<long>(exposure_range_->maximum)));
+        const int32_t minimum = std::max(exposure_range_->minimum, 1);
+        const int32_t normal = std::max(exposure_range_->maximum, minimum);
+        const int32_t longest = std::max(LongestAeExposure(), minimum);
+        double wanted = std::min<double>(target, std::min(normal, longest));
+        if (longest > normal) {
+            double gain = 1.0;
+            if (gain_range_) {
+                gain = std::min(kLongFrameGain,
+                                gain_model_.Factor(gain_range_->maximum, gain_range_->minimum)
+                                        .value_or(1.0));
+            }
+            wanted = std::max(wanted, std::min<double>(target / gain, longest));
+        }
+        new_exposure = std::max(static_cast<int32_t>(std::lround(wanted)), minimum);
         target /= new_exposure;
     }
     int32_t new_gain = gain_;
@@ -519,10 +571,7 @@ bool Isp3A::Expose(double ratio) {
 
     bool changed = false;
     if (exposure_range_ && new_exposure != exposure_) {
-        if (sensor_->SetControl(V4L2_CID_EXPOSURE, new_exposure)) {
-            exposure_ = new_exposure;
-            changed = true;
-        }
+        if (SetExposureLines(new_exposure)) changed = true;
     }
     if (gain_range_ && new_gain != gain_) {
         if (sensor_->SetControl(gain_id_, new_gain)) {

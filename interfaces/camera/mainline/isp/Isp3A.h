@@ -34,6 +34,8 @@ class Isp3A {
     static constexpr double kTolerance = 1.15;
     // Frames AE skips after a change.
     static constexpr int kSettleFrames = 2;
+    // Analogue gain AE uses before it makes frames longer.
+    static constexpr double kLongFrameGain = 8.0;
     static constexpr double kMaxDigitalGain = 4.0;
     static constexpr double kMaxLowLightDigitalGain = 8.0;
     static constexpr double kMinWhiteBalanceGain = 0.25;
@@ -65,6 +67,11 @@ class Isp3A {
 
     void Start();
     void SetLocks(bool ae, bool awb);
+    // Makes the frames as short as when streaming started.
+    void ResetFrameLength();
+    // Longest exposure AE may use, in lines; longer frames make room for it.
+    // 0: what fits the frames as they are.
+    void SetLongestExposure(int32_t lines) { longest_exposure_ = lines; }
     void SetExposureCompensation(double stops);
     void SetMeteringRegion(std::optional<MeteringRegion> region);
     void SetLowLightBoost(bool enabled);
@@ -84,6 +91,11 @@ class Isp3A {
         return exposure_range_ ? std::optional<int32_t>(exposure_) : std::nullopt;
     }
 
+    // Lines the frames are longer than when streaming started.
+    int32_t extra_lines() const { return extra_lines_; }
+    // Counts the manual exposure changes.
+    int manual_changes() const { return manual_changes_; }
+
     // Exposure lines x analogue gain factor x digital gain.
     double TotalExposure() const;
     // Spreads `total` over exposure, analogue and digital gain, e.g. to keep
@@ -95,6 +107,10 @@ class Isp3A {
     // digital gain, relative to the current one).
     bool Expose(double ratio);
     void UpdateLowLightBoostState();
+    // Longest exposure AE may use now, in lines.
+    int32_t LongestAeExposure() const;
+    // Sets the exposure, with frames just long enough for it.
+    bool SetExposureLines(int32_t lines);
 
     ControlDevice* const sensor_;
     const GainModel gain_model_;
@@ -116,8 +132,14 @@ class Isp3A {
     int settle_frames_ = 0;
 
     // Sensor controls, when it has them.
+    // The exposure range is the one of the frames as they were at the start.
     std::optional<ControlRange> exposure_range_;
     int32_t exposure_ = 0;
+    std::optional<ControlRange> blanking_range_;
+    int32_t blanking_ = 0;
+    int32_t extra_lines_ = 0;
+    int32_t longest_exposure_ = 0;
+    int manual_changes_ = 0;
     uint32_t gain_id_ = 0;
     std::optional<ControlRange> gain_range_;
     int32_t gain_ = 0;

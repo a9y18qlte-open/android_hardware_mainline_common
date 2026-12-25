@@ -319,10 +319,13 @@ Statistics of every frame (mean per colour, clipped samples) drive:
 
 * auto white balance: gray world, smoothed;
 * auto exposure: towards 18% gray, with the sensor's `V4L2_CID_EXPOSURE`
-  first (within the current frame length, so the frame rate is kept), then
-  `V4L2_CID_ANALOGUE_GAIN` (or `V4L2_CID_GAIN`) through the gain model,
-  then up to 4x digital gain. It waits two frames after each change for it
-  to show. Without such controls, only digital gain is used.
+  first, then `V4L2_CID_ANALOGUE_GAIN` (or `V4L2_CID_GAIN`) through the
+  gain model up to 8x, then longer frames (`V4L2_CID_VBLANK`) as far as the
+  requested frame rate range allows, then the rest of the gain and up to 4x
+  digital gain. It waits two frames after each change for it to show.
+  Without such controls, only digital gain is used.
+
+Manual exposures longer than a frame lengthen the frames too, up to 400 ms.
 
 AE and AWB locks freeze them.
 

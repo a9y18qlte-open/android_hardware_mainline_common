@@ -117,6 +117,9 @@ class CaptureStream {
     void DropHardwareIsp();
     // The hardware ISP's image of the raw frame of that time.
     bool ReadHardwareImage(int64_t frame_ns, I420Image* image);
+    // Duration of a line and of the frames as they are now, 0 if unknown.
+    int64_t LineNs() const;
+    int64_t FrameNs() const;
     void Apply3ASettings(const RequestSettings& settings);
     void Settle();
     void Discard();
@@ -159,6 +162,8 @@ class CaptureStream {
     Fraction interval_;
     // Lines of a frame including vertical blanking (0 if unknown).
     int32_t frame_lines_ = 0;
+    // Frames up to this time (CLOCK_MONOTONIC) may not show the manual settings.
+    int64_t settled_after_ns_ = 0;
     FocusState focus_;
     ExposureState exposure_;
     I420Image next_;

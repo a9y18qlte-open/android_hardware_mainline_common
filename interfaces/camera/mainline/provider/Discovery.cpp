@@ -356,9 +356,14 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
                     matched_duration_ns > 0 ? matched_duration_ns : fallback_duration_ns;
             const int64_t frame_lines = static_cast<int64_t>(height) + *vblank;
             if (frame_lines > 0 && frame_duration_ns > 0) {
+                int32_t longest = exposure->maximum;
+                if (const auto blanking = (*sensor)->GetControlRange(V4L2_CID_VBLANK)) {
+                    longest += std::max(0, blanking->maximum - *vblank);
+                }
                 candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
                         .exposure = *exposure,
                         .gain = *gain,
+                        .longest = longest,
                         .line_ns = std::max<int64_t>(1, frame_duration_ns / frame_lines),
                 };
             }

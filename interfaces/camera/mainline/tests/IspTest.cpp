@@ -904,6 +904,52 @@ TEST_F(Isp3ATest, TotalExposure) {
     EXPECT_DOUBLE_EQ(isp_3a_.TotalExposure(), 4000.0);
 }
 
+TEST_F(Isp3ATest, LongFramesInTheDark) {
+    sensor_.controls()[V4L2_CID_VBLANK] = 200;
+    sensor_.ranges()[V4L2_CID_VBLANK] = {200, 5000, 1, 200};
+    sensor_.ranges()[V4L2_CID_ANALOGUE_GAIN] = {128, 2048, 1, 128};
+    isp_3a_.Start();
+    isp_3a_.SetLongestExposure(2000);
+    // The frames stay as they are up to a gain of 8.
+    isp_3a_.SetTotalExposure(8000.0);
+    EXPECT_EQ(exposure(), 1000);
+    EXPECT_EQ(gain(), 1024);
+    EXPECT_EQ(isp_3a_.extra_lines(), 0);
+    isp_3a_.SetTotalExposure(12000.0);
+    EXPECT_EQ(exposure(), 1500);
+    EXPECT_EQ(gain(), 1024);
+    EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 700);
+    isp_3a_.SetTotalExposure(32000.0);
+    EXPECT_EQ(exposure(), 2000);
+    EXPECT_EQ(gain(), 2048);
+    EXPECT_EQ(isp_3a_.extra_lines(), 1000);
+    // A fixed frame rate: back to normal frames, also when well exposed.
+    isp_3a_.SetLongestExposure(1000);
+    Step(Stats(Isp3A::kTargetLuminance / isp_3a_.params().digital_gain));
+    EXPECT_EQ(exposure(), 1000);
+    EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 200);
+}
+
+TEST_F(Isp3ATest, LongManualExposure) {
+    sensor_.controls()[V4L2_CID_VBLANK] = 200;
+    sensor_.ranges()[V4L2_CID_VBLANK] = {200, 5000, 1, 200};
+    isp_3a_.Start();
+    isp_3a_.SetManualExposure(true, 4000);
+    EXPECT_EQ(exposure(), 4000);
+    EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 3200);
+    EXPECT_EQ(isp_3a_.manual_changes(), 1);
+    isp_3a_.SetManualExposure(true, 4000);
+    EXPECT_EQ(isp_3a_.manual_changes(), 1);
+    // More than the sensor can do.
+    isp_3a_.SetManualExposure(true, 9000);
+    EXPECT_EQ(exposure(), 5800);
+    EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 5000);
+    isp_3a_.ResetFrameLength();
+    EXPECT_EQ(exposure(), 1000);
+    EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 200);
+    EXPECT_EQ(isp_3a_.extra_lines(), 0);
+}
+
 TEST(Isp3AWithoutSensorTest, DigitalGainOnly) {
     Isp3A isp_3a(nullptr);
     isp_3a.Start();

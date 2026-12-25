@@ -57,6 +57,8 @@ struct CameraCandidate {
     struct SensorExposureInfo {
         ControlRange exposure;
         ControlRange gain;
+        // The longest exposure with the longest frame the sensor can make.
+        int32_t longest = 0;
         // Exposure line duration in nanoseconds, when frame timing is known.
         int64_t line_ns = 0;
     };

@@ -38,6 +38,8 @@ constexpr int kMaxStaleFrames = 30;
 // Shortest time to wait for a frame; some devices take a while to deliver the
 // first one after streaming starts.
 constexpr std::chrono::milliseconds kMinFrameTimeout{1500};
+// Lines of a frame sensors cannot expose for (22 for the IMX576).
+constexpr int32_t kExposureMarginLines = 32;
 
 constexpr uint32_t kCaptureBuffers = 6;
 
@@ -225,13 +227,15 @@ Result<void> CaptureStream::StartStreaming() {
 }
 
 void CaptureStream::StopStreaming() {
+    if (raw_) isp_3a_.ResetFrameLength();
+    settled_after_ns_ = 0;
     device_->StopStreaming();
     if (hardware_isp_.has_value()) pipeline_->isp_device()->StopStreaming();
 }
 
 bool CaptureStream::ReadHardwareImage(int64_t frame_ns, I420Image* image) {
     VideoDevice* device = pipeline_->isp_device();
-    const int64_t interval_ns = interval_.ToNanoseconds();
+    const int64_t interval_ns = FrameNs();
     const auto timeout = std::max(std::chrono::milliseconds(100),
                                   std::chrono::milliseconds(2 * interval_ns / 1'000'000));
     for (int attempt = 0; attempt < static_cast<int>(kCaptureBuffers); ++attempt) {
@@ -305,6 +309,14 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
             format_ = *format;
             ConfigureHardwareIsp();
             controls_.Reset();
+        }
+        if (raw_ && pipeline_ != nullptr && sensor_ != nullptr) {
+            // A process that died may have left long frames behind.
+            const auto range = sensor_->GetControlRange(V4L2_CID_VBLANK);
+            const auto blanking = sensor_->GetControl(V4L2_CID_VBLANK);
+            if (range.has_value() && blanking.has_value() && *blanking != range->default_value) {
+                sensor_->SetControl(V4L2_CID_VBLANK, range->default_value);
+            }
         }
         // Behind a media controller the sensor sets the pace.
         auto applied = pipeline_ != nullptr ? pipeline_->SetFrameInterval(target)
@@ -386,13 +398,36 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still)
     controls_.SetConstantFrameRate(settings.fps_range[0] == settings.fps_range[1]);
     controls_.SetAeLock(settings.ae_lock);
     controls_.SetAwbLock(settings.awb_lock);
+    const int changes = isp_3a_.manual_changes();
+    const int64_t old_frame_ns = FrameNs();
     Apply3ASettings(settings);
+    if (still && isp_3a_.manual_changes() != changes) {
+        // The sensor finishes the current frame and the one it already exposes.
+        settled_after_ns_ = Now(CLOCK_MONOTONIC) + old_frame_ns + FrameNs();
+    }
     return {};
+}
+
+int64_t CaptureStream::LineNs() const {
+    if (frame_lines_ <= 0) return 0;
+    return std::max<int64_t>(1, interval_.ToNanoseconds() / frame_lines_);
+}
+
+int64_t CaptureStream::FrameNs() const {
+    return interval_.ToNanoseconds() + isp_3a_.extra_lines() * LineNs();
 }
 
 void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     isp_3a_.SetLocks(settings.ae_lock, settings.awb_lock);
     isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5);
+    int32_t longest = 0;
+    if (const int64_t line_ns = LineNs(); line_ns > 0) {
+        if (settings.fps_range[0] > 0) {
+            const int64_t lines = 1'000'000'000LL / settings.fps_range[0] / line_ns;
+            longest = static_cast<int32_t>(lines) - kExposureMarginLines;
+        }
+    }
+    isp_3a_.SetLongestExposure(longest);
     if (settings.ae_region.has_value() && active_array_.width > 0 && active_array_.height > 0) {
         const Rect& r = *settings.ae_region;
         const double w = static_cast<double>(active_array_.width);
@@ -413,7 +448,7 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
         std::optional<int32_t> exposure_lines;
         if (settings.exposure_time_ns.has_value() && frame_lines_ > 0 &&
             interval_.ToNanoseconds() > 0) {
-            const int64_t line_ns = std::max<int64_t>(1, interval_.ToNanoseconds() / frame_lines_);
+            const int64_t line_ns = LineNs();
             exposure_lines = static_cast<int32_t>(std::lround(
                     static_cast<double>(*settings.exposure_time_ns) / line_ns));
         }
@@ -436,7 +471,7 @@ std::optional<int64_t> CaptureStream::WindowExposed(int64_t frame_ns,
     if (frame_ns <= 0 || frame_lines_ <= 0 || !exposure.has_value() || image.height <= 0) {
         return std::nullopt;
     }
-    const int64_t line_ns = interval_.ToNanoseconds() / frame_lines_;
+    const int64_t line_ns = LineNs();
     // The timestamp is the end of the readout.
     const int64_t first_row =
             static_cast<int64_t>(frame_size_.height) * std::clamp(window.y, 0, image.height) /
@@ -451,7 +486,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         return Error(EINVAL) << device_->Info().name << ": not streaming";
     }
     const auto timeout = std::max(
-            kMinFrameTimeout, std::chrono::milliseconds(3 * interval_.ToNanoseconds() / 1'000'000));
+            kMinFrameTimeout, std::chrono::milliseconds(3 * FrameNs() / 1'000'000));
 
     int stale = 0;
     for (int attempt = 0; attempt <= kMaxSkippedFrames; ++attempt) {
@@ -460,6 +495,15 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
 
         if (frame->timestamp_ns > 0 && frame->timestamp_ns < not_before_ns &&
             stale++ < kMaxStaleFrames) {
+            if (auto queued = device_->QueueFrame(frame->index); !queued.ok()) {
+                if (queued.error().code().value() == ENODEV) return queued.error();
+                LOG(WARNING) << queued.error().message();
+            }
+            --attempt;
+            continue;
+        }
+
+        if (frame->timestamp_ns > 0 && frame->timestamp_ns <= settled_after_ns_) {
             if (auto queued = device_->QueueFrame(frame->index); !queued.ok()) {
                 if (queued.error().code().value() == ENODEV) return queued.error();
                 LOG(WARNING) << queued.error().message();
@@ -477,7 +521,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             const auto sharpness =
                     isp_.FocusMeasure(*format_, *frame, isp_3a_.params(), window);
             if (sharpness.has_value()) {
-                af_.Update(*sharpness, frame->timestamp_ns, interval_.ToNanoseconds(),
+                af_.Update(*sharpness, frame->timestamp_ns, FrameNs(),
                            Now(CLOCK_MONOTONIC), WindowExposed(frame->timestamp_ns, window),
                            BuildSceneHint(isp_.stats(), isp_3a_.ae_settled()));
                 measured = true;
@@ -488,9 +532,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             exposure.valid = true;
             if (const auto lines = isp_3a_.exposure_lines();
                 lines.has_value() && frame_lines_ > 0 && interval_.ToNanoseconds() > 0) {
-                const int64_t line_ns =
-                        std::max<int64_t>(1, interval_.ToNanoseconds() / frame_lines_);
-                exposure.exposure_time_ns = static_cast<int64_t>(*lines) * line_ns;
+                exposure.exposure_time_ns = static_cast<int64_t>(*lines) * LineNs();
             }
             exposure.sensitivity = std::max<int32_t>(
                     CameraDescription::kBaseIso,
@@ -524,7 +566,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         if (hardware_isp_.has_value()) hardware_isp_->Apply(isp_3a_.params());
         if (converted && focus && !measured) {
             af_.Update(FocusMeasure(*image, MapRegionFor(af_region_, roi, image->size())),
-                       frame->timestamp_ns, interval_.ToNanoseconds(), Now(CLOCK_MONOTONIC));
+                       frame->timestamp_ns, FrameNs(), Now(CLOCK_MONOTONIC));
         }
         int64_t timestamp = Now(CLOCK_BOOTTIME);
         if (frame->timestamp_ns > 0) {
@@ -549,7 +591,7 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) 
     if (ready.has_value() && ready->ok()) {
         const int64_t age = Now(CLOCK_MONOTONIC) - (*ready)->monotonic_ns;
         if ((*ready)->monotonic_ns <= 0 || (*ready)->monotonic_ns < not_before_ns ||
-            age > 3 * interval_.ToNanoseconds() || (*ready)->roi != roi_) {
+            age > 3 * FrameNs() || (*ready)->roi != roi_) {
             ready.reset();
         } else {
             std::swap(*image, next_);

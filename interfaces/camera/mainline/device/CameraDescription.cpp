@@ -55,6 +55,10 @@ constexpr int32_t kJpegHeaderSize = 256 * 1024;
 // Frame rate below which the lower end of the fps ranges does not go.
 constexpr int32_t kMinRangeFrameRate = 15;
 
+// Longest manual exposure. The capture hardware has to see a frame start at
+// least every 500 ms.
+constexpr int64_t kMaxExposureNs = 400'000'000;
+
 constexpr int32_t kThumbnailSizes[] = {0,   0,   176, 144, 240, 144, 256,
                                        144, 240, 160, 256, 154, 240, 180};
 
@@ -146,7 +150,7 @@ void CameraDescription::BuildCharacteristics() {
     });
     int32_t min_rate = INT32_MAX;
     for (const auto& range : fps_ranges_) min_rate = std::min(min_rate, range[0]);
-    const int64_t max_frame_duration_ns = 1'000'000'000LL / std::max(min_rate, 1);
+    int64_t max_frame_duration_ns = 1'000'000'000LL / std::max(min_rate, 1);
 
     float physical_width = kNominalSensorWidthMm;
     focal_length_ =
@@ -191,11 +195,13 @@ void CameraDescription::BuildCharacteristics() {
             const int64_t min_ns = std::max<int64_t>(
                     1'000, static_cast<int64_t>(std::max(se.exposure.minimum, 1)) * se.line_ns);
             const int64_t max_ns = std::min<int64_t>(
-                    static_cast<int64_t>(se.exposure.maximum) * se.line_ns, max_frame_duration_ns);
+                    static_cast<int64_t>(std::max(se.exposure.maximum, se.longest)) * se.line_ns,
+                    kMaxExposureNs);
             if (max_factor.has_value() && *max_factor >= 1.0 && max_ns >= min_ns) {
                 const int32_t max_iso = std::max<int32_t>(
                         kBaseIso, static_cast<int32_t>(std::lround(kBaseIso * *max_factor)));
                 exposure_time_range_ = {min_ns, max_ns};
+                max_frame_duration_ns = std::max(max_frame_duration_ns, max_ns);
                 sensitivity_range_ = {kBaseIso, max_iso};
                 ae_modes_.insert(ae_modes_.begin(), ANDROID_CONTROL_AE_MODE_OFF);
             }
