@@ -33,6 +33,8 @@ constexpr int kMaxStallingStreams = 1;
 // (ANDROID_REQUEST_PIPELINE_MAX_DEPTH).
 constexpr uint8_t kPipelineMaxDepth = 4;
 
+class LensSet;
+
 // Everything about a camera that is fixed once it is discovered, shared by
 // the camera device, its sessions and the request templates.
 class CameraDescription {
@@ -43,6 +45,11 @@ class CameraDescription {
     // has none.
     static std::shared_ptr<const CameraDescription> Create(const CameraCandidate& candidate,
                                                            int32_t flash_levels = 0);
+
+    // A logical multi-camera: like the main one of `lenses`, but with the zoom
+    // range of all of them.
+    static std::shared_ptr<const CameraDescription> CreateLogical(
+            std::shared_ptr<const LensSet> lenses);
 
     const CameraCandidate& candidate() const { return candidate_; }
     const StreamPlanner& planner() const { return planner_; }
@@ -89,7 +96,10 @@ class CameraDescription {
     static constexpr int32_t kMaxCurvePoints = 128;
     // The full field of view: ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE.
     Size active_array() const { return planner_.MaxSize(); }
+    float min_zoom() const { return min_zoom_; }
     float max_zoom() const { return max_zoom_; }
+    // Set for a logical multi-camera.
+    const std::shared_ptr<const LensSet>& lenses() const { return lenses_; }
     // ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES as (min, max) pairs.
     const std::vector<std::array<int32_t, 2>>& fps_ranges() const { return fps_ranges_; }
     const std::vector<uint8_t>& ae_modes() const { return ae_modes_; }
@@ -103,6 +113,8 @@ class CameraDescription {
     int32_t jpeg_max_size() const { return jpeg_max_size_; }
     float focal_length() const { return focal_length_; }
     float aperture() const { return aperture_; }
+    // IspTuning::magnification
+    std::optional<float> magnification() const { return magnification_; }
 
     // Checks a stream configuration and picks the capture mode for it.
     // Returns nullopt, with the reason in `why`, if it is not supported.
@@ -121,6 +133,7 @@ class CameraDescription {
 
   private:
     CameraDescription(const CameraCandidate& candidate, int32_t flash_levels);
+    CameraDescription(const CameraDescription&) = default;
     void BuildCharacteristics();
     // The characteristics of the RAW output, if there can be one.
     void BuildRawOutput(const IspTuning& tuning);
@@ -128,6 +141,8 @@ class CameraDescription {
     CameraCandidate candidate_;
     const int32_t flash_levels_;
     StreamPlanner planner_;
+    std::shared_ptr<const LensSet> lenses_;
+    float min_zoom_ = 1.0f;
     float max_zoom_ = 1.0f;
     std::vector<std::array<int32_t, 2>> fps_ranges_;
     std::vector<uint8_t> ae_modes_;
@@ -139,6 +154,7 @@ class CameraDescription {
     int32_t jpeg_max_size_ = 0;
     float focal_length_ = 0.0f;
     float aperture_ = 0.0f;
+    std::optional<float> magnification_;
     std::optional<RawOutput> raw_output_;
     std::optional<PostProcessing> post_processing_;
     Metadata characteristics_;

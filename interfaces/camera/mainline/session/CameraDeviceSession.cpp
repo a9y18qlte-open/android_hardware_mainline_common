@@ -14,6 +14,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <future>
+#include <set>
 
 #include <aidl/android/hardware/graphics/common/BufferUsage.h>
 #include <android-base/logging.h>
@@ -60,11 +62,19 @@ constexpr std::chrono::milliseconds kStrobeLimit{1000};
 // Longest time to measure the light before a strobe.
 constexpr int64_t kMaxMeterNs = 1'500'000'000;
 
-// CLOCK_MONOTONIC.
-int64_t NowNs() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-                   std::chrono::steady_clock::now().time_since_epoch())
-            .count();
+// Time until a lens is tried again that could not be on standby.
+constexpr int64_t kStandbyRetryNs = 2'000'000'000;
+// The first frame of a lens that takes over is read out this much later than
+// the last one of the other lens: half a frame at 30 fps.
+constexpr int64_t kTakeOverGapNs = 16'000'000;
+
+// What is left of the difference between where two lenses look after a frame.
+constexpr double kViewShiftDecay = 0.85;
+
+int64_t NowNs(clockid_t clock = CLOCK_MONOTONIC) {
+    timespec ts;
+    clock_gettime(clock, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1'000'000'000LL + ts.tv_nsec;
 }
 
 bool IsEmpty(const NativeHandle& handle) {
@@ -79,19 +89,6 @@ PixelFormat EffectiveFormat(const device::Stream& stream, bool prefer_rgb) {
     const bool encoder = (static_cast<int64_t>(stream.usage) &
                           static_cast<int64_t>(BufferUsage::VIDEO_ENCODER)) != 0;
     return prefer_rgb && !encoder ? PixelFormat::RGBA_8888 : PixelFormat::YCBCR_420_888;
-}
-
-IspTuning LoadTuning(const Properties::DeviceProperties& properties) {
-    IspTuning tuning;
-    if (properties.tuning.has_value()) {
-        if (auto loaded = LoadIspTuning(*properties.tuning)) {
-            tuning = std::move(*loaded);
-        } else {
-            LOG(ERROR) << "cannot load ISP tuning " << *properties.tuning;
-        }
-    }
-    if (properties.black_level.has_value()) tuning.black_level = properties.black_level;
-    return tuning;
 }
 
 // Whether every output can be scaled from the capture size times `scale`,
@@ -122,6 +119,16 @@ CapturePlan MakePlan(const CaptureMode& mode, const std::vector<Size>& outputs) 
     return {mode};
 }
 
+// Moves a field of view by shares of its size, within the array.
+Rect Shifted(const Rect& region, const ViewShift& shift, Size array) {
+    Rect shifted = region;
+    shifted.x = std::clamp(region.x + static_cast<int32_t>(std::lround(shift.x * region.width)),
+                           0, std::max(0, array.width - region.width));
+    shifted.y = std::clamp(region.y + static_cast<int32_t>(std::lround(shift.y * region.height)),
+                           0, std::max(0, array.height - region.height));
+    return shifted;
+}
+
 bool SamePlan(const CapturePlan& a, const CapturePlan& b) {
     return a.mode.fourcc == b.mode.fourcc && a.mode.size == b.mode.size && a.scale == b.scale;
 }
@@ -133,42 +140,24 @@ std::shared_ptr<CameraDeviceSession> CameraDeviceSession::Create(
         std::shared_ptr<device::ICameraDeviceCallback> callback, const DeviceOpeners& open,
         std::shared_ptr<GraphicBuffers> buffers, Status* status, std::shared_ptr<Flash> flash,
         std::shared_ptr<PipelineAllocator> pipelines) {
-    auto failed = [&](const ::android::base::ResultError<>& error) {
-        LOG(ERROR) << name << ": " << error.message();
-        const int code = error.code().value();
+    // A logical multi-camera starts with its main lens.
+    const auto& lenses = description->lenses();
+    auto lens = SessionLens::Open(
+            lenses != nullptr ? (*lenses)[lenses->main()].description : description, open,
+            pipelines, /*yields=*/lenses != nullptr);
+    if (!lens.ok()) {
+        LOG(ERROR) << name << ": " << lens.error().message();
+        const int code = lens.error().code().value();
         *status = code == ENODEV || code == ENOENT ? Status::CAMERA_DISCONNECTED
                   : code == EBUSY                  ? Status::CAMERA_IN_USE
+                  : code == EUSERS                 ? Status::MAX_CAMERAS_IN_USE
                                                    : Status::INTERNAL_ERROR;
         return nullptr;
-    };
-
-    std::string node = description->candidate().info.path;
-    std::shared_ptr<const MediaPipeline> path = description->candidate().pipeline;
-    std::unique_ptr<PipelineAllocator::Lease> lease;
-    if (path != nullptr && pipelines != nullptr) {
-        lease = pipelines->Acquire(path);
-        if (lease == nullptr) {
-            LOG(ERROR) << name << ": the open cameras use its hardware";
-            *status = Status::MAX_CAMERAS_IN_USE;
-            return nullptr;
-        }
-        path = lease->pipeline();
-        node = path->video_node;
-    }
-
-    auto device = open.video(node);
-    if (!device.ok()) return failed(device.error());
-    std::unique_ptr<PipelineController> pipeline;
-    if (path != nullptr) {
-        auto controller = PipelineController::Open(path, open);
-        if (!controller.ok()) return failed(controller.error());
-        pipeline = std::move(*controller);
     }
 
     auto session = ::ndk::SharedRefBase::make<CameraDeviceSession>(
-            std::move(name), std::move(description), std::move(callback), std::move(*device),
-            std::move(pipeline), std::move(buffers), std::move(flash));
-    session->lease_ = std::move(lease);
+            std::move(name), std::move(description), std::move(callback), std::move(*lens), open,
+            std::move(pipelines), std::move(buffers), std::move(flash));
     if (session->request_queue_ == nullptr || session->result_queue_ == nullptr) {
         *status = Status::INTERNAL_ERROR;
         return nullptr;
@@ -182,8 +171,9 @@ std::shared_ptr<CameraDeviceSession> CameraDeviceSession::Create(
 CameraDeviceSession::CameraDeviceSession(std::string name,
                                          std::shared_ptr<const CameraDescription> description,
                                          std::shared_ptr<device::ICameraDeviceCallback> callback,
-                                         std::unique_ptr<VideoDevice> device,
-                                         std::unique_ptr<PipelineController> pipeline,
+                                         std::unique_ptr<SessionLens> lens,
+                                         const DeviceOpeners& open,
+                                         std::shared_ptr<PipelineAllocator> pipelines,
                                          std::shared_ptr<GraphicBuffers> buffers,
                                          std::shared_ptr<Flash> flash)
     : name_(std::move(name)),
@@ -191,8 +181,10 @@ CameraDeviceSession::CameraDeviceSession(std::string name,
       callback_(std::move(callback)),
       buffers_(std::move(buffers)),
       flash_(std::move(flash)),
-      capture_(std::move(device), std::move(pipeline),
-               LoadTuning(description_->candidate().properties), description_->active_array()),
+      open_(open),
+      pipelines_(std::move(pipelines)),
+      lens_(std::move(lens)),
+      lens_index_(description_->lenses() != nullptr ? description_->lenses()->main() : 0),
       flash_control_(flash_ != nullptr) {
     jpeg_context_.characteristics = &description_->characteristics();
     jpeg_context_.make = ::android::base::GetProperty("ro.product.manufacturer", "");
@@ -232,12 +224,12 @@ bool CameraDeviceSession::IsClosed() {
     if (worker_.joinable()) worker_.join();
 
     std::lock_guard<std::mutex> lock(lock_);
-    capture_.Stop();
-    capture_.ParkLens();
+    standby_.reset();
+    partner_.reset();
+    lens_.reset();
     if (flash_ != nullptr) flash_->Release();
     FreeAllBuffersLocked();
     streams_.clear();
-    lease_.reset();
     closed_ = true;
     LOG(INFO) << name_ << ": session closed";
     return ::ndk::ScopedAStatus::ok();
@@ -260,21 +252,13 @@ bool CameraDeviceSession::IsClosed() {
         return ToBinderStatus(Status::INTERNAL_ERROR);
     }
 
-    // Still captures may need a larger capture mode than the other outputs;
-    // those run in the mode that suits them, and still captures switch over.
-    std::vector<Size> sizes;
-    std::vector<Size> preview_sizes;
-    for (const auto& stream : config.streams) {
-        // Raw frames are not scaled.
-        if (stream.format == PixelFormat::RAW16) continue;
-        sizes.push_back({stream.width, stream.height});
-        if (stream.format != PixelFormat::BLOB) preview_sizes.push_back(sizes.back());
-    }
-    const CapturePlan still = MakePlan(*mode, sizes);
-    CapturePlan preview = still;
-    if (!preview_sizes.empty() && preview_sizes.size() < config.streams.size()) {
-        const auto preview_mode = description_->planner().Plan(preview_sizes);
-        preview = MakePlan(preview_mode.value_or(*mode), preview_sizes);
+    std::vector<SessionLens::Plan> plans;
+    if (const auto& lenses = description_->lenses(); lenses != nullptr) {
+        for (const auto& lens : lenses->lenses()) {
+            plans.push_back(PlanLens(*lens.description, std::nullopt, config));
+        }
+    } else {
+        plans.push_back(PlanLens(*description_, *mode, config));
     }
 
     const bool prefer_rgb = description_->candidate().prefer_rgb;
@@ -285,10 +269,14 @@ bool CameraDeviceSession::IsClosed() {
         const int32_t buffer_size = format != PixelFormat::BLOB ? 0
                                     : stream.bufferSize > 0     ? stream.bufferSize
                                                                 : description_->jpeg_max_size();
-        streams[stream.id] = {{stream.width, stream.height}, format, buffer_size};
+        streams[stream.id] = {{stream.width, stream.height}, format, buffer_size, std::nullopt};
+        if (!stream.physicalCameraId.empty()) {
+            streams[stream.id].lens = description_->lenses()->Find(stream.physicalCameraId);
+        }
 
         device::HalStream hal;
         hal.id = stream.id;
+        hal.physicalCameraId = stream.physicalCameraId;
         hal.overrideFormat = format;
         hal.producerUsage = BufferUsage::CPU_WRITE_OFTEN;
         hal.consumerUsage = static_cast<BufferUsage>(0);
@@ -311,17 +299,73 @@ bool CameraDeviceSession::IsClosed() {
         it = buffer_cache_.erase(it);
     }
     streams_ = std::move(streams);
-    if (SamePlan(preview, still)) {
-        capture_.Configure(preview);
-    } else {
-        capture_.Configure(preview, still);
+    plans_ = std::move(plans);
+    standby_.reset();
+    standby_after_ns_ = 0;
+    takeover_ns_ = 0;
+    previous_view_.reset();
+    view_shift_ = {};
+    first_request_ = true;
+    pinned_lens_.reset();
+    partner_index_.reset();
+    partner_.reset();
+    if (const auto& lenses = description_->lenses(); lenses != nullptr) {
+        std::set<size_t> single;
+        bool raw = false;
+        for (const auto& [id, stream] : streams_) {
+            raw |= stream.format == PixelFormat::RAW16;
+            if (stream.lens.has_value()) single.insert(*stream.lens);
+        }
+        if (raw || !single.empty()) {
+            pinned_lens_ = single.size() < 2 || single.count(lenses->main()) != 0
+                                   ? lenses->main()
+                                   : *single.begin();
+            single.erase(*pinned_lens_);
+            if (!single.empty()) partner_index_ = *single.begin();
+        }
     }
-    LOG(INFO) << name_ << ": capture " << preview.mode.size.width << "x"
-              << preview.mode.size.height << " at " << preview.scale.numerator << "/"
-              << preview.scale.denominator << ", still " << still.mode.size.width << "x"
-              << still.mode.size.height << " at " << still.scale.numerator << "/"
-              << still.scale.denominator;
+    if (lens_ != nullptr) lens_->Configure(plans_[lens_index_]);
+    for (const auto& plan : plans_) {
+        const CapturePlan& still = plan.still.value_or(plan.preview);
+        LOG(INFO) << name_ << ": capture " << plan.preview.mode.size.width << "x"
+                  << plan.preview.mode.size.height << " at " << plan.preview.scale.numerator << "/"
+                  << plan.preview.scale.denominator << ", still " << still.mode.size.width << "x"
+                  << still.mode.size.height << " at " << still.scale.numerator << "/"
+                  << still.scale.denominator;
+    }
     return ::ndk::ScopedAStatus::ok();
+}
+
+SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& description,
+                                                const std::optional<CaptureMode>& mode,
+                                                const device::StreamConfiguration& config) const {
+    // Still captures may need a larger capture mode than the other outputs;
+    // those run in the mode that suits them, and still captures switch over.
+    // Outputs may be larger than what a lens other than the main one captures.
+    const Size largest = description.active_array();
+    std::vector<Size> sizes;
+    std::vector<Size> preview_sizes;
+    std::vector<Size> still_sizes;
+    for (const auto& stream : config.streams) {
+        const Size size = {std::min(stream.width, largest.width),
+                           std::min(stream.height, largest.height)};
+        still_sizes.push_back(size);
+        // Raw frames are not scaled.
+        if (stream.format == PixelFormat::RAW16) continue;
+        sizes.push_back(size);
+        if (stream.format != PixelFormat::BLOB) preview_sizes.push_back(size);
+    }
+    // The largest one covers these sizes.
+    const CaptureMode still_mode =
+            mode.has_value() ? *mode : *description.planner().Plan(still_sizes);
+    const CapturePlan still = MakePlan(still_mode, sizes);
+    CapturePlan preview = still;
+    if (!preview_sizes.empty() && preview_sizes.size() < config.streams.size()) {
+        const auto preview_mode = description.planner().Plan(preview_sizes);
+        preview = MakePlan(preview_mode.value_or(still_mode), preview_sizes);
+    }
+    if (SamePlan(preview, still)) return {preview, std::nullopt};
+    return {preview, still};
 }
 
 ::ndk::ScopedAStatus CameraDeviceSession::configureStreamsV2(
@@ -542,10 +586,17 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         return;
     }
 
-    const RequestSettings parsed = ParseSettings(*request.settings, *description_);
+    SelectLens(*request.settings);
+    if (lens_ == nullptr) {
+        LoseDevice();
+        Fail(request, ErrorCode::ERROR_REQUEST);
+        return;
+    }
+    RequestSettings parsed = LensSettings(*request.settings, lens_index_);
+    parsed.region = Shifted(parsed.region, view_shift_, camera().active_array());
     const FlashControl::Plan flash = flash_control_.Begin(
             parsed, NowNs(),
-            !description_->has_isp() || capture_.exposure().ae_settled);
+            !description_->has_isp() || capture().exposure().ae_settled);
     const bool strobe =
             flash.lit && !flash.keep_lit && description_->has_isp() && flash_->CanStrobe();
     if (strobe && !unlit_.has_value() && parsed.ae_mode != ANDROID_CONTROL_AE_MODE_OFF) {
@@ -561,8 +612,45 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     const bool raw_only =
             outputs(PixelFormat::RAW16) == static_cast<ptrdiff_t>(request.outputs.size());
     const bool still = raw || outputs(PixelFormat::BLOB) > 0;
-    const ::android::base::Result<int64_t> captured =
-            CaptureImage(parsed, strobe, still, raw, raw_only, flash.not_before_ns);
+    // Streams of single lenses.
+    const auto from = [&](std::optional<size_t> lens) {
+        return lens.has_value() &&
+               std::any_of(request.outputs.begin(), request.outputs.end(),
+                           [&](const OutputBuffer& output) { return output.stream.lens == lens; });
+    };
+    const bool own_images = from(lens_index_) && description_->lenses() != nullptr;
+    const bool partner_images = from(partner_index_);
+    RequestSettings partner_settings;
+    std::future<::android::base::Result<int64_t>> partner;
+    if (partner_images) {
+        partner_settings = PhysicalSettings(*request.settings, *partner_index_);
+        partner = std::async(std::launch::async,
+                             [&]() -> ::android::base::Result<int64_t> {
+                                 if (partner_ == nullptr) {
+                                     return ::android::base::Error(ENODEV) << "no second lens";
+                                 }
+                                 CaptureStream& stream = partner_->stream();
+                                 auto prepared = stream.Prepare(partner_settings, still);
+                                 if (!prepared.ok()) return prepared.error();
+                                 return stream.Capture(&partner_frame_);
+                             });
+    }
+    RequestSettings capture_settings = parsed;
+    const Size array = camera().active_array();
+    // Of which the logical camera may only show a part.
+    if (own_images) capture_settings.region = {0, 0, array.width, array.height};
+    ::android::base::Result<int64_t> captured =
+            CaptureImage(capture_settings, strobe, still, raw, raw_only,
+                         std::max(flash.not_before_ns, std::exchange(takeover_ns_, 0)));
+    int64_t partner_timestamp = 0;
+    if (partner.valid()) {
+        const auto result = partner.get();
+        if (result.ok()) {
+            partner_timestamp = *result;
+        } else if (captured.ok()) {
+            captured = result.error();
+        }
+    }
     if (flash.lit && !flash.keep_lit) {
         // Fired for this frame only.
         LightFlash(false);
@@ -572,19 +660,15 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         LOG(ERROR) << name_ << ": request " << request.frame_number << ": "
                    << captured.error().message();
         if (captured.error().code().value() == ENODEV) {
-            // The device is gone for good.
-            device_lost_ = true;
-            NotifyMsg message;
-            message.set<NotifyMsg::Tag::error>(ErrorMsg{
-                    .frameNumber = 0, .errorStreamId = -1, .errorCode = ErrorCode::ERROR_DEVICE});
-            Notify({message});
+            LoseDevice();
         }
         Fail(request, ErrorCode::ERROR_REQUEST);
         return;
     }
     const int64_t timestamp = *captured;
-    const ExposureState& exposed = capture_.exposure();
-    if (!strobe && HasCurrentLight()) (flash_lit_ ? lit_ : unlit_) = capture_.measurement();
+    last_frame_ns_ = NowNs() - (NowNs(CLOCK_BOOTTIME) - timestamp);
+    const ExposureState& exposed = capture().exposure();
+    if (!strobe && HasCurrentLight()) (flash_lit_ ? lit_ : unlit_) = capture().measurement();
     if (exposed.valid && exposed.exposure_time_ns.has_value() && exposed.sensitivity.has_value()) {
         if (flash_control_.WantsBrightness(parsed) && exposed.ae_settled && HasCurrentLight()) {
             flash_control_.SetExposure(
@@ -605,6 +689,7 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     // Camera privacy: every output of the request is black.
     if (parsed.black) {
         if (!raw_only) FillBlack(&frame_);
+        if (partner_images) FillBlack(&partner_frame_);
         if (raw) {
             std::fill(raw_frame_.samples.begin(), raw_frame_.samples.end(),
                       static_cast<uint16_t>(description_->raw_output()->black_level));
@@ -614,57 +699,57 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     Metadata metadata = BuildResult(*request.settings, parsed, timestamp, pipeline_depth);
     metadata.SetU8(ANDROID_CONTROL_AE_STATE, flash.ae_state);
     metadata.SetU8(ANDROID_FLASH_STATE, flash.flash_state);
-    if (description_->has_isp()) {
-        const ExposureState& exp = capture_.exposure();
-        if (parsed.awb_mode == ANDROID_CONTROL_AWB_MODE_AUTO && !parsed.awb_lock &&
-            !exp.awb_settled) {
-            metadata.SetU8(ANDROID_CONTROL_AWB_STATE, ANDROID_CONTROL_AWB_STATE_SEARCHING);
-        }
-        metadata.SetU8(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE,
-                       exp.low_light_boost_active
-                               ? ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_ACTIVE
-                               : ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_INACTIVE);
-        metadata.SetI32(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST,
-                        exp.valid ? exp.post_raw_sensitivity_boost : 100);
-        if (const auto range = description_->exposure_time_range()) {
-            const int64_t exposure_ns =
-                    exp.exposure_time_ns.has_value()
-                            ? std::clamp(*exp.exposure_time_ns, (*range)[0], (*range)[1])
-                            : (*range)[0];
-            metadata.SetI64(ANDROID_SENSOR_EXPOSURE_TIME, exposure_ns);
-        }
-        if (const auto range = description_->sensitivity_range()) {
-            const int32_t iso = exp.sensitivity.has_value()
-                                        ? std::clamp(*exp.sensitivity, (*range)[0], (*range)[1])
-                                        : CameraDescription::kBaseIso;
-            metadata.SetI32(ANDROID_SENSOR_SENSITIVITY, iso);
-        }
-        if (description_->has_manual_exposure()) {
-            if (exp.frame_duration_ns.has_value()) {
-                metadata.SetI64(ANDROID_SENSOR_FRAME_DURATION, *exp.frame_duration_ns);
-            }
-        }
-    }
-    if (description_->post_processing().has_value() && capture_.exposure().valid) {
-        AddPostProcessingMetadata(capture_.exposure(), parsed, &metadata);
-    }
-    if (description_->raw_output().has_value()) AddRawMetadata(capture_.exposure(), &metadata);
-    if (description_->has_lens()) {
-        const FocusState& af = capture_.focus();
-        metadata.SetU8(ANDROID_CONTROL_AF_STATE, af.state);
-        metadata.SetU8(ANDROID_LENS_STATE,
-                       af.moving ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY);
-        metadata.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance);
+    AddLensMetadata(*lens_, parsed, &metadata);
+    if (description_->raw_output().has_value()) AddRawMetadata(capture().exposure(), &metadata);
+    if (const auto& lenses = description_->lenses(); lenses != nullptr) {
+        const std::string& id = (*lenses)[lens_index_].id;
+        std::vector<uint8_t> bytes(id.begin(), id.end());
+        bytes.push_back(0);
+        metadata.Set(ANDROID_LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID, bytes);
+        metadata.SetFloat(ANDROID_LENS_FOCAL_LENGTH, camera().focal_length());
+        metadata.SetFloat(ANDROID_LENS_APERTURE, camera().aperture());
     }
 
-    const Rect region = raw_only ? Rect{} : capture_.MapRegion(parsed.region);
+    if (!raw_only) {
+        if (previous_view_.has_value()) {
+            parsed.region = AlignView(*request.settings, parsed.region);
+        }
+        last_region_ = parsed.region;
+        view_shift_ = {view_shift_.x * kViewShiftDecay, view_shift_.y * kViewShiftDecay};
+    }
+    const Rect region = raw_only ? Rect{} : capture().MapRegion(parsed.region);
+    const Rect full_region = own_images ? capture().MapRegion(capture_settings.region) : Rect{};
+    const Rect partner_region =
+            partner_images ? partner_->stream().MapRegion(partner_settings.region) : Rect{};
     CaptureResult result;
     result.frameNumber = request.frame_number;
     result.inputBuffer.streamId = -1;
     result.partialResult = 1;
+    const auto add_physical = [&](SessionLens& lens, size_t index, int64_t frame_timestamp) {
+        const RequestSettings settings = PhysicalSettings(*request.settings, index);
+        Metadata own = BuildResult(*request.settings, settings, frame_timestamp, pipeline_depth);
+        AddLensMetadata(lens, settings, &own);
+        own.SetFloat(ANDROID_LENS_FOCAL_LENGTH, lens.description().focal_length());
+        own.SetFloat(ANDROID_LENS_APERTURE, lens.description().aperture());
+        own.Erase(ANDROID_CONTROL_AE_REGIONS);
+        own.Erase(ANDROID_CONTROL_AF_REGIONS);
+        device::PhysicalCameraMetadata physical;
+        physical.fmqMetadataSize = 0;
+        physical.physicalCameraId = (*description_->lenses())[index].id;
+        physical.metadata = own.ToAidl();
+        result.physicalCameraMetadata.push_back(std::move(physical));
+    };
+    if (own_images) add_physical(*lens_, lens_index_, timestamp);
+    if (partner_images) add_physical(*partner_, *partner_index_, partner_timestamp);
     std::vector<NotifyMsg> errors;
     for (auto& output : request.outputs) {
-        const bool ok = WriteOutput(output, frame_, region, metadata);
+        const bool from_partner = output.stream.lens.has_value() &&
+                                  output.stream.lens == partner_index_;
+        const bool ok = from_partner ? WriteOutput(output, partner_frame_, partner_region, metadata)
+                                     : WriteOutput(output, frame_,
+                                                   output.stream.lens.has_value() ? full_region
+                                                                                  : region,
+                                                   metadata);
         if (!ok) {
             NotifyMsg error;
             error.set<NotifyMsg::Tag::error>(ErrorMsg{.frameNumber = request.frame_number,
@@ -679,10 +764,252 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     SendResult(std::move(result), &metadata);
 }
 
-void CameraDeviceSession::AddPostProcessingMetadata(const ExposureState& exposure,
+void CameraDeviceSession::LoseDevice() {
+    // It is gone for good.
+    device_lost_ = true;
+    NotifyMsg message;
+    message.set<NotifyMsg::Tag::error>(ErrorMsg{
+            .frameNumber = 0, .errorStreamId = -1, .errorCode = ErrorCode::ERROR_DEVICE});
+    Notify({message});
+}
+
+const std::shared_ptr<const CameraDescription>& CameraDeviceSession::LensDescription(
+        size_t lens) const {
+    return (*description_->lenses())[lens].description;
+}
+
+RequestSettings CameraDeviceSession::LensSettings(const Metadata& settings, size_t lens) const {
+    const RequestSettings logical = ParseSettings(settings, *description_);
+    const auto& lenses = description_->lenses();
+    if (lenses == nullptr) return logical;
+    RequestSettings parsed =
+            ParseSettings(lenses->SettingsFor(settings, lens), *LensDescription(lens));
+    parsed.result_crop_region = logical.result_crop_region;
+    parsed.result_zoom_ratio = logical.result_zoom_ratio;
+    if (!parsed.ae_region.has_value()) {
+        // All lenses meter what is shown, or the brightness changes with them.
+        parsed.ae_region = parsed.region;
+        parsed.ae_region_only = true;
+    }
+    return parsed;
+}
+
+RequestSettings CameraDeviceSession::PhysicalSettings(const Metadata& settings,
+                                                      size_t lens) const {
+    Metadata full = settings;
+    full.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, 1.0f);
+    // Those are in terms of the logical camera.
+    full.Erase(ANDROID_SCALER_CROP_REGION);
+    full.Erase(ANDROID_CONTROL_AE_REGIONS);
+    full.Erase(ANDROID_CONTROL_AF_REGIONS);
+    return ParseSettings(full, *LensDescription(lens));
+}
+
+void CameraDeviceSession::SelectLens(const Metadata& settings) {
+    const auto& lenses = description_->lenses();
+    if (lenses == nullptr || lens_ == nullptr) return;
+    const float zoom = lenses->Zoom(settings);
+    const size_t wanted = pinned_lens_.value_or(lenses->Choose(zoom));
+
+    if (std::exchange(first_request_, false) && wanted != lens_index_) {
+        OpenLens(wanted);
+        if (lens_ == nullptr) return;
+    }
+    if (partner_index_.has_value() && partner_ == nullptr) {
+        auto opened = SessionLens::Open(LensDescription(*partner_index_), open_, pipelines_,
+                                        /*yields=*/false);
+        if (opened.ok()) {
+            partner_ = std::move(*opened);
+            partner_->Configure(plans_[*partner_index_]);
+        } else {
+            LOG(ERROR) << name_ << ": " << opened.error().message();
+        }
+    }
+
+    if (standby_ != nullptr && (standby_->Failed() || standby_->Wanted())) {
+        standby_.reset();
+        standby_after_ns_ = NowNs() + kStandbyRetryNs;
+    } else if (standby_ == nullptr && lens_->Wanted() && lens_index_ != lenses->main()) {
+        // Another camera can be opened next to the main lens.
+        LOG(INFO) << name_ << ": makes room for another camera";
+        OpenLens(lenses->main());
+        if (lens_ == nullptr) return;
+        standby_after_ns_ = NowNs() + kStandbyRetryNs;
+    }
+    if (pinned_lens_.has_value()) return;
+
+    const bool flash_busy = flash_lit_ && settings.GetU8(ANDROID_FLASH_MODE) !=
+                                                  ANDROID_FLASH_MODE_TORCH;
+    if (standby_ != nullptr && standby_index_ == wanted && !flash_busy) {
+        if (standby_->Finished()) {
+            TakeOver(settings);
+        } else if (standby_->Ready()) {
+            standby_->Finish();
+        }
+    }
+
+    if (standby_ == nullptr && NowNs() < standby_after_ns_) return;
+    const size_t next = lenses->Standby(
+            zoom, lens_index_,
+            standby_ != nullptr ? std::optional<size_t>(standby_index_) : std::nullopt);
+    if (standby_ == nullptr || next != standby_index_) {
+        StartStandby(next, settings, nullptr);
+    } else if (standby_->Finished() && next != wanted) {
+        // It was about to take over, but is not needed any more.
+        if (auto lens = standby_->Take()) StartStandby(next, settings, std::move(lens));
+    } else {
+        standby_->Update(LensSettings(settings, standby_index_));
+    }
+}
+
+void CameraDeviceSession::OpenLens(size_t lens) {
+    LOG(INFO) << name_ << ": opens camera " << (*description_->lenses())[lens].id;
+    standby_.reset();
+    const auto open = [&](size_t index) {
+        auto opened =
+                SessionLens::Open(LensDescription(index), open_, pipelines_, /*yields=*/true);
+        if (!opened.ok()) {
+            LOG(WARNING) << name_ << ": " << opened.error().message();
+            return false;
+        }
+        lens_ = std::move(*opened);
+        lens_index_ = index;
+        lens_->Configure(plans_[index]);
+        return true;
+    };
+    unlit_.reset();
+    lit_.reset();
+    takeover_ns_ = last_frame_ns_ + kTakeOverGapNs;
+    // Paths are limited: the one of the lens in use may be needed.
+    if (open(lens)) return;
+    const size_t previous = lens_index_;
+    lens_.reset();
+    if (!open(lens)) open(previous);
+}
+
+void CameraDeviceSession::StartStandby(size_t lens, const Metadata& settings,
+                                       std::unique_ptr<SessionLens> opened) {
+    // std::function wants something it can copy.
+    const auto previous = std::make_shared<std::unique_ptr<StandbyLens>>(std::move(standby_));
+    const auto handed = std::make_shared<std::unique_ptr<SessionLens>>(std::move(opened));
+    auto opener = [this, previous, handed, plan = plans_[lens],
+                   description = LensDescription(lens)]()
+            -> ::android::base::Result<std::unique_ptr<SessionLens>> {
+        // Its path may be needed.
+        previous->reset();
+        if (*handed != nullptr) return std::move(*handed);
+        auto opened = SessionLens::Open(description, open_, pipelines_, /*yields=*/true);
+        if (opened.ok()) (*opened)->Configure(plan);
+        return opened;
+    };
+    standby_index_ = lens;
+    standby_ = std::make_unique<StandbyLens>(std::move(opener), LensSettings(settings, lens));
+}
+
+void CameraDeviceSession::TakeOver(const Metadata& settings) {
+    auto next = standby_->Take();
+    if (next == nullptr) return;
+    LOG(INFO) << name_ << ": camera " << (*description_->lenses())[standby_index_].id
+              << " takes over from " << (*description_->lenses())[lens_index_].id;
+    previous_view_ = SketchView(frame_, capture().MapRegion(last_region_));
+    previous_index_ = lens_index_;
+    view_shift_ = {};
+    std::swap(lens_, next);
+    const size_t previous = std::exchange(lens_index_, standby_index_);
+    standby_.reset();
+    StartStandby(previous, settings, std::move(next));
+    // What the flash does was measured with the other one.
+    unlit_.reset();
+    lit_.reset();
+    takeover_ns_ = last_frame_ns_ + kTakeOverGapNs;
+}
+
+Rect CameraDeviceSession::AlignView(const Metadata& settings, const Rect& region) {
+    const auto shift =
+            MatchViews(*previous_view_, SketchView(frame_, capture().MapRegion(region)));
+    previous_view_.reset();
+    if (!shift.has_value()) {
+        LOG(INFO) << name_ << ": the images of the two cameras do not match";
+        return region;
+    }
+    const auto& lenses = *description_->lenses();
+    const float zoom = lenses.Zoom(settings);
+    LOG(INFO) << name_ << ": the image moved by " << shift->x << ", " << shift->y
+              << " at zoom ratio " << zoom;
+    lenses.Align(previous_index_, lens_index_, zoom, shift->x, shift->y);
+    // Which may have moved the field of view already.
+    const Rect aligned = LensSettings(settings, lens_index_).region;
+    view_shift_ = {shift->x - static_cast<double>(aligned.x - region.x) / region.width,
+                   shift->y - static_cast<double>(aligned.y - region.y) / region.height};
+    return Shifted(aligned, view_shift_, camera().active_array());
+}
+
+uint8_t CameraDeviceSession::FixedFocusState(const RequestSettings& settings) {
+    if (settings.af_trigger == ANDROID_CONTROL_AF_TRIGGER_START) fixed_focus_locked_ = true;
+    if (settings.af_trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL ||
+        settings.af_mode == ANDROID_CONTROL_AF_MODE_OFF) {
+        fixed_focus_locked_ = false;
+    }
+    if (fixed_focus_locked_) return ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED;
+    return settings.af_mode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO ||
+                           settings.af_mode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                   ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED
+                   : ANDROID_CONTROL_AF_STATE_INACTIVE;
+}
+
+void CameraDeviceSession::AddLensMetadata(SessionLens& lens, const RequestSettings& settings,
+                                          Metadata* metadata) {
+    const CameraDescription& camera = lens.description();
+    const CaptureStream& stream = lens.stream();
+    if (camera.has_isp()) {
+        const ExposureState& exp = stream.exposure();
+        if (settings.awb_mode == ANDROID_CONTROL_AWB_MODE_AUTO && !settings.awb_lock &&
+            !exp.awb_settled) {
+            metadata->SetU8(ANDROID_CONTROL_AWB_STATE, ANDROID_CONTROL_AWB_STATE_SEARCHING);
+        }
+        metadata->SetU8(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE,
+                        exp.low_light_boost_active
+                                ? ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_ACTIVE
+                                : ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_INACTIVE);
+        metadata->SetI32(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST,
+                        exp.valid ? exp.post_raw_sensitivity_boost : 100);
+        if (const auto range = camera.exposure_time_range()) {
+            const int64_t exposure_ns =
+                    exp.exposure_time_ns.has_value()
+                            ? std::clamp(*exp.exposure_time_ns, (*range)[0], (*range)[1])
+                            : (*range)[0];
+            metadata->SetI64(ANDROID_SENSOR_EXPOSURE_TIME, exposure_ns);
+        }
+        if (const auto range = camera.sensitivity_range()) {
+            const int32_t iso = exp.sensitivity.has_value()
+                                        ? std::clamp(*exp.sensitivity, (*range)[0], (*range)[1])
+                                        : CameraDescription::kBaseIso;
+            metadata->SetI32(ANDROID_SENSOR_SENSITIVITY, iso);
+        }
+        if (camera.has_manual_exposure()) {
+            if (exp.frame_duration_ns.has_value()) {
+                metadata->SetI64(ANDROID_SENSOR_FRAME_DURATION, *exp.frame_duration_ns);
+            }
+        }
+    }
+    if (camera.post_processing().has_value() && stream.exposure().valid) {
+        AddPostProcessingMetadata(camera, stream.exposure(), settings, metadata);
+    }
+    if (description_->has_lens()) {
+        const FocusState& af = stream.focus();
+        const uint8_t fixed_state = FixedFocusState(settings);
+        metadata->SetU8(ANDROID_CONTROL_AF_STATE, camera.has_lens() ? af.state : fixed_state);
+        metadata->SetU8(ANDROID_LENS_STATE,
+                        af.moving ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY);
+        metadata->SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance);
+    }
+}
+
+void CameraDeviceSession::AddPostProcessingMetadata(const CameraDescription& camera,
+                                                    const ExposureState& exposure,
                                                     const RequestSettings& settings,
-                                                    Metadata* metadata) const {
-    const auto& defaults = *description_->post_processing();
+                                                    Metadata* metadata) {
+    const auto& defaults = *camera.post_processing();
     const IspLook& look = exposure.look;
     metadata->Set(ANDROID_COLOR_CORRECTION_GAINS,
                   std::vector<float>{static_cast<float>(exposure.red_gain), 1.0f, 1.0f,
@@ -745,7 +1072,7 @@ void CameraDeviceSession::LightFlash(bool lit) {
 }
 
 bool CameraDeviceSession::HasCurrentLight() const {
-    const auto& measurement = capture_.measurement();
+    const auto& measurement = capture().measurement();
     return measurement.has_value() && measurement->exposed_ns > flash_changed_ns_;
 }
 
@@ -756,11 +1083,11 @@ std::optional<Measurement> CameraDeviceSession::MeterLight(const RequestSettings
     const int64_t start_ns = NowNs();
     std::optional<Measurement> measurement;
     while (NowNs() - start_ns < kMaxMeterNs) {
-        if (auto prepared = capture_.Prepare(metering); !prepared.ok()) break;
-        if (!capture_.Capture(&frame_).ok()) break;
+        if (auto prepared = capture().Prepare(metering); !prepared.ok()) break;
+        if (!capture().Capture(&frame_).ok()) break;
         if (!HasCurrentLight()) continue;
-        measurement = capture_.measurement();
-        if (capture_.exposure().ae_settled && NowNs() >= until_ns) break;
+        measurement = capture().measurement();
+        if (capture().exposure().ae_settled && NowNs() >= until_ns) break;
     }
     return measurement;
 }
@@ -772,23 +1099,23 @@ std::optional<Measurement> CameraDeviceSession::MeterLight(const RequestSettings
     I420Image* const image = raw_only ? nullptr : &frame_;
     RawImage* const raw_image = raw ? &raw_frame_ : nullptr;
     if (!strobe) {
-        if (auto prepared = capture_.Prepare(settings, still, raw); !prepared.ok()) {
+        if (auto prepared = capture().Prepare(settings, still, raw); !prepared.ok()) {
             return prepared.error();
         }
-        return capture_.Capture(image, {.not_before_ns = not_before_ns}, raw_image);
+        return capture().Capture(image, {.not_before_ns = not_before_ns}, raw_image);
     }
 
     if (settings.ae_mode == ANDROID_CONTROL_AE_MODE_OFF) {
-        capture_.BeginFlash(std::nullopt, std::nullopt);
+        capture().BeginFlash(std::nullopt, std::nullopt);
     } else {
         // The pre-flash may have done this already.
-        if (!lit_.has_value() || !capture_.exposure().ae_settled || NowNs() < not_before_ns) {
+        if (!lit_.has_value() || !capture().exposure().ae_settled || NowNs() < not_before_ns) {
             lit_ = MeterLight(settings, not_before_ns);
         }
-        capture_.BeginFlash(unlit_, lit_);
+        capture().BeginFlash(unlit_, lit_);
     }
     ::android::base::Result<int64_t> captured = [&]() -> ::android::base::Result<int64_t> {
-        if (auto prepared = capture_.Prepare(settings, still, raw); !prepared.ok()) {
+        if (auto prepared = capture().Prepare(settings, still, raw); !prepared.ok()) {
             return prepared.error();
         }
         FrameLight light;
@@ -800,10 +1127,10 @@ std::optional<Measurement> CameraDeviceSession::MeterLight(const RequestSettings
         }
         // The frame takes time to process.
         light.exposed = [this] { LightFlash(false); };
-        return capture_.Capture(image, light, raw_image);
+        return capture().Capture(image, light, raw_image);
     }();
     LightFlash(false);
-    capture_.EndFlash();
+    capture().EndFlash();
     return captured;
 }
 

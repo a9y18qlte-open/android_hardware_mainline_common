@@ -145,6 +145,45 @@ are listed as conflicting devices.
 to two streams up to 1920x1440 each and a JPEG stream of any size. The product
 declares the feature `android.hardware.camera.concurrent` itself.
 
+### Logical multi-camera
+
+With `logical.lenses`, cameras with different fields of view also make up one
+camera that changes between them with the zoom ratio. It gets the next free ID, so
+that the others keep theirs, or with `logical.replaces_main` that of its main
+camera; the main camera itself is then not listed, and has a new ID that only
+serves as physical camera ID.
+
+It has the characteristics of its main camera, and a zoom range from the field of
+view of the widest lens to the digital zoom of the narrowest one. For every request:
+
+* The narrowest lens that sees all of the field of view is used, and reported as
+  `LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID`. Images larger than its own are
+  enlarged.
+* The lens that would be next streams as well, on standby: only its raw frames are
+  measured, to keep exposure, white balance and focus up to date for the part of
+  the scene that is shown. When it has to take over, it does so with its next frame.
+  Until it is ready, e.g. because it had to be opened first, the current lens zooms
+  digitally.
+* Auto exposure meters the field of view that is shown, unless the app has set a
+  region, so that the lenses agree about it.
+* Lenses do not look in exactly the same direction. When one takes over, its first
+  image is compared to the last one before, and the difference disappears over some
+  frames. The HAL remembers it, and from then on moves the field of view between
+  the lenses with the zoom ratio.
+* The size of things has to match where lenses take over from each other. The fields
+  of view tell it for lenses without distortion; `magnification` in the tuning file
+  does for others.
+* With a raw stream only the main lens is used.
+* Up to two of the lenses can have streams of their own (physical camera streams).
+  These show the whole field of view of the lens, captured in parallel, and their
+  settings and results are in terms of that lens. The images of the logical camera
+  then come from one lens only: the main one, if it is among them or there is just
+  one, the wider one otherwise.
+
+Next to another open camera only one lens can stream. A camera that opens gets
+the path of the lens on standby, and the main lens is used if the current one is in
+its way.
+
 ### Plain capture nodes
 
 Every `/dev/videoN` node is opened and classified:
@@ -346,6 +385,7 @@ module, one `key values...` line each, `#` comments:
 | `lens` | focal_mm aperture hfov_deg | Physical focal length (mm), f-number, and horizontal field of view (degrees) for camera characteristics. |
 | `noise` | shot read | Noise of the raw samples, see `NoiseModel` in `isp/IspTuning.h`. |
 | `noise_grain` | width height 0-1 | How coarse the noise of the sensor mode of that size is, e.g. 1 for one that is interpolated from groups of pixels of one colour. |
+| `magnification` | factor | Size of things in the middle of the image relative to the main lens of a [logical multi-camera](#logical-multi-camera), for lenses whose field of view does not tell it (distortion). |
 | `sensitivity` | width height factor | Sensitivity of the sensor mode of that size relative to the others, e.g. of a binned mode that sums pixels. |
 
 Statistics of every frame (mean per colour, clipped samples) drive:
@@ -497,6 +537,8 @@ per-device keys when the device is discovered.
 | `hardware_isp`         | bool | `true`  | Let a [hardware ISP](#hardware-isp) make the preview and video images of such cameras. |
 | `mains_hz`             | int  | `50`    | Mains frequency (50 or 60) the AUTO antibanding mode assumes. |
 | `mbus_jpeg`            | bool | `true`  | Offer the JPEG media bus code of media controller sensors as a capture format; `false` when it is a still capture that cannot stream. |
+| `logical.lenses`       | IDs  | unset   | Comma separated IDs of internal cameras that also make up a [logical multi-camera](#logical-multi-camera), the main one first. |
+| `logical.replaces_main` | bool | `false` | The logical camera takes the ID of its main camera, which then only exists as part of it. |
 | `log.verbose`          | bool | `false` | VERBOSE instead of DEBUG logging. |
 
 ### Per-device properties

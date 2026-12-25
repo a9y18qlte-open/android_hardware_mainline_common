@@ -58,6 +58,8 @@ struct RequestSettings {
     float focus_distance = 0.0f;
     // Optional AE metering window in active array coordinates.
     std::optional<Rect> ae_region;
+    // The rest of the frame does not count at all.
+    bool ae_region_only = false;
     // Window AF looks at, in active array coordinates: the request's AF
     // region, or the middle of the field of view.
     Rect af_region;

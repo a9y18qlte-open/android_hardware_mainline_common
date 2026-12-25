@@ -267,6 +267,16 @@ bool CaptureStream::ReadHardwareImage(int64_t frame_ns, I420Image* image) {
     return false;
 }
 
+void CaptureStream::SkipHardwareImages() {
+    if (!hardware_isp_.has_value()) return;
+    VideoDevice* device = pipeline_->isp_device();
+    if (auto frame = device->DequeueFrame(std::chrono::milliseconds(0)); frame.ok()) {
+        if (auto queued = device->QueueFrame(frame->index); !queued.ok()) {
+            LOG(WARNING) << queued.error().message();
+        }
+    }
+}
+
 Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still, bool raw) {
     Settle();
     if (still) prefetched_.reset();
@@ -511,6 +521,7 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
                 .y0 = r.y / h,
                 .x1 = (r.x + r.width) / w,
                 .y1 = (r.y + r.height) / h,
+                .weight = settings.ae_region_only ? 1.0 : Isp3A::MeteringRegion{}.weight,
         });
     } else {
         isp_3a_.SetMeteringRegion(std::nullopt);
@@ -747,6 +758,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         }
         bool given_back = false;
         if (image == nullptr) {
+            SkipHardwareImages();
             converted = raw_ && isp_.Analyze(*format_, *frame, isp_3a_.params());
         } else if (still_quality_) {
             converted = isp_.Analyze(*format_, *frame, isp_3a_.params());
@@ -826,6 +838,16 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, const FrameLight& light
         pending_ = std::async(std::launch::async, [this] { return CaptureFrame(&next_, {}); });
     }
     return (*ready)->timestamp_ns;
+}
+
+Result<void> CaptureStream::Meter() {
+    Discard();
+    auto frame = CaptureFrame(nullptr, {});
+    if (!frame.ok()) return frame.error();
+    focus_ = {.state = af_.state(), .moving = af_.moving(), .distance = af_.distance()};
+    exposure_ = frame->exposure;
+    measurement_ = std::move(frame->measurement);
+    return {};
 }
 
 void CaptureStream::Stop() {

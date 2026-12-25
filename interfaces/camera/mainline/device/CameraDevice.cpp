@@ -10,6 +10,7 @@
 #include <android-base/logging.h>
 #include <system/camera_metadata.h>
 
+#include "device/LensSet.h"
 #include "device/RequestTemplates.h"
 #include "utils/Status.h"
 
@@ -51,8 +52,14 @@ void CameraDevice::Disconnect() {
 }
 
 ::ndk::ScopedAStatus CameraDevice::getPhysicalCameraCharacteristics(
-        const std::string& /*physical_id*/, device::CameraMetadata* characteristics) {
-    // Not a logical multi-camera.
+        const std::string& physical_id, device::CameraMetadata* characteristics) {
+    if (const auto& lenses = description_->lenses(); lenses != nullptr) {
+        for (const auto& lens : lenses->lenses()) {
+            if (lens.id != physical_id) continue;
+            *characteristics = lens.description->characteristics().ToAidl();
+            return ::ndk::ScopedAStatus::ok();
+        }
+    }
     *characteristics = {};
     return ToBinderStatus(Status::ILLEGAL_ARGUMENT);
 }
@@ -152,7 +159,7 @@ void CameraDevice::Disconnect() {
     Metadata session;
     session.SetFloat(ANDROID_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM, description_->max_zoom());
     session.Set(ANDROID_CONTROL_ZOOM_RATIO_RANGE,
-                std::vector<float>{1.0f, description_->max_zoom()});
+                std::vector<float>{description_->min_zoom(), description_->max_zoom()});
     *characteristics = session.ToAidl();
     return ::ndk::ScopedAStatus::ok();
 }

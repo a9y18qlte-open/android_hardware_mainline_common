@@ -57,6 +57,13 @@ struct Properties {
     // Mains frequency (50 or 60 Hz) the AUTO antibanding mode assumes.
     int mains_hz = 50;
 
+    // IDs of the internal cameras behind media devices that also make up a
+    // logical multi-camera, the main one first. Empty: there is none.
+    std::vector<int> logical_lenses;
+    // The logical camera gets the ID of its main camera, which then only exists
+    // as part of it. False: it gets one of its own.
+    bool logical_replaces_main = false;
+
     // False: leave JPEG_1X8 out of the formats of media controller sensors,
     // for those whose JPEG mode is a still capture that cannot stream.
     bool mbus_jpeg = true;

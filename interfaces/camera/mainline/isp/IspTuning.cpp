@@ -165,6 +165,10 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             ok = static_cast<bool>(in >> mode.width >> mode.height >> mode.grain) &&
                  mode.width > 0 && mode.height > 0 && mode.grain >= 0.0f && mode.grain <= 1.0f;
             if (ok) tuning.mode_grain.push_back(mode);
+        } else if (key == "magnification") {
+            float factor = 0.0f;
+            ok = static_cast<bool>(in >> factor) && factor > 0.0f;
+            if (ok) tuning.magnification = factor;
         } else if (key == "flash_ratio") {
             double ratio = 0.0;
             ok = static_cast<bool>(in >> ratio) && ratio >= 1.0;

@@ -13,6 +13,7 @@
 #include <android-base/logging.h>
 #include <android-base/strings.h>
 
+#include "device/LensSet.h"
 #include "utils/Status.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -26,6 +27,8 @@ using ::aidl::android::hardware::camera::common::TorchModeStatus;
 constexpr char kDeviceNamePrefix[] = "device@1.1/internal/";
 // What the framework lets the open cameras cost together.
 constexpr int32_t kAllResources = 100;
+// Key of the logical multi-camera, which is no device.
+constexpr char kLogicalKey[] = "logical";
 
 }  // namespace
 
@@ -57,7 +60,7 @@ bool CameraProvider::WaitForInternalCameras(int count, std::chrono::milliseconds
 
 int CameraProvider::InternalCountLocked() const {
     return static_cast<int>(std::count_if(cameras_.begin(), cameras_.end(), [](const auto& entry) {
-        return entry.second.candidate.internal;
+        return entry.second.candidate.internal && entry.first != kLogicalKey;
     }));
 }
 
@@ -68,7 +71,9 @@ bool CameraProvider::Rescan() {
         std::lock_guard<std::mutex> lock(lock_);
 
         std::vector<CameraCandidate> known;
-        for (const auto& [key, camera] : cameras_) known.push_back(camera.candidate);
+        for (const auto& [key, camera] : cameras_) {
+            if (key != kLogicalKey) known.push_back(camera.candidate);
+        }
         DiscoveryResult result = DiscoverCameras(properties_, hwdb_.get(), known);
         retry = result.retry;
 
@@ -76,7 +81,9 @@ bool CameraProvider::Rescan() {
         // while the old node was still open) is removed and added again; it
         // keeps its ID.
         for (auto it = cameras_.begin(); it != cameras_.end();) {
+            // The logical multi-camera is made of internal ones, which stay.
             const bool present =
+                    it->second.description->lenses() != nullptr ||
                     std::any_of(result.cameras.begin(), result.cameras.end(),
                                 [&](const CameraCandidate& candidate) {
                                     return candidate.key == it->first &&
@@ -127,28 +134,84 @@ bool CameraProvider::Rescan() {
                 LOG(INFO) << "camera " << camera.name << ": flash "
                           << ::android::base::Join(candidate.flash_leds, ", ") << ", "
                           << flash->max_level() << " torch level(s)";
-                flash->SetTorchListener([this, name = camera.name](TorchModeStatus status) {
-                    NotifyTorch(name, status);
-                });
-            }
-            std::function<CameraDevice::ResourceCost()> cost;
-            if (candidate.pipeline != nullptr) {
-                cost = [this, name = camera.name] { return Cost(name); };
             }
             camera.description = description;
-            camera.device = ndk::SharedRefBase::make<CameraDevice>(
-                    camera.name, description, flash, DeviceOpeners(), CreateGrallocBuffers,
-                    pipelines_, std::move(cost));
             camera.candidate = std::move(candidate);
+            camera.device = MakeDevice(camera, std::move(flash));
             LOG(INFO) << "camera " << camera.name << " (" << camera.candidate.key << ") added, "
                       << (camera.candidate.internal ? "internal" : "external");
             changes.push_back({camera.name, CameraDeviceStatus::PRESENT});
             cameras_.emplace(camera.candidate.key, std::move(camera));
         }
+        if (const std::string name = AddLogicalCameraLocked(); !name.empty()) {
+            changes.push_back({name, CameraDeviceStatus::PRESENT});
+        }
     }
     changed_.notify_all();
     Notify(changes);
     return retry;
+}
+
+std::shared_ptr<CameraDevice> CameraProvider::MakeDevice(const Camera& camera,
+                                                         std::shared_ptr<Flash> flash) {
+    if (flash != nullptr) {
+        flash->SetTorchListener([this, name = camera.name](TorchModeStatus status) {
+            NotifyTorch(name, status);
+        });
+    }
+    std::function<CameraDevice::ResourceCost()> cost;
+    if (camera.candidate.pipeline != nullptr) {
+        cost = [this, name = camera.name] { return Cost(name); };
+    }
+    return ndk::SharedRefBase::make<CameraDevice>(camera.name, camera.description,
+                                                  std::move(flash), DeviceOpeners(),
+                                                  CreateGrallocBuffers, pipelines_,
+                                                  std::move(cost));
+}
+
+std::string CameraProvider::AddLogicalCameraLocked() {
+    if (properties_.logical_lenses.empty() || cameras_.count(kLogicalKey) != 0) return "";
+    std::vector<Camera*> cameras;
+    for (const int id : properties_.logical_lenses) {
+        for (auto& [key, camera] : cameras_) {
+            if (camera.id == id && camera.candidate.internal &&
+                camera.candidate.pipeline != nullptr && camera.description->has_isp()) {
+                cameras.push_back(&camera);
+            }
+        }
+    }
+    if (cameras.size() != properties_.logical_lenses.size()) return "";
+    Camera& main = *cameras.front();
+
+    Camera logical;
+    logical.candidate = main.candidate;
+    logical.candidate.key = kLogicalKey;
+    logical.id = ids_.Allocate(kLogicalKey, /*internal=*/true);
+    const auto name = [](int id) { return kDeviceNamePrefix + std::to_string(id); };
+    if (properties_.logical_replaces_main) {
+        std::swap(logical.id, main.id);
+        main.name = name(main.id);
+    }
+    logical.name = name(logical.id);
+    std::vector<Lens> lenses;
+    for (const Camera* camera : cameras) {
+        lenses.push_back({std::to_string(camera->id), camera->description});
+    }
+    const auto set = LensSet::Create(std::move(lenses));
+    if (set == nullptr) {
+        LOG(ERROR) << "no logical camera: the fields of view of its lenses are the same or unknown";
+        if (properties_.logical_replaces_main) std::swap(logical.id, main.id);
+        main.name = name(main.id);
+        ids_.Release(kLogicalKey);
+        return "";
+    }
+    main.hidden = properties_.logical_replaces_main;
+    logical.description = CameraDescription::CreateLogical(set);
+    const auto& leds = logical.candidate.flash_leds;
+    logical.device = MakeDevice(logical, leds.empty() ? nullptr : Flash::Open(leds));
+    LOG(INFO) << "logical camera " << logical.name << " added, zoom ratio " << set->min_zoom()
+              << " to " << set->max_zoom();
+    return cameras_.emplace(kLogicalKey, std::move(logical)).first->second.name;
 }
 
 void CameraProvider::Notify(const std::vector<StatusChange>& changes) {
@@ -203,7 +266,7 @@ void CameraProvider::NotifyTorch(const std::string& name, TorchModeStatus status
     std::lock_guard<std::mutex> lock(lock_);
     std::vector<std::pair<int, std::string>> internal;
     for (const auto& [key, camera] : cameras_) {
-        if (camera.candidate.internal) internal.emplace_back(camera.id, camera.name);
+        if (camera.candidate.internal && !camera.hidden) internal.emplace_back(camera.id, camera.name);
     }
     std::sort(internal.begin(), internal.end());
     ids->clear();
@@ -216,7 +279,7 @@ void CameraProvider::NotifyTorch(const std::string& name, TorchModeStatus status
     *device = nullptr;
     std::lock_guard<std::mutex> lock(lock_);
     for (const auto& [key, camera] : cameras_) {
-        if (camera.name == name) {
+        if (camera.name == name && !camera.hidden) {
             *device = camera.device;
             return ::ndk::ScopedAStatus::ok();
         }
@@ -227,6 +290,20 @@ void CameraProvider::NotifyTorch(const std::string& name, TorchModeStatus status
 
 ::ndk::ScopedAStatus CameraProvider::notifyDeviceStateChange(int64_t /*state*/) {
     return ::ndk::ScopedAStatus::ok();
+}
+
+bool CameraProvider::Conflict(const Camera& a, const Camera& b) {
+    const auto part_of = [](const Camera& lens, const Camera& logical) {
+        const auto& set = logical.description->lenses();
+        return set != nullptr &&
+               std::any_of(set->lenses().begin(), set->lenses().end(), [&](const Lens& entry) {
+                   return entry.id == std::to_string(lens.id);
+               });
+    };
+    // Next to a camera that is no part of it, a logical one makes do with its
+    // main lens.
+    return part_of(a, b) || part_of(b, a) ||
+           !CanStreamTogether(*a.candidate.pipeline, *b.candidate.pipeline);
 }
 
 CameraDevice::ResourceCost CameraProvider::Cost(const std::string& name) {
@@ -241,8 +318,8 @@ CameraDevice::ResourceCost CameraProvider::Cost(const std::string& name) {
         cost.resourceCost = kAllResources / 2;
     }
     for (const auto& [key, other] : cameras_) {
-        if (other.name != name && other.candidate.pipeline != nullptr &&
-            !CanStreamTogether(*camera->second.candidate.pipeline, *other.candidate.pipeline)) {
+        if (other.name != name && !other.hidden && other.candidate.pipeline != nullptr &&
+            Conflict(camera->second, other)) {
             cost.conflictingDevices.push_back(other.name);
         }
     }
@@ -256,7 +333,7 @@ std::vector<std::array<const CameraProvider::Camera*, 2>> CameraProvider::Concur
     std::map<int, const Camera*> cameras;
     for (const auto& [key, camera] : cameras_) {
         const auto& pipeline = camera.candidate.pipeline;
-        if (camera.candidate.internal && pipeline != nullptr && pipeline->alternative != nullptr &&
+        if (camera.candidate.internal && !camera.hidden && pipeline != nullptr && pipeline->alternative != nullptr &&
             camera.description->SupportsConcurrentStreams()) {
             cameras.emplace(camera.id, &camera);
         }
@@ -264,8 +341,7 @@ std::vector<std::array<const CameraProvider::Camera*, 2>> CameraProvider::Concur
     std::vector<std::array<const Camera*, 2>> pairs;
     for (auto first = cameras.begin(); first != cameras.end(); ++first) {
         for (auto second = std::next(first); second != cameras.end(); ++second) {
-            if (CanStreamTogether(*first->second->candidate.pipeline,
-                                  *second->second->candidate.pipeline)) {
+            if (!Conflict(*first->second, *second->second)) {
                 pairs.push_back({first->second, second->second});
             }
         }

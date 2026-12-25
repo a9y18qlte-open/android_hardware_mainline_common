@@ -77,6 +77,21 @@ std::optional<std::vector<std::string>> ParseLedNames(const std::string& value) 
     return names;
 }
 
+// Comma separated camera IDs; nothing if one is malformed.
+std::vector<int> ParseIds(const std::string& value) {
+    std::vector<int> ids;
+    if (value.empty()) return ids;
+    for (const auto& part : ::android::base::Split(value, ",")) {
+        int id;
+        if (!::android::base::ParseInt(::android::base::Trim(part), &id, 0)) {
+            LOG(WARNING) << "ignoring invalid camera IDs \"" << value << "\"";
+            return {};
+        }
+        ids.push_back(id);
+    }
+    return ids;
+}
+
 // Sets `field` from the property `key` of the selector at `prefix` with
 // `parse`, unless a more specific selector already set it.
 template <typename T>
@@ -116,6 +131,9 @@ Properties Properties::Load() {
     props.hardware_isp = GetBoolProperty(Key("hardware_isp"), props.hardware_isp);
     props.mains_hz = GetIntProperty(Key("mains_hz"), props.mains_hz) == 60 ? 60 : 50;
     props.mbus_jpeg = GetBoolProperty(Key("mbus_jpeg"), props.mbus_jpeg);
+    props.logical_lenses = ParseIds(::android::base::GetProperty(Key("logical.lenses"), ""));
+    props.logical_replaces_main =
+            GetBoolProperty(Key("logical.replaces_main"), props.logical_replaces_main);
     props.verbose_logging = GetBoolProperty(Key("log.verbose"), props.verbose_logging);
 
     LOG(INFO) << "loaded properties: " << props.ToString();
@@ -131,6 +149,8 @@ std::string Properties::ToString() const {
        << " software_isp=" << software_isp
        << " hardware_isp=" << hardware_isp << " mains_hz=" << mains_hz
        << " mbus_jpeg=" << mbus_jpeg
+       << " logical.lenses=" << ::android::base::Join(logical_lenses, ",")
+       << " logical.replaces_main=" << logical_replaces_main
        << " log.verbose=" << verbose_logging;
     return os.str();
 }

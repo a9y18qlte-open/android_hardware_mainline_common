@@ -21,6 +21,7 @@
 #include <android-base/stringprintf.h>
 #include <system/camera_metadata.h>
 
+#include "device/LensSet.h"
 #include "isp/Autofocus.h"
 #include "isp/IspTuning.h"
 #include "isp/RawColor.h"
@@ -133,6 +134,41 @@ std::shared_ptr<const CameraDescription> CameraDescription::Create(const CameraC
     return description;
 }
 
+std::shared_ptr<const CameraDescription> CameraDescription::CreateLogical(
+        std::shared_ptr<const LensSet> lenses) {
+    std::shared_ptr<CameraDescription> description(
+            new CameraDescription(*(*lenses)[lenses->main()].description));
+    description->min_zoom_ = lenses->min_zoom();
+    description->max_zoom_ = lenses->max_zoom();
+
+    Metadata& m = description->characteristics_;
+    m.Set(ANDROID_CONTROL_ZOOM_RATIO_RANGE,
+          std::vector<float>{description->min_zoom_, description->max_zoom_});
+    m.SetFloat(ANDROID_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM, description->max_zoom_);
+    std::vector<uint8_t> ids;
+    for (const auto& lens : lenses->lenses()) {
+        ids.insert(ids.end(), lens.id.begin(), lens.id.end());
+        ids.push_back(0);
+    }
+    m.Set(ANDROID_LOGICAL_MULTI_CAMERA_PHYSICAL_IDS, ids);
+    // Every sensor starts its frames when it likes.
+    m.SetU8(ANDROID_LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE,
+            ANDROID_LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE_APPROXIMATE);
+    std::vector<uint8_t> capabilities;
+    if (const auto entry = m.Find(ANDROID_REQUEST_AVAILABLE_CAPABILITIES)) {
+        capabilities.assign(entry->data.u8, entry->data.u8 + entry->count);
+    }
+    capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA);
+    m.Set(ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
+    std::vector<int32_t> result_keys = m.GetI32s(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS);
+    result_keys.push_back(ANDROID_LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
+    m.Set(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, result_keys);
+    m.Set(ANDROID_REQUEST_AVAILABLE_CHARACTERISTICS_KEYS, m.Tags());
+
+    description->lenses_ = std::move(lenses);
+    return description;
+}
+
 CameraDescription::CameraDescription(const CameraCandidate& candidate, int32_t flash_levels)
     : candidate_(candidate), flash_levels_(flash_levels), planner_(candidate.formats) {}
 
@@ -165,6 +201,7 @@ void CameraDescription::BuildCharacteristics() {
     if (candidate_.properties.tuning.has_value()) {
         tuning = LoadIspTuning(*candidate_.properties.tuning);
     }
+    if (tuning.has_value()) magnification_ = tuning->magnification;
     if (tuning.has_value() && tuning->lens.has_value()) {
         focal_length_ = tuning->lens->focal_length;
         aperture_ = tuning->lens->aperture;
@@ -559,6 +596,8 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
     int processed = 0;
     int stalling = 0;
     std::vector<Size> sizes;
+    // Lenses with streams of their own.
+    std::set<size_t> physical;
     for (const auto& stream : config.streams) {
         const std::string what = StringPrintf("stream %d (%dx%d %s)", stream.id, stream.width,
                                               stream.height, toString(stream.format).c_str());
@@ -570,9 +609,16 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
             *why = what + ": rotation is not supported";
             return std::nullopt;
         }
+        const CameraDescription* camera = this;
         if (!stream.physicalCameraId.empty()) {
-            *why = what + ": not a logical camera";
-            return std::nullopt;
+            const auto lens = lenses_ != nullptr ? lenses_->Find(stream.physicalCameraId)
+                                                 : std::nullopt;
+            if (!lens.has_value() || stream.format == PixelFormat::RAW16) {
+                *why = what + ": no camera " + stream.physicalCameraId + " for it";
+                return std::nullopt;
+            }
+            camera = (*lenses_)[*lens].description.get();
+            physical.insert(*lens);
         }
         for (const auto mode : stream.sensorPixelModesUsed) {
             if (mode != SensorPixelMode::ANDROID_SENSOR_PIXEL_MODE_DEFAULT) {
@@ -637,11 +683,18 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
         }
 
         const Size size = {stream.width, stream.height};
-        if (!planner_.IsOutputSize(size)) {
+        if (!camera->planner_.IsOutputSize(size)) {
             *why = what + ": unsupported size";
             return std::nullopt;
         }
-        sizes.push_back(size);
+        // Whatever this one can not capture is enlarged.
+        const Size largest = active_array();
+        sizes.push_back({std::min(size.width, largest.width),
+                         std::min(size.height, largest.height)});
+    }
+    if (physical.size() > 2) {
+        *why = "streams of more than two physical cameras";
+        return std::nullopt;
     }
     if (raw > kMaxRawStreams || processed > kMaxProcessedStreams ||
         stalling > kMaxStallingStreams) {

@@ -319,8 +319,8 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     }
     const float max_zoom = description.max_zoom();
     const float zoom = std::clamp(settings.GetFloat(ANDROID_CONTROL_ZOOM_RATIO).value_or(1.0f),
-                                  1.0f, max_zoom);
-    if (zoom > 1.0f + kZoomEpsilon) {
+                                  description.min_zoom(), max_zoom);
+    if (std::abs(zoom - 1.0f) > kZoomEpsilon) {
         // Zoom ratio takes over; the crop region then stays the full array.
         parsed.region = Centered(array, static_cast<int32_t>(array.width / zoom),
                                  static_cast<int32_t>(array.height / zoom));

@@ -60,11 +60,19 @@ class CameraProvider : public provider::BnCameraProvider {
         // "device@1.1/internal/<id>"
         std::string name;
         std::shared_ptr<const CameraDescription> description;
+        // Only exists as part of the logical multi-camera.
+        bool hidden = false;
         // Handed out by getCameraDeviceInterface(), the same object every
         // time, so that it can keep track of its session.
         std::shared_ptr<CameraDevice> device;
     };
 
+    // Makes the logical multi-camera once all of its lenses are there. Returns
+    // the name of a new one, empty if there is none.
+    std::string AddLogicalCameraLocked();
+    std::shared_ptr<CameraDevice> MakeDevice(const Camera& camera, std::shared_ptr<Flash> flash);
+    // Whether only one of them can be open.
+    static bool Conflict(const Camera& a, const Camera& b);
     CameraDevice::ResourceCost Cost(const std::string& name);
     // Pairs of internal cameras that can stream at the same time, by ID.
     std::vector<std::array<const Camera*, 2>> ConcurrentPairsLocked() const;

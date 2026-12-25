@@ -570,6 +570,7 @@ TEST(IspTuningTest, Parse) {
             "luma_denoise 3.5\n"
             "flash_ratio 4.7\n"
             "noise_grain 5760 4312 0.8\n"
+            "magnification 1.98\n"
             "unknown 1\n",
             "test");
     ASSERT_TRUE(tuning.has_value());
@@ -599,6 +600,7 @@ TEST(IspTuningTest, Parse) {
     EXPECT_DOUBLE_EQ(tuning->flash_ratio, 4.7);
     EXPECT_FLOAT_EQ(tuning->Grain(5760, 4312), 0.8f);
     EXPECT_FLOAT_EQ(tuning->Grain(2880, 2156), 0.0f);
+    EXPECT_EQ(tuning->magnification, 1.98f);
     ASSERT_EQ(tuning->white_locus.size(), 3u);
     EXPECT_DOUBLE_EQ(tuning->white_locus[0].red, 0.47);
     EXPECT_DOUBLE_EQ(tuning->white_locus[2].blue, 0.30);
@@ -1104,6 +1106,27 @@ TEST_F(Isp3ATest, ExposureCompensationShiftsTarget) {
     isp_3a_.SetExposureCompensation(-1.0);
     Step(Stats(Isp3A::kTargetLuminance));
     EXPECT_LT(exposure(), bright_exposure);
+}
+
+TEST_F(Isp3ATest, MeteringRegionOnly) {
+    // Bright on the left, just right on the right.
+    IspStats stats;
+    stats.valid = true;
+    stats.zones.assign(IspStats::kZoneColumns * IspStats::kZoneRows, IspZone{0.18, 0.18, 0.18});
+    for (size_t i = 0; i < stats.zones.size(); ++i) {
+        if (i % IspStats::kZoneColumns < IspStats::kZoneColumns / 2) {
+            stats.zones[i] = {0.9, 0.9, 0.9};
+        }
+    }
+    stats.red = stats.green = stats.blue = 0.54;
+    isp_3a_.SetLocks(/*ae=*/false, /*awb=*/true);
+    const int32_t before = exposure();
+    isp_3a_.SetMeteringRegion(Isp3A::MeteringRegion{0.5, 0.0, 1.0, 1.0, 1.0});
+    for (int i = 0; i < 5; ++i) Step(stats);
+    EXPECT_EQ(exposure(), before);
+    isp_3a_.SetMeteringRegion(Isp3A::MeteringRegion{0.5, 0.0, 1.0, 1.0});
+    for (int i = 0; i < 5; ++i) Step(stats);
+    EXPECT_LT(exposure(), before);
 }
 
 TEST_F(Isp3ATest, MeteringRegionPrioritizesSelectedZones) {

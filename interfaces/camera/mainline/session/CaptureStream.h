@@ -125,6 +125,10 @@ class CaptureStream {
     ::android::base::Result<int64_t> Capture(I420Image* image, const FrameLight& light = {},
                                              RawImage* raw = nullptr);
 
+    // Waits for the next usable frame and only measures it (raw Bayer capture
+    // modes), which keeps exposure, white balance and focus up to date.
+    ::android::base::Result<void> Meter();
+
     // Exposes the next frames for the flash, from what was measured without it
     // and with the flash at torch brightness. Without these the exposure stays.
     // EndFlash() goes back to the exposure for `unlit`.
@@ -177,6 +181,8 @@ class CaptureStream {
     void DropHardwareIsp();
     // The hardware ISP's image of the raw frame of that time.
     bool ReadHardwareImage(int64_t frame_ns, I420Image* image);
+    // Gives back the images the hardware ISP has made.
+    void SkipHardwareImages();
     // Duration of a line and of the frames as they are now, 0 if unknown.
     int64_t LineNs() const;
     int64_t FrameNs() const;

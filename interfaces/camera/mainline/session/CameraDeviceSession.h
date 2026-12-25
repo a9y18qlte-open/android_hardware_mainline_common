@@ -21,14 +21,16 @@
 #include <fmq/AidlMessageQueue.h>
 
 #include "convert/Image.h"
+#include "convert/ViewMatch.h"
 #include "device/CameraDescription.h"
+#include "device/LensSet.h"
 #include "flash/Flash.h"
 #include "jpeg/JpegOutput.h"
 #include "provider/PipelineAllocator.h"
-#include "session/CaptureStream.h"
 #include "session/FlashControl.h"
 #include "session/GraphicBuffers.h"
-#include "session/PipelineController.h"
+#include "session/SessionLens.h"
+#include "session/StandbyLens.h"
 #include "utils/Metadata.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -53,8 +55,8 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     // Use Create(); public for ndk::SharedRefBase::make() only.
     CameraDeviceSession(std::string name, std::shared_ptr<const CameraDescription> description,
                         std::shared_ptr<device::ICameraDeviceCallback> callback,
-                        std::unique_ptr<VideoDevice> device,
-                        std::unique_ptr<PipelineController> pipeline,
+                        std::unique_ptr<SessionLens> lens, const DeviceOpeners& open,
+                        std::shared_ptr<PipelineAllocator> pipelines,
                         std::shared_ptr<GraphicBuffers> buffers, std::shared_ptr<Flash> flash);
     ~CameraDeviceSession() override;
 
@@ -101,6 +103,8 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
         ::aidl::android::hardware::graphics::common::PixelFormat format;
         // Bytes of a BLOB (JPEG) buffer, 0 for other formats.
         int32_t buffer_size = 0;
+        // Set for images of that lens of a logical multi-camera.
+        std::optional<size_t> lens;
     };
 
     // One output buffer of a request.
@@ -127,6 +131,36 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     // Worker thread.
     void Run();
     void Process(PendingRequest& request, uint8_t pipeline_depth);
+    // Of the lens in use.
+    CaptureStream& capture() const { return lens_->stream(); }
+    const CameraDescription& camera() const { return lens_->description(); }
+    // The camera behind a lens of a logical multi-camera.
+    const std::shared_ptr<const CameraDescription>& LensDescription(size_t lens) const;
+    // How to capture `config` with a camera, in `mode` if that is known already.
+    SessionLens::Plan PlanLens(const CameraDescription& description, const std::optional<CaptureMode>& mode,
+                               const device::StreamConfiguration& config) const;
+    // The settings of a request for a lens, with the zoom it reports.
+    RequestSettings LensSettings(const Metadata& settings, size_t lens) const;
+    // For a logical multi-camera: makes the lens the one in use that suits the
+    // zoom ratio of a request best, as soon as it is ready, and keeps the next
+    // one ready.
+    void SelectLens(const Metadata& settings);
+    // Changes over to a lens without having it ready.
+    void OpenLens(size_t lens);
+    void StartStandby(size_t lens, const Metadata& settings, std::unique_ptr<SessionLens> opened);
+    // The settings of a request for images of a single lens, which show all of its
+    // field of view.
+    RequestSettings PhysicalSettings(const Metadata& settings, size_t lens) const;
+    // Makes the lens on standby the one in use, and the other way round.
+    void TakeOver(const Metadata& settings);
+    // For the first image of a lens that took over, of which `region` would be
+    // shown: finds out how far it looks from the lens before. Returns what to
+    // show, which moves to where it should be with the next frames.
+    Rect AlignView(const Metadata& settings, const Rect& region);
+    // AF state of a lens that can not focus, for a camera that has others.
+    uint8_t FixedFocusState(const RequestSettings& settings);
+    // The camera does not work any more: tells the framework.
+    void LoseDevice();
     // Lights the flash or turns it off.
     void LightFlash(bool lit);
     // Whether the last frame was exposed as the flash is now.
@@ -142,9 +176,12 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
                                                   int64_t not_before_ns);
     // Returns all buffers of a request with an error.
     void Fail(PendingRequest& request, device::ErrorCode code);
+    // Adds how the lens captured its last frame to the result.
+    void AddLensMetadata(SessionLens& lens, const RequestSettings& settings, Metadata* metadata);
+    static void AddPostProcessingMetadata(const CameraDescription& camera,
+                                          const ExposureState& exposure,
+                                          const RequestSettings& settings, Metadata* metadata);
     // Adds what raw converters need to know about a frame to its result.
-    void AddPostProcessingMetadata(const ExposureState& exposure, const RequestSettings& settings,
-                                   Metadata* metadata) const;
     void AddRawMetadata(const ExposureState& exposure, Metadata* metadata) const;
     // Writes one output; false if the buffer has to be returned with an error.
     bool WriteOutput(OutputBuffer& output, const I420Image& image, const Rect& region,
@@ -159,8 +196,8 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     const std::shared_ptr<GraphicBuffers> buffers_;
     // May be null.
     const std::shared_ptr<Flash> flash_;
-    // The path of a camera behind a media device, given back when it closes.
-    std::unique_ptr<PipelineAllocator::Lease> lease_;
+    const DeviceOpeners open_;
+    const std::shared_ptr<PipelineAllocator> pipelines_;
     std::unique_ptr<MetadataQueue> request_queue_;
     std::unique_ptr<MetadataQueue> result_queue_;
 
@@ -180,7 +217,35 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
 
     // Only used by the worker thread (and configureStreams(), while the
     // worker is idle).
-    CaptureStream capture_;
+    std::unique_ptr<SessionLens> lens_;
+    // For a logical multi-camera: which one of its lenses that is, how to
+    // capture with each, and the one on standby.
+    size_t lens_index_ = 0;
+    std::vector<SessionLens::Plan> plans_;
+    std::unique_ptr<StandbyLens> standby_;
+    size_t standby_index_ = 0;
+    // No attempt to have a lens on standby before that time (CLOCK_MONOTONIC).
+    int64_t standby_after_ns_ = 0;
+    // The next request is the first one of the stream configuration.
+    bool first_request_ = false;
+    // The only lens for the images of the logical camera: that of raw frames, or
+    // when there are streams of single lenses.
+    std::optional<size_t> pinned_lens_;
+    // The other lens with streams of its own.
+    std::optional<size_t> partner_index_;
+    std::unique_ptr<SessionLens> partner_;
+    I420Image partner_frame_;
+    // Frames read out later (CLOCK_MONOTONIC) come after those of the lens used
+    // before.
+    int64_t takeover_ns_ = 0;
+    int64_t last_frame_ns_ = 0;
+    // The last image of the lens used before, and which one that was.
+    std::optional<ViewSketch> previous_view_;
+    size_t previous_index_ = 0;
+    // Added to the field of view, as a share of it: goes back to 0.
+    ViewShift view_shift_;
+    Rect last_region_;
+    bool fixed_focus_locked_ = false;
     I420Image frame_;
     I420Image scratch_;
     RawImage raw_frame_;
