@@ -77,6 +77,16 @@ class CameraDescription {
         std::vector<float> shading_map;
     };
     const std::optional<RawOutput>& raw_output() const { return raw_output_; }
+    // What images are made with unless the app sets it, for cameras that let it
+    // (ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING).
+    struct PostProcessing {
+        std::array<float, 9> ccm;
+        // (in, out) pairs.
+        std::vector<float> tone_curve;
+    };
+    const std::optional<PostProcessing>& post_processing() const { return post_processing_; }
+    // Points of a tone curve.
+    static constexpr int32_t kMaxCurvePoints = 128;
     // The full field of view: ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE.
     Size active_array() const { return planner_.MaxSize(); }
     float max_zoom() const { return max_zoom_; }
@@ -120,6 +130,7 @@ class CameraDescription {
     float focal_length_ = 0.0f;
     float aperture_ = 0.0f;
     std::optional<RawOutput> raw_output_;
+    std::optional<PostProcessing> post_processing_;
     Metadata characteristics_;
 };
 

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -65,13 +66,37 @@ double ToneCurve(double linear, double contrast);
 // fully and `luma_share` of the luminance shading.
 std::array<std::vector<double>, 4> ShadingGains(const LensShading& lsc, double luma_share);
 
-// What 3A tells the ISP to apply.
+// How an app wants images to look, where that differs from the tuning.
+struct IspLook {
+    // Largest coefficient of `ccm`.
+    static constexpr float kMaxCcm = 4.0f;
+
+    // Replaces the tuning's matrix (row major).
+    std::optional<std::array<float, 9>> ccm;
+    // Tone curves of red, green and blue as (in, out) pairs from 0 to 1, by
+    // increasing input. Empty: the one of the tuning.
+    std::array<std::vector<float>, 3> curves;
+    bool shading = true;
+    bool denoise = true;
+    bool sharpen = true;
+
+    bool operator==(const IspLook&) const = default;
+};
+
+// ToneCurve(), or `curve` (see IspLook) unless that is empty.
+double ToneCurve(double linear, double contrast, const std::vector<float>& curve);
+
+// Points (see IspLook) of a curve, closer to each other in the shadows.
+std::vector<float> SampleToneCurve(const std::function<double(double)>& curve);
+
+// What 3A and the app tell the ISP to apply.
 struct IspParams {
     double red_gain = 1.0;
     double blue_gain = 1.0;
     double digital_gain = 1.0;
     // Of the sensor, for the noise level.
     double analogue_gain = 1.0;
+    IspLook look;
 
     bool operator==(const IspParams&) const = default;
 };
@@ -155,7 +180,8 @@ class SoftIsp {
 
     void Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
                  const IspParams& params);
-    void BuildShading(uint32_t width, uint32_t height);
+    void BuildShading(uint32_t width, bool enabled);
+    void BuildColor(const IspLook& look);
     void RowGains(int y, int color_even, int color_odd, uint32_t* gains) const;
     void UnpackRow(const BayerFormat& bayer, const uint8_t* data, uint32_t stride, int y,
                    Band* band, uint16_t* dst, bool stats, int roi_x = 0, int roi_width = -1);
@@ -201,7 +227,9 @@ class SoftIsp {
     int32_t shading_rows_ = 0;
     std::array<int32_t, 9> ccm_{};
     bool identity_ccm_ = true;
-    std::vector<uint8_t> tone_;
+    // Per output colour, the same one when their curves are.
+    std::array<std::vector<uint8_t>, 3> tone_;
+    std::array<const uint8_t*, 3> tones_{};
     std::array<uint8_t, 256> chroma_{};
     std::vector<std::unique_ptr<Band>> bands_;
     std::vector<uint8_t> scratch_;

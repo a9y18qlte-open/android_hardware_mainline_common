@@ -34,6 +34,8 @@ constexpr int kLinearBits = 14;
 constexpr int kLinearMax = (1 << kLinearBits) - 1;
 constexpr int kShadingOne = 1 << 12;
 constexpr int kCcmShift = 12;
+// Points of a sampled tone curve.
+constexpr int kCurvePoints = 64;
 // Largest Q10 row gain for which (sample x gain) fits into 32 bits.
 constexpr uint32_t kMaxRowGain = 0xffffffffu / 1023;
 // Rows of the output per task.
@@ -102,7 +104,7 @@ inline void Interpolate(const uint16_t* p, int s, int* r, int* g, int* b) {
 struct ColorPipeline {
     const int32_t* m;
     bool identity;
-    const uint8_t* tone;
+    std::array<const uint8_t*, 3> tone;
 
     inline void Correct(int* r, int* g, int* b) const {
         if (identity) return;
@@ -117,9 +119,18 @@ struct ColorPipeline {
     // Writes pixel x of a planar row: `width` red, then green, then blue.
     inline void Apply(int r, int g, int b, uint8_t* row, int x, int width) const {
         Correct(&r, &g, &b);
-        row[x] = tone[r];
-        row[width + x] = tone[g];
-        row[2 * width + x] = tone[b];
+        row[x] = tone[0][r];
+        row[width + x] = tone[1][g];
+        row[2 * width + x] = tone[2][b];
+    }
+
+    // The tone curves for a planar row of corrected colours.
+    inline void ApplyTone(const uint16_t* __restrict linear, int width,
+                          uint8_t* __restrict row) const {
+        for (int channel = 0; channel < 3; ++channel) {
+            const uint8_t* __restrict curve = tone[channel];
+            for (int i = channel * width; i < (channel + 1) * width; ++i) row[i] = curve[linear[i]];
+        }
     }
 };
 
@@ -278,6 +289,37 @@ double ToneCurve(double linear, double contrast) {
     return (1.0 - contrast) * value + contrast * value * value * (3.0 - 2.0 * value);
 }
 
+double ToneCurve(double linear, double contrast, const std::vector<float>& curve) {
+    if (curve.size() < 4) return ToneCurve(linear, contrast);
+    const size_t last = curve.size() / 2 - 1;
+    size_t point = 0;
+    size_t end = last;
+    while (point < end) {
+        const size_t middle = (point + end + 1) / 2;
+        if (curve[2 * middle] <= linear) {
+            point = middle;
+        } else {
+            end = middle - 1;
+        }
+    }
+    const double in = curve[2 * point];
+    const double out = curve[2 * point + 1];
+    if (point == last || linear <= in) return out;
+    const double width = curve[2 * point + 2] - in;
+    return out + (curve[2 * point + 3] - out) * (linear - in) / width;
+}
+
+std::vector<float> SampleToneCurve(const std::function<double(double)>& curve) {
+    std::vector<float> points;
+    for (int i = 0; i < kCurvePoints; ++i) {
+        const double position = static_cast<double>(i) / (kCurvePoints - 1);
+        const double linear = position * position;
+        points.push_back(static_cast<float>(linear));
+        points.push_back(static_cast<float>(std::clamp(curve(linear), 0.0, 1.0)));
+    }
+    return points;
+}
+
 std::array<std::vector<double>, 4> ShadingGains(const LensShading& lsc, double luma_share) {
     const size_t cells = static_cast<size_t>(lsc.columns) * lsc.rows;
     std::array<std::vector<double>, 4> grids;
@@ -336,10 +378,10 @@ SoftIsp::SoftIsp(std::optional<int> black_level)
 
 SoftIsp::~SoftIsp() = default;
 
-void SoftIsp::BuildShading(uint32_t width, uint32_t /*height*/) {
+void SoftIsp::BuildShading(uint32_t width, bool enabled) {
     for (auto& grid : shading_) grid.clear();
     shading_rows_ = 0;
-    if (!tuning_.lens_shading.has_value()) return;
+    if (!enabled || !tuning_.lens_shading.has_value()) return;
 
     const LensShading& lsc = *tuning_.lens_shading;
     const auto grids = ShadingGains(lsc, tuning_.lens_shading_luma);
@@ -392,6 +434,39 @@ void SoftIsp::RowGains(int y, int color_even, int color_odd, uint32_t* gains) co
     }
 }
 
+void SoftIsp::BuildColor(const IspLook& look) {
+    const auto& ccm = look.ccm.has_value() ? look.ccm : tuning_.ccm;
+    identity_ccm_ = !ccm.has_value();
+    if (ccm.has_value()) {
+        for (int i = 0; i < 9; ++i) {
+            ccm_[i] = static_cast<int32_t>(std::lround((*ccm)[i] * (1 << kCcmShift)));
+        }
+    }
+    for (int channel = 0; channel < 3; ++channel) {
+        const auto& curve = look.curves[channel];
+        const auto same = std::find(look.curves.begin(), look.curves.begin() + channel, curve);
+        const auto source = static_cast<size_t>(same - look.curves.begin());
+        if (source < static_cast<size_t>(channel)) {
+            tones_[channel] = tones_[source];
+            continue;
+        }
+        auto& tone = tone_[channel];
+        tone.resize(kLinearMax + 1);
+        for (int i = 0; i <= kLinearMax; ++i) {
+            const double value =
+                    ToneCurve(static_cast<double>(i) / kLinearMax, tuning_.contrast, curve);
+            tone[i] = static_cast<uint8_t>(std::clamp(std::lround(255.0 * value), 0L, 255L));
+        }
+        tones_[channel] = tone.data();
+    }
+    const double saturation =
+            tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : kSaturation);
+    for (int i = 0; i < 256; ++i) {
+        chroma_[i] = static_cast<uint8_t>(std::clamp(
+                static_cast<int>(std::lround(128 + (i - 128) * saturation)), 16, 240));
+    }
+}
+
 void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
                       const IspParams& params) {
     if (bits_ != bayer.bits || width_ != width || height_ != height) {
@@ -401,8 +476,6 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
         const int white = (1 << bits_) - 1;
         black_ = std::clamp(tuning_.black_level.value_or(16 << (bits_ - 8)), 0, white - 1);
         clipped_ = static_cast<int>(white * kClipped);
-        BuildShading(width, height);
-        ++gains_generation_;
         zone_column_.resize(width);
         for (uint32_t x = 0; x < width; ++x) {
             zone_column_[x] = static_cast<uint8_t>(x * IspStats::kZoneColumns / width);
@@ -410,6 +483,10 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
         params_.reset();
     }
     if (!params_.has_value() || *params_ != params) {
+        if (!params_.has_value() || params_->look.shading != params.look.shading) {
+            BuildShading(width, params.look.shading);
+        }
+        if (!params_.has_value() || params_->look != params.look) BuildColor(params.look);
         const double scale = static_cast<double>(kLinearMax) / ((1 << bits_) - 1 - black_);
         const double gains[4] = {params.red_gain, 1.0, 1.0, params.blue_gain};
         for (int color = 0; color < 4; ++color) {
@@ -419,27 +496,6 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
         }
         params_ = params;
         ++gains_generation_;
-    }
-
-    if (tone_.empty()) {
-        if (tuning_.ccm.has_value()) {
-            for (int i = 0; i < 9; ++i) {
-                ccm_[i] = static_cast<int32_t>(std::lround((*tuning_.ccm)[i] * (1 << kCcmShift)));
-            }
-            identity_ccm_ = false;
-        }
-        tone_.resize(kLinearMax + 1);
-        const double contrast = tuning_.contrast;
-        for (int i = 0; i <= kLinearMax; ++i) {
-            const double value = ToneCurve(static_cast<double>(i) / kLinearMax, contrast);
-            tone_[i] = static_cast<uint8_t>(std::clamp(std::lround(255.0 * value), 0L, 255L));
-        }
-        const double saturation =
-                tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : kSaturation);
-        for (int i = 0; i < 256; ++i) {
-            chroma_[i] = static_cast<uint8_t>(std::clamp(
-                    static_cast<int>(std::lround(128 + (i - 128) * saturation)), 16, 240));
-        }
     }
 }
 
@@ -607,7 +663,8 @@ void SoftIsp::EmitRows(Band* band, int rows, int y_first, int y0, int y1, int wi
         source = band->smooth.data();
     }
 
-    const int scale = static_cast<int>(std::lround(tuning_.sharpen * 256));
+    const int scale =
+            params_->look.sharpen ? static_cast<int>(std::lround(tuning_.sharpen * 256)) : 0;
     const int threshold = std::max(tuning_.sharpen_threshold, denoise_ / 6);
     for (int y = y0; y < y1; ++y) {
         const int i = y - y_first;
@@ -653,7 +710,7 @@ void SoftIsp::ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_
                   out_width);
     }
 
-    const ColorPipeline color{ccm_.data(), identity_ccm_, tone_.data()};
+    const ColorPipeline color{ccm_.data(), identity_ccm_, tones_};
     const DemosaicPairFn demosaic = GetDemosaicPair(bayer);
     const int out_rows = p1 - p0;
     band->rgb.resize(static_cast<size_t>(out_rows) * out_width * 3);
@@ -681,7 +738,7 @@ void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uin
 
     int position[4];
     for (int i = 0; i < 4; ++i) position[static_cast<int>(bayer.pattern[i])] = i;
-    const ColorPipeline color{ccm_.data(), identity_ccm_, tone_.data()};
+    const ColorPipeline color{ccm_.data(), identity_ccm_, tones_};
 
     for (int oy = p0; oy < p1; ++oy) {
         const bool core = oy >= y0 && oy < y1;
@@ -712,8 +769,7 @@ void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uin
             lg[ox] = static_cast<uint16_t>(g);
             lb[ox] = static_cast<uint16_t>(b);
         }
-        const uint8_t* __restrict tone = color.tone;
-        for (int i = 0; i < 3 * out_width; ++i) rgb[i] = tone[lr[i]];
+        color.ApplyTone(lr, out_width, rgb);
     }
     EmitRows(band, out_rows, p0, y0, y1, out_width, out);
 }
@@ -746,7 +802,7 @@ void SoftIsp::ProcessBandScaled(const BayerFormat& bayer, const uint8_t* data, u
     const int32_t* __restrict green_blue_x =
             block_columns_[static_cast<int>(BayerColor::kGreenBlue)].data();
     const int32_t* __restrict blue_x = block_columns_[static_cast<int>(BayerColor::kBlue)].data();
-    const ColorPipeline color{ccm_.data(), identity_ccm_, tone_.data()};
+    const ColorPipeline color{ccm_.data(), identity_ccm_, tones_};
 
     const int stats0 = BlockStart(y0, scale_, height);
     const int stats1 = y1 < out_height ? BlockStart(y1, scale_, height) : height;
@@ -773,8 +829,7 @@ void SoftIsp::ProcessBandScaled(const BayerFormat& bayer, const uint8_t* data, u
             lg[ox] = static_cast<uint16_t>(g);
             lb[ox] = static_cast<uint16_t>(b);
         }
-        const uint8_t* __restrict tone = color.tone;
-        for (int i = 0; i < 3 * out_width; ++i) rgb[i] = tone[lr[i]];
+        color.ApplyTone(lr, out_width, rgb);
     }
     EmitRows(band, out_rows, p0, y0, y1, out_width, out);
 }
@@ -888,7 +943,7 @@ std::optional<double> SoftIsp::FocusMeasure(const CaptureFormat& format,
     // curve, then BT.601.
     std::array<uint8_t, kLinearMax + 1> luma;
     for (int i = 0; i <= kLinearMax; ++i) {
-        luma[i] = static_cast<uint8_t>(((220 * tone_[i] + 128) >> 8) + 16);
+        luma[i] = static_cast<uint8_t>(((220 * tones_[1][i] + 128) >> 8) + 16);
     }
     const BayerFormat& bayer = layout->bayer;
     const uint32_t gains[4] = {gain_[static_cast<int>(bayer.ColorAt(0, 0))],
@@ -1099,7 +1154,7 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     const Scale scale = scale_;
     const bool blocks = !roi_active && scale.numerator < scale.denominator;
     denoise_ = 0;
-    if (tuning_.luma_denoise > 0.0f) {
+    if (tuning_.luma_denoise > 0.0f && params.look.denoise) {
         // Below full resolution every pixel averages 2x2 samples: half the
         // noise.
         const double gain = std::max(params.analogue_gain * params.digital_gain, 1.0);
@@ -1173,7 +1228,7 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     }
 
     FinishStats(total_bands);
-    DenoiseChroma(out);
+    if (params.look.denoise) DenoiseChroma(out);
     return true;
 }
 

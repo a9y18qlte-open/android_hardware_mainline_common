@@ -50,6 +50,7 @@ struct ExposureState {
     // White balance gains, relative to green.
     double red_gain = 1.0;
     double blue_gain = 1.0;
+    IspLook look;
 };
 
 // The capture device of a session: streams in the capture mode of the

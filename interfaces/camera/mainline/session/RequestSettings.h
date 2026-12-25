@@ -12,6 +12,7 @@
 
 #include "convert/Image.h"
 #include "device/CameraDescription.h"
+#include "isp/SoftIsp.h"
 #include "utils/Metadata.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -30,6 +31,13 @@ struct RequestSettings {
     bool ae_lock = false;
     bool awb_lock = false;
     uint8_t awb_mode = 0;
+    // How the image has to look, and with AWB_MODE_OFF the gains of red and
+    // blue relative to green (keeps the last ones when not set).
+    IspLook look;
+    // A still capture with HIGH_QUALITY noise reduction or edge enhancement,
+    // which take the software ISP.
+    bool high_quality_still = false;
+    std::optional<std::array<double, 2>> white_balance;
     // BLACK or SOLID_COLOR test pattern: output black frames.
     bool black = false;
 

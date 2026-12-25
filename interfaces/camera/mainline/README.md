@@ -234,8 +234,10 @@ Everything is derived from what the capture node offers:
   AE to settle and uses a multi-frame reference, asymmetric drop detection
   with scene-change gating, a rescan cooldown, and local hill climbing before
   falling back to a bidirectional full sweep on rescans and tap focus; it keeps
-  focus across `AUTO`/`MACRO` to continuous mode transitions. No manual sensor
-  or post processing controls.
+  focus across `AUTO`/`MACRO` to continuous mode transitions.
+* `MANUAL_POST_PROCESSING` for sensors with exposure controls that offer `RAW16`
+  and have a shading table: white balance gains, colour matrix, tone curves, and
+  switches for lens shading correction, noise reduction and edge enhancement.
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
   the AE modes `ON_AUTO_FLASH` and `ON_ALWAYS_FLASH`, and torch strength
   levels when the LEDs have more than one.
@@ -363,7 +365,9 @@ the software ISP takes over.
 
 Black level, white balance and digital gain, lens shading, colour correction,
 tone curve and saturation come from the same tuning file. The VFE does no
-sharpening or denoising. It only sees the upper 8 of the sensor's 10 bits,
+sharpening or denoising, and has one tone curve for all colours: still
+captures with `HIGH_QUALITY` noise reduction or edge enhancement and requests
+with different curves take the software ISP. It only sees the upper 8 of the sensor's 10 bits,
 which tints dark areas without enough noise to hide the steps, so the HAL
 measures the lost bits in the raw frames and corrects the colours with them.
 

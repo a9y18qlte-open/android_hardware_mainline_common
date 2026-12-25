@@ -251,6 +251,107 @@ TEST_F(SoftIspTest, WhiteBalanceGains) {
     EXPECT_GT(isp_.stats().red, isp_.stats().green);
 }
 
+TEST(ToneCurveTest, Points) {
+    EXPECT_EQ(ToneCurve(0.3, 0.2, {}), ToneCurve(0.3, 0.2));
+    const std::vector<float> curve = {0.0f, 0.5f, 0.5f, 1.0f, 0.8f, 0.0f};
+    EXPECT_NEAR(ToneCurve(0.0, 0.2, curve), 0.5, 1e-6);
+    EXPECT_NEAR(ToneCurve(0.25, 0.2, curve), 0.75, 1e-6);
+    EXPECT_NEAR(ToneCurve(0.5, 0.2, curve), 1.0, 1e-6);
+    EXPECT_NEAR(ToneCurve(0.65, 0.2, curve), 0.5, 1e-6);
+    EXPECT_NEAR(ToneCurve(1.0, 0.2, curve), 0.0, 1e-6);
+
+    // Sampled closely enough to look the same.
+    const auto points = SampleToneCurve([](double linear) { return ToneCurve(linear, 0.15); });
+    for (int i = 0; i <= 1000; ++i) {
+        EXPECT_NEAR(ToneCurve(i / 1000.0, 0.0, points), ToneCurve(i / 1000.0, 0.15), 0.004) << i;
+    }
+}
+
+TEST_F(SoftIspTest, Look) {
+    Run(128, 128, 128);
+    const int luma = image_.y()[0];
+
+    // All of them the same curve, then one of its own for red.
+    IspParams params;
+    params.look.curves.fill({0.0f, 0.0f, 1.0f, 1.0f});
+    Run(128, 128, 128, params);
+    EXPECT_NEAR(image_.y()[0], 16 + 0.4686 * 220, 2);
+    EXPECT_NEAR(image_.v()[0], 128, 1);
+    params.look.curves[0] = {0.0f, 1.0f, 1.0f, 1.0f};
+    Run(128, 128, 128, params);
+    EXPECT_GT(image_.v()[0], 160);
+
+    // Only red is left.
+    params.look = {};
+    params.look.ccm = {1, 0, 0, 0, 0, 0, 0, 0, 0};
+    Run(128, 128, 128, params);
+    EXPECT_GT(image_.v()[0], 160);
+    EXPECT_LT(image_.y()[0], luma / 2);
+
+    Run(128, 128, 128);
+    EXPECT_EQ(image_.y()[0], luma);
+    EXPECT_NEAR(image_.v()[0], 128, 2);
+}
+
+TEST(SoftIspLookTest, StepsOff) {
+    constexpr int kWidth = 64;
+    constexpr int kHeight = 48;
+    std::vector<uint8_t> data(kWidth * kHeight);
+    for (int i = 0; i < kWidth * kHeight; ++i) {
+        data[i] = static_cast<uint8_t>(100 + (i / kWidth / 8 % 2) * 40 + i * 7 % 11);
+    }
+    CaptureFormat format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG8;
+    format.width = kWidth;
+    format.height = kHeight;
+    format.planes = {{kWidth, kWidth * kHeight}};
+    CapturedFrame frame;
+    frame.planes = {{data.data(), data.size()}};
+    const auto process = [&](SoftIsp* isp, const IspLook& look) {
+        IspParams params;
+        params.look = look;
+        I420Image image;
+        EXPECT_TRUE(isp->Process(format, frame, params, &image));
+        std::vector<uint8_t> pixels;
+        for (int y = 0; y < kHeight; ++y) {
+            pixels.insert(pixels.end(), image.y() + y * image.y_stride(),
+                          image.y() + y * image.y_stride() + kWidth);
+        }
+        for (int y = 0; y < kHeight / 2; ++y) {
+            pixels.insert(pixels.end(), image.u() + y * image.uv_stride(),
+                          image.u() + y * image.uv_stride() + kWidth / 2);
+        }
+        return pixels;
+    };
+    IspTuning tuning;
+    tuning.ccm = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    SoftIsp plain(tuning);
+    tuning.sharpen = 1.0f;
+    tuning.luma_denoise = 4.0f;
+    tuning.chroma_denoise = 2;
+    LensShading shading;
+    shading.columns = 2;
+    shading.rows = 2;
+    for (auto& gains : shading.gains) gains = {1.0f, 2.0f, 1.0f, 2.0f};
+    tuning.lens_shading = shading;
+    SoftIsp tuned(tuning);
+
+    const auto reference = process(&plain, {});
+    const auto all = process(&tuned, {});
+    for (const auto& [denoise, sharpen, shade] :
+         {std::array<bool, 3>{false, true, true}, {true, false, true}, {true, true, false}}) {
+        IspLook look;
+        look.denoise = denoise;
+        look.sharpen = sharpen;
+        look.shading = shade;
+        const auto image = process(&tuned, look);
+        EXPECT_NE(image, all);
+        EXPECT_NE(image, reference);
+    }
+    EXPECT_EQ(process(&tuned, {.shading = false, .denoise = false, .sharpen = false}), reference);
+    EXPECT_EQ(process(&tuned, {}), all);
+}
+
 TEST_F(SoftIspTest, Clipped) {
     Run(255, 255, 255);
     EXPECT_EQ(isp_.stats().saturated, 1.0);
@@ -785,6 +886,25 @@ TEST(Isp3AWhiteBalanceTest, PresetModesSelectOrderedGainsAndResumeAuto) {
     isp_3a.Update(ZoneStats({{Zone(0.2, 0.4703, 0.572), 192}}));
     EXPECT_NEAR(isp_3a.params().red_gain, 1.0 / 0.4703, 0.01);
     EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.572, 0.01);
+}
+
+TEST(Isp3AWhiteBalanceTest, ManualGains) {
+    Isp3A isp_3a(nullptr, {}, {{0.5, 0.6}, {1.0, 0.3}});
+    isp_3a.SetAwbMode(Isp3A::AwbMode::kDaylight);
+    const IspParams preset = isp_3a.params();
+    IspStats stats;
+    stats.valid = true;
+    stats.red = stats.green = stats.blue = 0.18;
+
+    // Off keeps what was there.
+    isp_3a.SetAwbMode(Isp3A::AwbMode::kOff);
+    isp_3a.Update(stats);
+    EXPECT_EQ(isp_3a.params().red_gain, preset.red_gain);
+    EXPECT_EQ(isp_3a.params().blue_gain, preset.blue_gain);
+    isp_3a.SetWhiteBalance(1.5, 100.0);
+    isp_3a.Update(stats);
+    EXPECT_EQ(isp_3a.params().red_gain, 1.5);
+    EXPECT_EQ(isp_3a.params().blue_gain, Isp3A::kMaxWhiteBalanceGain);
 }
 
 TEST_F(Isp3ATest, ConvergedDoesNothing) {

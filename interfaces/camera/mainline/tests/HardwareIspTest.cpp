@@ -244,6 +244,45 @@ TEST_F(HardwareIspTest, Settings) {
               (std::vector<uint16_t>{256, 128, 128}));
 }
 
+TEST_F(HardwareIspTest, Look) {
+    IspTuning tuning;
+    LensShading shading;
+    shading.columns = 2;
+    shading.rows = 2;
+    for (auto& gains : shading.gains) gains = {1.0f, 2.0f, 1.0f, 2.0f};
+    tuning.lens_shading = shading;
+    auto device = Openers().subdev(kPix);
+    ASSERT_TRUE(device.ok());
+    HardwareIsp isp(device->get(), tuning);
+    EXPECT_EQ(isp.ParamsAt(0), nullptr);
+    IspParams params;
+    ASSERT_TRUE(isp.Start(params));
+    auto& state = graph_.SubDevice(kPix);
+    const auto gamma = state.payloads[HardwareIsp::kGamma];
+    const auto lsc = state.payloads[HardwareIsp::kLensShading];
+
+    params.look.ccm = {0, 1, 0, 1, 0, 0, 0, 0, 1};
+    params.look.curves.fill({0.0f, 0.0f, 1.0f, 0.5f});
+    params.look.shading = false;
+    ASSERT_TRUE(isp.Apply(params));
+    EXPECT_EQ(Values<int32_t>(state.payloads[HardwareIsp::kColorMatrix]),
+              (std::vector<int32_t>{0, 128, 0, 128, 0, 0, 0, 0, 128}));
+    EXPECT_EQ(Values<uint16_t>(state.payloads[HardwareIsp::kGamma]).back(), 8192);
+    EXPECT_EQ(Values<uint16_t>(state.payloads[HardwareIsp::kLensShading]),
+              std::vector<uint16_t>(4 * 17 * 13, 1024));
+    ASSERT_NE(isp.ParamsAt(INT64_MAX), nullptr);
+    EXPECT_EQ(*isp.ParamsAt(INT64_MAX), params);
+    EXPECT_EQ(*isp.ParamsAt(0), IspParams{});
+
+    ASSERT_TRUE(isp.Apply(IspParams{}));
+    EXPECT_EQ(state.payloads[HardwareIsp::kGamma], gamma);
+    EXPECT_EQ(state.payloads[HardwareIsp::kLensShading], lsc);
+
+    EXPECT_TRUE(HardwareIsp::Supports(params.look));
+    params.look.curves[2] = {};
+    EXPECT_FALSE(HardwareIsp::Supports(params.look));
+}
+
 TEST_F(HardwareIspTest, CorrectShadows) {
     IspTuning tuning;
     tuning.black_level = 64;
@@ -304,6 +343,24 @@ TEST_F(HardwareIspTest, Captures) {
     ASSERT_TRUE(stream->Prepare(Settings(), /*still=*/true).ok());
     ASSERT_TRUE(stream->Capture(&image).ok());
     EXPECT_NE(image.y()[0], 77);
+    stream->Stop();
+}
+
+TEST_F(HardwareIspTest, CurvePerColour) {
+    auto stream = Stream();
+    I420Image image;
+    RequestSettings settings = Settings();
+    settings.look.curves = {std::vector<float>{0.0f, 0.0f, 1.0f, 1.0f},
+                            {0.0f, 0.0f, 1.0f, 0.5f},
+                            {0.0f, 0.0f, 1.0f, 0.2f}};
+    ASSERT_TRUE(stream->Prepare(settings).ok());
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_NE(image.y()[0], 77);
+    EXPECT_EQ(stream->exposure().look, settings.look);
+
+    ASSERT_TRUE(stream->Prepare(Settings()).ok());
+    ASSERT_TRUE(stream->Capture(&image).ok());
+    EXPECT_EQ(image.y()[0], 77);
     stream->Stop();
 }
 

@@ -5,10 +5,13 @@
 
 #include "isp/HardwareIsp.h"
 
+#include <time.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 #if defined(__aarch64__)
@@ -36,6 +39,7 @@ constexpr float kMinCorrection = 2.0f;
 constexpr int kShadowLuma = 64;
 // Rows of chroma samples that share a correction.
 constexpr int kCorrectionRows = 4;
+constexpr size_t kHistory = 16;
 
 template <typename T>
 ControlValue Payload(uint32_t id, const std::vector<T>& values) {
@@ -134,26 +138,23 @@ ControlValue HardwareIsp::WhiteBalance(const IspParams& params) const {
     return Payload(kWhiteBalance, gains);
 }
 
-bool HardwareIsp::Start(const IspParams& params) {
-    std::vector<ControlValue> controls;
-    controls.push_back({kBlackLevel, tuning_.black_level.value_or(kDefaultBlackLevel), {}});
-
-    std::vector<uint16_t> gamma(kGammaPoints);
+void HardwareIsp::AddLook(const IspLook& look, std::vector<ControlValue>* controls) {
+    gamma_.resize(kGammaPoints);
     for (int i = 0; i < kGammaPoints; ++i) {
         const double value = ToneCurve(static_cast<double>(i) / (kGammaPoints - 1),
-                                       tuning_.contrast);
-        gamma[i] = static_cast<uint16_t>(
+                                       tuning_.contrast, look.curves[1]);
+        gamma_[i] = static_cast<uint16_t>(
                 std::clamp<long>(std::lround(value * kGammaMax), 0, kGammaMax));
     }
-    controls.push_back(Payload(kGamma, gamma));
-    gamma_ = std::move(gamma);
-    matrix_ = ColorMatrix(tuning_.ccm);
-    controls.push_back(Payload(kColorMatrix, matrix_));
+    controls->push_back(Payload(kGamma, gamma_));
+    matrix_ = ColorMatrix(look.ccm.has_value() ? look.ccm : tuning_.ccm);
+    controls->push_back(Payload(kColorMatrix, matrix_));
     low_bits_.clear();
 
     std::vector<uint16_t> shading(4 * kShadingColumns * kShadingRows, kShadingOne);
     shading_scale_ = 1.0;
-    if (tuning_.lens_shading.has_value()) {
+    for (auto& grid : shading_) grid.clear();
+    if (tuning_.lens_shading.has_value() && look.shading) {
         const LensShading& lsc = *tuning_.lens_shading;
         shading_ = ShadingGains(lsc, tuning_.lens_shading_luma);
         const auto& grids = shading_;
@@ -178,7 +179,28 @@ bool HardwareIsp::Start(const IspParams& params) {
             }
         }
     }
-    controls.push_back(Payload(kLensShading, shading));
+    controls->push_back(Payload(kLensShading, shading));
+}
+
+void HardwareIsp::Applied(const IspParams& params) {
+    params_ = params;
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    history_.emplace_back(now.tv_sec * 1'000'000'000LL + now.tv_nsec, params);
+    if (history_.size() > kHistory) history_.pop_front();
+}
+
+const IspParams* HardwareIsp::ParamsAt(int64_t time_ns) const {
+    const auto later = std::find_if(history_.begin(), history_.end(),
+                                    [&](const auto& entry) { return entry.first > time_ns; });
+    if (history_.empty()) return nullptr;
+    return later == history_.begin() ? &later->second : &std::prev(later)->second;
+}
+
+bool HardwareIsp::Start(const IspParams& params) {
+    std::vector<ControlValue> controls;
+    controls.push_back({kBlackLevel, tuning_.black_level.value_or(kDefaultBlackLevel), {}});
+    AddLook(params.look, &controls);
 
     const double saturation =
             tuning_.saturation.value_or(tuning_.ccm.has_value() ? 1.0 : SoftIsp::kSaturation);
@@ -190,18 +212,26 @@ bool HardwareIsp::Start(const IspParams& params) {
     controls.push_back(WhiteBalance(params));
 
     params_.reset();
+    history_.clear();
     if (!device_->SetControls(controls)) return false;
-    params_ = params;
+    Applied(params);
     return true;
 }
 
 bool HardwareIsp::Apply(const IspParams& params) {
-    if (params_.has_value() && params_->red_gain == params.red_gain &&
+    const bool same_look = params_.has_value() && params_->look == params.look;
+    if (same_look && params_->red_gain == params.red_gain &&
         params_->blue_gain == params.blue_gain && params_->digital_gain == params.digital_gain) {
         return true;
     }
-    if (!device_->SetControls({WhiteBalance(params)})) return false;
-    params_ = params;
+    std::vector<ControlValue> controls;
+    if (!same_look) AddLook(params.look, &controls);
+    controls.push_back(WhiteBalance(params));
+    if (!device_->SetControls(controls)) {
+        if (!same_look) params_.reset();
+        return false;
+    }
+    Applied(params);
     return true;
 }
 
@@ -217,7 +247,7 @@ void HardwareIsp::CorrectShadows(const LowBitStats& stats, I420Image* image) {
     if (first) {
         low_bits_.assign(cells, {});
         cell_shading_.assign(cells, {1.0f, 1.0f, 1.0f});
-        if (tuning_.lens_shading.has_value()) {
+        if (tuning_.lens_shading.has_value() && !shading_[0].empty()) {
             const LensShading& lsc = *tuning_.lens_shading;
             for (size_t cell = 0; cell < cells; ++cell) {
                 const double x = (cell % columns + 0.5) * (lsc.columns - 1) / columns;

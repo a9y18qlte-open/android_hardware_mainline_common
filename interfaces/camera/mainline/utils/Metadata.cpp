@@ -8,6 +8,7 @@
 #include "utils/Metadata.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include <android-base/logging.h>
@@ -206,6 +207,25 @@ std::vector<int32_t> Metadata::GetI32s(uint32_t tag) const {
     return std::vector<int32_t>(entry->data.i32, entry->data.i32 + entry->count);
 }
 
+std::vector<float> Metadata::GetFloats(uint32_t tag) const {
+    auto entry = Find(tag);
+    if (!entry.has_value() || entry->type != TYPE_FLOAT) return {};
+    return std::vector<float>(entry->data.f, entry->data.f + entry->count);
+}
+
+std::vector<float> Metadata::GetRationals(uint32_t tag) const {
+    auto entry = Find(tag);
+    if (!entry.has_value() || entry->type != TYPE_RATIONAL) return {};
+    std::vector<float> values;
+    for (size_t i = 0; i < entry->count; ++i) {
+        const auto& value = entry->data.r[i];
+        values.push_back(value.denominator == 0 ? 0.0f
+                                                : static_cast<float>(value.numerator) /
+                                                          static_cast<float>(value.denominator));
+    }
+    return values;
+}
+
 std::vector<int32_t> Metadata::Tags() const {
     std::vector<int32_t> tags;
     const size_t count = get_camera_metadata_entry_count(buffer_.get());
@@ -220,6 +240,14 @@ std::vector<int32_t> Metadata::Tags() const {
 
 size_t Metadata::EntryCount() const {
     return get_camera_metadata_entry_count(buffer_.get());
+}
+
+std::vector<camera_metadata_rational_t> ToRationals(const std::array<float, 9>& matrix) {
+    std::vector<camera_metadata_rational_t> values;
+    for (const float value : matrix) {
+        values.push_back({static_cast<int32_t>(std::lround(value * 10'000.0)), 10'000});
+    }
+    return values;
 }
 
 }  // namespace aidl::android::hardware::camera::mainline

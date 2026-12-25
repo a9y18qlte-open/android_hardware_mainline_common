@@ -53,6 +53,97 @@ Rect AfRegion(const Metadata& settings, Size array, const Rect& field) {
             height};
 }
 
+// A mode of the settings, `fallback` when missing or not offered.
+uint8_t Mode(const Metadata& settings, uint32_t tag, const Metadata& characteristics,
+             uint32_t available_tag, uint8_t fallback) {
+    const auto mode = settings.GetU8(tag);
+    const auto available = characteristics.Find(available_tag);
+    if (!mode.has_value() || !available.has_value()) return fallback;
+    const uint8_t* end = available->data.u8 + available->count;
+    return std::find(available->data.u8, end, *mode) != end ? *mode : fallback;
+}
+
+std::vector<float> ParseCurve(const Metadata& settings, uint32_t tag) {
+    std::vector<float> curve = settings.GetFloats(tag);
+    if (curve.size() < 4 || curve.size() % 2 != 0 ||
+        curve.size() > 2 * CameraDescription::kMaxCurvePoints) {
+        return {};
+    }
+    for (float& value : curve) {
+        if (!std::isfinite(value)) return {};
+        value = std::clamp(value, 0.0f, 1.0f);
+    }
+    for (size_t i = 2; i < curve.size(); i += 2) {
+        if (curve[i] <= curve[i - 2]) return {};
+    }
+    return curve;
+}
+
+std::array<std::vector<float>, 3> ParseCurves(const Metadata& settings, uint8_t mode) {
+    std::array<std::vector<float>, 3> curves;
+    if (mode == ANDROID_TONEMAP_MODE_CONTRAST_CURVE) {
+        curves = {ParseCurve(settings, ANDROID_TONEMAP_CURVE_RED),
+                  ParseCurve(settings, ANDROID_TONEMAP_CURVE_GREEN),
+                  ParseCurve(settings, ANDROID_TONEMAP_CURVE_BLUE)};
+        for (const auto& curve : curves) {
+            if (curve.empty()) return {};
+        }
+    } else if (mode == ANDROID_TONEMAP_MODE_GAMMA_VALUE) {
+        const float gamma =
+                std::clamp(settings.GetFloat(ANDROID_TONEMAP_GAMMA).value_or(2.2f), 1.0f, 5.0f);
+        curves.fill(SampleToneCurve([&](double linear) { return std::pow(linear, 1.0 / gamma); }));
+    } else if (mode == ANDROID_TONEMAP_MODE_PRESET_CURVE) {
+        const bool rec709 = settings.GetU8(ANDROID_TONEMAP_PRESET_CURVE) ==
+                            ANDROID_TONEMAP_PRESET_CURVE_REC709;
+        curves.fill(SampleToneCurve([&](double linear) {
+            if (!rec709) return ToneCurve(linear, 0.0);
+            return linear < 0.018 ? 4.5 * linear : 1.099 * std::pow(linear, 0.45) - 0.099;
+        }));
+    }
+    return curves;
+}
+
+void ParsePostProcessing(const Metadata& settings, const CameraDescription& description,
+                         RequestSettings* parsed) {
+    const Metadata& m = description.characteristics();
+    const auto off = [&](uint32_t tag, uint32_t available_tag) {
+        // OFF is 0 for all of them.
+        return Mode(settings, tag, m, available_tag, 1) == 0;
+    };
+    IspLook& look = parsed->look;
+    look.sharpen = !off(ANDROID_EDGE_MODE, ANDROID_EDGE_AVAILABLE_EDGE_MODES);
+    look.denoise = !off(ANDROID_NOISE_REDUCTION_MODE,
+                        ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
+    parsed->high_quality_still =
+            settings.GetU8(ANDROID_CONTROL_CAPTURE_INTENT) ==
+                    ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE &&
+            (settings.GetU8(ANDROID_NOISE_REDUCTION_MODE) ==
+                     ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY ||
+             settings.GetU8(ANDROID_EDGE_MODE) == ANDROID_EDGE_MODE_HIGH_QUALITY);
+    look.shading = !off(ANDROID_SHADING_MODE, ANDROID_SHADING_AVAILABLE_MODES);
+    look.curves = ParseCurves(settings, Mode(settings, ANDROID_TONEMAP_MODE, m,
+                                             ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES,
+                                             ANDROID_TONEMAP_MODE_FAST));
+
+    if (parsed->awb_mode != ANDROID_CONTROL_AWB_MODE_OFF ||
+        settings.GetU8(ANDROID_COLOR_CORRECTION_MODE) !=
+                ANDROID_COLOR_CORRECTION_MODE_TRANSFORM_MATRIX) {
+        return;
+    }
+    const auto gains = settings.GetFloats(ANDROID_COLOR_CORRECTION_GAINS);
+    if (gains.size() == 4) {
+        const double green = (gains[1] + gains[2]) / 2.0;
+        if (green > 0.0) parsed->white_balance = {gains[0] / green, gains[3] / green};
+    }
+    const auto transform = settings.GetRationals(ANDROID_COLOR_CORRECTION_TRANSFORM);
+    if (transform.size() == 9) {
+        look.ccm.emplace();
+        std::transform(transform.begin(), transform.end(), look.ccm->begin(), [](float value) {
+            return std::clamp(value, -IspLook::kMaxCcm, IspLook::kMaxCcm);
+        });
+    }
+}
+
 }  // namespace
 
 RequestSettings ParseSettings(const Metadata& settings, const CameraDescription& description) {
@@ -124,6 +215,17 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     parsed.ae_mode = std::find(ae_modes.begin(), ae_modes.end(), requested_ae) != ae_modes.end()
                              ? requested_ae
                              : ANDROID_CONTROL_AE_MODE_ON;
+    const bool automatic =
+            Mode(settings, ANDROID_CONTROL_MODE, description.characteristics(),
+                 ANDROID_CONTROL_AVAILABLE_MODES, ANDROID_CONTROL_MODE_AUTO) !=
+            ANDROID_CONTROL_MODE_OFF;
+    if (!automatic) {
+        parsed.ae_mode = ANDROID_CONTROL_AE_MODE_OFF;
+        parsed.awb_mode = ANDROID_CONTROL_AWB_MODE_OFF;
+    }
+    if (description.post_processing().has_value()) {
+        ParsePostProcessing(settings, description, &parsed);
+    }
     parsed.flash_mode = settings.GetU8(ANDROID_FLASH_MODE).value_or(ANDROID_FLASH_MODE_OFF);
     parsed.precapture_trigger = settings.GetU8(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER)
                                         .value_or(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE);
@@ -131,6 +233,7 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
                            ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
 
     parsed.af_mode = settings.GetU8(ANDROID_CONTROL_AF_MODE).value_or(ANDROID_CONTROL_AF_MODE_OFF);
+    if (!automatic) parsed.af_mode = ANDROID_CONTROL_AF_MODE_OFF;
     parsed.af_trigger = settings.GetU8(ANDROID_CONTROL_AF_TRIGGER)
                                 .value_or(ANDROID_CONTROL_AF_TRIGGER_IDLE);
     parsed.focus_distance = std::max(settings.GetFloat(ANDROID_LENS_FOCUS_DISTANCE).value_or(0.0f),
@@ -224,8 +327,11 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
                              : parsed.ae_lock ? ANDROID_CONTROL_AE_STATE_LOCKED
                                               : ANDROID_CONTROL_AE_STATE_CONVERGED;
     result.SetU8(ANDROID_CONTROL_AE_STATE, ae_state);
-    result.SetU8(ANDROID_CONTROL_AWB_STATE, parsed.awb_lock ? ANDROID_CONTROL_AWB_STATE_LOCKED
-                                                            : ANDROID_CONTROL_AWB_STATE_CONVERGED);
+    result.SetU8(ANDROID_CONTROL_AWB_STATE, parsed.awb_mode == ANDROID_CONTROL_AWB_MODE_OFF
+                                                    ? ANDROID_CONTROL_AWB_STATE_INACTIVE
+                                            : parsed.awb_lock
+                                                    ? ANDROID_CONTROL_AWB_STATE_LOCKED
+                                                    : ANDROID_CONTROL_AWB_STATE_CONVERGED);
     result.SetU8(ANDROID_CONTROL_AF_STATE, ANDROID_CONTROL_AF_STATE_INACTIVE);
     result.SetU8(ANDROID_FLASH_STATE, ANDROID_FLASH_STATE_UNAVAILABLE);
     result.SetU8(ANDROID_LENS_STATE, ANDROID_LENS_STATE_STATIONARY);

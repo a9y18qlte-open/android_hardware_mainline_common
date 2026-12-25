@@ -10,7 +10,9 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "convert/Image.h"
@@ -48,10 +50,18 @@ class HardwareIsp {
     static Size OutputSize(Size size);
     HardwareIsp(ControlDevice* device, const IspTuning& tuning);
 
+    // Whether it can make images that look like that: it has a single tone
+    // curve.
+    static bool Supports(const IspLook& look) {
+        return look.curves[0] == look.curves[1] && look.curves[0] == look.curves[2];
+    }
+
     // Sets everything, before streaming starts.
     bool Start(const IspParams& params);
-    // Sets what 3A changed, for one of the next frames.
+    // Sets what changed, for one of the next frames.
     bool Apply(const IspParams& params);
+    // What applied at that time (CLOCK_MONOTONIC), if it is known.
+    const IspParams* ParamsAt(int64_t time_ns) const;
     // Corrects the colours of dark areas. The VFE only sees the upper 8 of the
     // sensor's 10 bits, which tints dark areas without enough noise. `stats`
     // are those of the raw frame `image` was made of.
@@ -59,12 +69,16 @@ class HardwareIsp {
 
   private:
     ControlValue WhiteBalance(const IspParams& params) const;
+    void AddLook(const IspLook& look, std::vector<ControlValue>* controls);
+    void Applied(const IspParams& params);
 
     ControlDevice* const device_;
     const IspTuning& tuning_;
     // Shading gains below 1 are not possible: what the grid was scaled up by.
     double shading_scale_ = 1.0;
     std::optional<IspParams> params_;
+    // The last ones, and when they were set.
+    std::deque<std::pair<int64_t, IspParams>> history_;
     std::vector<int32_t> matrix_;
     std::vector<uint16_t> gamma_;
     double saturation_ = 1.0;

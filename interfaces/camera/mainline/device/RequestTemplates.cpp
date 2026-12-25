@@ -101,9 +101,30 @@ std::optional<Metadata> BuildRequestTemplate(const CameraDescription& descriptio
 
     m.SetU8(ANDROID_COLOR_CORRECTION_ABERRATION_MODE,
             ANDROID_COLOR_CORRECTION_ABERRATION_MODE_FAST);
-    m.SetU8(ANDROID_EDGE_MODE, ANDROID_EDGE_MODE_OFF);
     m.SetU8(ANDROID_HOT_PIXEL_MODE, ANDROID_HOT_PIXEL_MODE_OFF);
-    m.SetU8(ANDROID_NOISE_REDUCTION_MODE, ANDROID_NOISE_REDUCTION_MODE_OFF);
+    if (const auto& processing = description.post_processing()) {
+        const bool still = type == RequestTemplate::STILL_CAPTURE;
+        m.SetU8(ANDROID_EDGE_MODE, still ? ANDROID_EDGE_MODE_HIGH_QUALITY : ANDROID_EDGE_MODE_FAST);
+        m.SetU8(ANDROID_NOISE_REDUCTION_MODE, still ? ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY
+                                                    : ANDROID_NOISE_REDUCTION_MODE_FAST);
+        m.SetU8(ANDROID_SHADING_MODE,
+                still ? ANDROID_SHADING_MODE_HIGH_QUALITY : ANDROID_SHADING_MODE_FAST);
+        m.SetU8(ANDROID_TONEMAP_MODE,
+                still ? ANDROID_TONEMAP_MODE_HIGH_QUALITY : ANDROID_TONEMAP_MODE_FAST);
+        for (const uint32_t tag : {ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_CURVE_GREEN,
+                                   ANDROID_TONEMAP_CURVE_BLUE}) {
+            m.Set(tag, processing->tone_curve);
+        }
+        m.SetFloat(ANDROID_TONEMAP_GAMMA, 2.2f);
+        m.SetU8(ANDROID_TONEMAP_PRESET_CURVE, ANDROID_TONEMAP_PRESET_CURVE_SRGB);
+        m.SetU8(ANDROID_COLOR_CORRECTION_MODE, still ? ANDROID_COLOR_CORRECTION_MODE_HIGH_QUALITY
+                                                     : ANDROID_COLOR_CORRECTION_MODE_FAST);
+        m.Set(ANDROID_COLOR_CORRECTION_GAINS, std::vector<float>{1.0f, 1.0f, 1.0f, 1.0f});
+        m.Set(ANDROID_COLOR_CORRECTION_TRANSFORM, ToRationals(processing->ccm));
+    } else {
+        m.SetU8(ANDROID_EDGE_MODE, ANDROID_EDGE_MODE_OFF);
+        m.SetU8(ANDROID_NOISE_REDUCTION_MODE, ANDROID_NOISE_REDUCTION_MODE_OFF);
+    }
 
     m.SetU8(ANDROID_FLASH_MODE, ANDROID_FLASH_MODE_OFF);
 

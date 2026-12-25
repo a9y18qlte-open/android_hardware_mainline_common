@@ -59,6 +59,8 @@ bool SameInterval(const Fraction& a, const Fraction& b) {
 
 Isp3A::AwbMode ToAwbMode(uint8_t mode) {
     switch (mode) {
+        case ANDROID_CONTROL_AWB_MODE_OFF:
+            return Isp3A::AwbMode::kOff;
         case ANDROID_CONTROL_AWB_MODE_INCANDESCENT:
             return Isp3A::AwbMode::kIncandescent;
         case ANDROID_CONTROL_AWB_MODE_FLUORESCENT:
@@ -353,7 +355,9 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
                   << target.denominator / std::max(target.numerator, 1u) << " fps";
     }
 
-    const bool hardware_images = hardware_isp_.has_value() && !still;
+    const bool hardware_images = hardware_isp_.has_value() && !still &&
+                                 !settings.high_quality_still &&
+                                 HardwareIsp::Supports(settings.look);
     if (hardware_images != hardware_images_) prefetched_.reset();
     hardware_images_ = hardware_images;
 
@@ -401,6 +405,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     const int changes = isp_3a_.manual_changes();
     const int64_t old_frame_ns = FrameNs();
     Apply3ASettings(settings);
+    if (hardware_isp_.has_value()) hardware_isp_->Apply(isp_3a_.params());
     if (still && isp_3a_.manual_changes() != changes) {
         // The sensor finishes the current frame and the one it already exposes.
         settled_after_ns_ = Now(CLOCK_MONOTONIC) + old_frame_ns + FrameNs();
@@ -450,6 +455,10 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     isp_3a_.SetLowLightBoost(settings.ae_mode ==
                              ANDROID_CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY);
     isp_3a_.SetAwbMode(ToAwbMode(settings.awb_mode));
+    if (settings.white_balance.has_value()) {
+        isp_3a_.SetWhiteBalance((*settings.white_balance)[0], (*settings.white_balance)[1]);
+    }
+    isp_3a_.SetLook(settings.look);
     if (raw_ && settings.ae_mode == ANDROID_CONTROL_AE_MODE_OFF) {
         std::optional<int32_t> exposure_lines;
         if (settings.exposure_time_ns.has_value() && frame_lines_ > 0 &&
@@ -551,6 +560,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             exposure.analogue_gain = isp_3a_.params().analogue_gain;
             exposure.red_gain = isp_3a_.params().red_gain;
             exposure.blue_gain = isp_3a_.params().blue_gain;
+            exposure.look = isp_3a_.params().look;
         }
         const std::optional<Rect> roi = roi_;
         bool converted = false;
@@ -565,7 +575,16 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             LowBitStats low_bits;
             converted = converted &&
                         isp_.Analyze(*format_, *frame, isp_3a_.params(), &low_bits);
-            if (converted) hardware_isp_->CorrectShadows(low_bits, image);
+            if (converted) {
+                hardware_isp_->CorrectShadows(low_bits, image);
+                // Changes apply from the next frame on.
+                if (const IspParams* params =
+                            hardware_isp_->ParamsAt(frame->timestamp_ns - FrameNs())) {
+                    exposure.red_gain = params->red_gain;
+                    exposure.blue_gain = params->blue_gain;
+                    exposure.look = params->look;
+                }
+            }
         }
         if (image == nullptr) {
             converted = raw_ && isp_.Analyze(*format_, *frame, isp_3a_.params());

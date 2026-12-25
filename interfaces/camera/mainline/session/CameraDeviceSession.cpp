@@ -598,6 +598,9 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
             metadata.SetI32(ANDROID_SENSOR_SENSITIVITY, iso);
         }
     }
+    if (description_->post_processing().has_value() && capture_.exposure().valid) {
+        AddPostProcessingMetadata(capture_.exposure(), parsed, &metadata);
+    }
     if (description_->raw_output().has_value()) AddRawMetadata(capture_.exposure(), &metadata);
     if (description_->has_lens()) {
         const FocusState& af = capture_.focus();
@@ -629,6 +632,26 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     SendResult(std::move(result), &metadata);
 }
 
+void CameraDeviceSession::AddPostProcessingMetadata(const ExposureState& exposure,
+                                                    const RequestSettings& settings,
+                                                    Metadata* metadata) const {
+    const auto& defaults = *description_->post_processing();
+    const IspLook& look = exposure.look;
+    metadata->Set(ANDROID_COLOR_CORRECTION_GAINS,
+                  std::vector<float>{static_cast<float>(exposure.red_gain), 1.0f, 1.0f,
+                                     static_cast<float>(exposure.blue_gain)});
+    // Keeps the fractions of the request when they apply.
+    if (!look.ccm.has_value() || look.ccm != settings.look.ccm) {
+        metadata->Set(ANDROID_COLOR_CORRECTION_TRANSFORM,
+                      ToRationals(look.ccm.value_or(defaults.ccm)));
+    }
+    constexpr uint32_t kCurves[] = {ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_CURVE_GREEN,
+                                    ANDROID_TONEMAP_CURVE_BLUE};
+    for (size_t i = 0; i < std::size(kCurves); ++i) {
+        metadata->Set(kCurves[i], look.curves[i].empty() ? defaults.tone_curve : look.curves[i]);
+    }
+}
+
 void CameraDeviceSession::AddRawMetadata(const ExposureState& exposure, Metadata* metadata) const {
     const auto& raw = *description_->raw_output();
     // The raw colour of what white balance takes for neutral.
@@ -653,7 +676,9 @@ void CameraDeviceSession::AddRawMetadata(const ExposureState& exposure, Metadata
     if (!raw.shading_map.empty() &&
         metadata->GetU8(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE) ==
                 ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON) {
-        metadata->Set(ANDROID_STATISTICS_LENS_SHADING_MAP, raw.shading_map);
+        metadata->Set(ANDROID_STATISTICS_LENS_SHADING_MAP,
+                      exposure.look.shading ? raw.shading_map
+                                            : std::vector<float>(raw.shading_map.size(), 1.0f));
     }
 }
 

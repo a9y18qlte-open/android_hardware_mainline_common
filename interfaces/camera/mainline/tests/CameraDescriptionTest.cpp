@@ -19,6 +19,7 @@
 #include <system/camera_metadata.h>
 
 #include "device/CameraDescription.h"
+#include "device/RequestTemplates.h"
 #include "tests/FakeVideoDevice.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -371,6 +372,58 @@ TEST(CameraDescriptionTest, RawOutput) {
                          .has_value());
     EXPECT_FALSE(plain->PlanStreams(Config({MakeStream(0, 2880, 2154, PixelFormat::RAW16)}), &why)
                          .has_value());
+}
+
+TEST(CameraDescriptionTest, PostProcessing) {
+    const std::string path = "/tmp/camera_description_post_test.tuning";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << "black_level 64\nccm 1.5 -0.5 0 0 1 0 0 -0.5 1.5\n"
+            << "awb_locus 0.4703 0.572 1.2057 0.2243\n"
+            << "lsc_grid 2 2\nlsc_r 1 2 1 2\nlsc_gr 1 2 1 2\nlsc_gb 1 2 1 2\nlsc_b 1 2 1 2\n";
+    }
+    CameraCandidate candidate = IspCamera();
+    candidate.properties.tuning = path;
+    candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
+            .exposure = {4, 3000, 1, 100},
+            .gain = {32, 512, 1, 32},
+            .line_ns = 15'000,
+    };
+    auto isp = CameraDescription::Create(candidate);
+    std::remove(path.c_str());
+    ASSERT_NE(isp, nullptr);
+    ASSERT_TRUE(isp->post_processing().has_value());
+    const Metadata& m = isp->characteristics();
+    const auto has = [&](uint32_t tag, uint8_t value) {
+        const auto values = U8s(m, tag);
+        return std::find(values.begin(), values.end(), value) != values.end();
+    };
+    EXPECT_TRUE(has(ANDROID_REQUEST_AVAILABLE_CAPABILITIES,
+                    ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING));
+    EXPECT_TRUE(has(ANDROID_CONTROL_AVAILABLE_MODES, ANDROID_CONTROL_MODE_OFF));
+    EXPECT_TRUE(has(ANDROID_CONTROL_AWB_AVAILABLE_MODES, ANDROID_CONTROL_AWB_MODE_OFF));
+    EXPECT_TRUE(has(ANDROID_EDGE_AVAILABLE_EDGE_MODES, ANDROID_EDGE_MODE_FAST));
+    EXPECT_TRUE(has(ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES,
+                    ANDROID_TONEMAP_MODE_CONTRAST_CURVE));
+    EXPECT_GE(m.GetI32(ANDROID_TONEMAP_MAX_CURVE_POINTS).value_or(0), 64);
+    const auto keys = m.GetI32s(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS);
+    EXPECT_EQ(std::count(keys.begin(), keys.end(), ANDROID_COLOR_CORRECTION_GAINS), 1);
+
+    const auto still = BuildRequestTemplate(*isp, device::RequestTemplate::STILL_CAPTURE);
+    ASSERT_TRUE(still.has_value());
+    EXPECT_EQ(still->GetU8(ANDROID_NOISE_REDUCTION_MODE),
+              ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY);
+    const auto preview = BuildRequestTemplate(*isp, device::RequestTemplate::PREVIEW);
+    ASSERT_TRUE(preview.has_value());
+    EXPECT_EQ(preview->GetU8(ANDROID_TONEMAP_MODE), ANDROID_TONEMAP_MODE_FAST);
+
+    // Without shading correction there is no map to report.
+    auto plain = CameraDescription::Create(IspCamera());
+    ASSERT_NE(plain, nullptr);
+    EXPECT_FALSE(plain->post_processing().has_value());
+    EXPECT_EQ(U8s(plain->characteristics(), ANDROID_EDGE_AVAILABLE_EDGE_MODES),
+              std::vector<uint8_t>{ANDROID_EDGE_MODE_OFF});
 }
 
 TEST(CameraDescriptionTest, IspManualExposure) {

@@ -12,6 +12,7 @@
 #include <system/camera_metadata.h>
 
 #include "session/RequestSettings.h"
+#include "device/RequestTemplates.h"
 
 namespace aidl::android::hardware::camera::mainline {
 namespace {
@@ -181,6 +182,85 @@ TEST(ParseSettingsTest, AwbMode) {
               ANDROID_CONTROL_AWB_MODE_DAYLIGHT);
     settings.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_OFF);
     EXPECT_EQ(ParseSettings(settings, *isp).awb_mode, ANDROID_CONTROL_AWB_MODE_AUTO);
+}
+
+TEST(ParseSettingsTest, PostProcessing) {
+    const std::string path = "/tmp/request_settings_post_test.tuning";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << "black_level 64\nccm 1.5 -0.5 0 0 1 0 0 -0.5 1.5\n"
+            << "awb_locus 0.4703 0.572 1.2057 0.2243\n"
+            << "lsc_grid 2 2\nlsc_r 1 2 1 2\nlsc_gr 1 2 1 2\nlsc_gb 1 2 1 2\nlsc_b 1 2 1 2\n";
+    }
+    CameraCandidate candidate;
+    candidate.key = "/sys/devices/isp";
+    FormatDescription format;
+    format.fourcc = V4L2_PIX_FMT_SGRBG10P;
+    format.sizes = {{2880, 2154, {{1, 30}}}};
+    candidate.formats = {format};
+    candidate.internal = true;
+    candidate.properties.tuning = path;
+    candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
+            .exposure = {4, 3000, 1, 100},
+            .gain = {32, 512, 1, 32},
+            .line_ns = 15'000,
+    };
+    auto isp = CameraDescription::Create(candidate);
+    std::remove(path.c_str());
+    ASSERT_NE(isp, nullptr);
+    EXPECT_EQ(ParseSettings(Metadata(), *isp).look, IspLook{});
+    const auto preview = BuildRequestTemplate(*isp, device::RequestTemplate::PREVIEW);
+    ASSERT_TRUE(preview.has_value());
+    EXPECT_EQ(ParseSettings(*preview, *isp).look, IspLook{});
+    EXPECT_FALSE(ParseSettings(*preview, *isp).high_quality_still);
+    const auto still = BuildRequestTemplate(*isp, device::RequestTemplate::STILL_CAPTURE);
+    ASSERT_TRUE(still.has_value());
+    EXPECT_TRUE(ParseSettings(*still, *isp).high_quality_still);
+
+    Metadata settings = *preview;
+    settings.SetU8(ANDROID_EDGE_MODE, ANDROID_EDGE_MODE_OFF);
+    settings.SetU8(ANDROID_NOISE_REDUCTION_MODE, ANDROID_NOISE_REDUCTION_MODE_OFF);
+    settings.SetU8(ANDROID_SHADING_MODE, ANDROID_SHADING_MODE_OFF);
+    settings.SetU8(ANDROID_COLOR_CORRECTION_MODE, ANDROID_COLOR_CORRECTION_MODE_TRANSFORM_MATRIX);
+    settings.Set(ANDROID_COLOR_CORRECTION_GAINS, std::vector<float>{3.0f, 2.0f, 2.0f, 4.0f});
+    settings.Set(ANDROID_COLOR_CORRECTION_TRANSFORM,
+                 std::vector<camera_metadata_rational_t>{
+                         {1, 2}, {0, 1}, {0, 1}, {0, 1}, {9, 1}, {0, 1}, {0, 1}, {0, 1}, {1, 1}});
+    RequestSettings parsed = ParseSettings(settings, *isp);
+    EXPECT_FALSE(parsed.look.sharpen);
+    EXPECT_FALSE(parsed.look.denoise);
+    EXPECT_FALSE(parsed.look.shading);
+    // Automatic white balance comes first.
+    EXPECT_FALSE(parsed.look.ccm.has_value());
+    EXPECT_FALSE(parsed.white_balance.has_value());
+    settings.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_OFF);
+    parsed = ParseSettings(settings, *isp);
+    EXPECT_EQ(parsed.look.ccm, (std::array<float, 9>{0.5f, 0, 0, 0, 4, 0, 0, 0, 1}));
+    EXPECT_EQ(parsed.white_balance, (std::array<double, 2>{1.5, 2.0}));
+    EXPECT_EQ(BuildResult(settings, parsed, 1, 1).GetU8(ANDROID_CONTROL_AWB_STATE),
+              ANDROID_CONTROL_AWB_STATE_INACTIVE);
+
+    settings.SetU8(ANDROID_TONEMAP_MODE, ANDROID_TONEMAP_MODE_CONTRAST_CURVE);
+    const std::vector<float> curve = {0.0f, 0.0f, 0.5f, 0.75f, 1.0f, 1.0f};
+    for (const uint32_t tag :
+         {ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_CURVE_GREEN, ANDROID_TONEMAP_CURVE_BLUE}) {
+        settings.Set(tag, curve);
+    }
+    EXPECT_EQ(ParseSettings(settings, *isp).look.curves[2], curve);
+    // Not in order: the usual curve.
+    settings.Set(ANDROID_TONEMAP_CURVE_RED, std::vector<float>{1.0f, 0.0f, 0.0f, 1.0f});
+    EXPECT_TRUE(ParseSettings(settings, *isp).look.curves[2].empty());
+    settings.SetU8(ANDROID_TONEMAP_MODE, ANDROID_TONEMAP_MODE_GAMMA_VALUE);
+    settings.SetFloat(ANDROID_TONEMAP_GAMMA, 2.0f);
+    EXPECT_NEAR(ToneCurve(0.25, 0.0, ParseSettings(settings, *isp).look.curves[0]), 0.5, 0.01);
+
+    settings = *preview;
+    settings.SetU8(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_OFF);
+    parsed = ParseSettings(settings, *isp);
+    EXPECT_EQ(parsed.ae_mode, ANDROID_CONTROL_AE_MODE_OFF);
+    EXPECT_EQ(parsed.awb_mode, ANDROID_CONTROL_AWB_MODE_OFF);
+    EXPECT_EQ(parsed.af_mode, ANDROID_CONTROL_AF_MODE_OFF);
 }
 
 TEST(ParseSettingsTest, ManualExposureAndBoost) {

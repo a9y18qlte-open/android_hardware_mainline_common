@@ -331,6 +331,7 @@ void Isp3A::SetAwbMode(AwbMode mode) {
         if (!was_auto) awb_started_ = false;
         return;
     }
+    if (mode == AwbMode::kOff) return;
     double t = 0.18;
     switch (mode) {
         case AwbMode::kShade:
@@ -351,6 +352,7 @@ void Isp3A::SetAwbMode(AwbMode mode) {
         case AwbMode::kIncandescent:
             t = 0.70;
             break;
+        case AwbMode::kOff:
         case AwbMode::kAuto:
             return;
     }
@@ -361,6 +363,11 @@ void Isp3A::SetAwbMode(AwbMode mode) {
                 std::clamp(1.0 / white->blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
         awb_settled_ = true;
     }
+}
+
+void Isp3A::SetWhiteBalance(double red, double blue) {
+    params_.red_gain = std::clamp(red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+    params_.blue_gain = std::clamp(blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
 }
 
 void Isp3A::SetManualExposure(bool manual, std::optional<int32_t> exposure_lines,

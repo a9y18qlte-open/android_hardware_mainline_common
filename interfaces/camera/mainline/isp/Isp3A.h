@@ -56,6 +56,8 @@ class Isp3A {
     };
 
     enum class AwbMode {
+        // Keeps the gains as they are, or takes those of the app.
+        kOff,
         kAuto,
         kIncandescent,
         kFluorescent,
@@ -79,6 +81,9 @@ class Isp3A {
     void SetMeteringRegion(std::optional<MeteringRegion> region);
     void SetLowLightBoost(bool enabled);
     void SetAwbMode(AwbMode mode);
+    // White balance gains relative to green, with AwbMode::kOff.
+    void SetWhiteBalance(double red, double blue);
+    void SetLook(const IspLook& look) { params_.look = look; }
     void SetManualExposure(bool manual, std::optional<int32_t> exposure_lines = std::nullopt,
                            std::optional<double> analogue_factor = std::nullopt,
                            std::optional<double> digital_gain = std::nullopt);

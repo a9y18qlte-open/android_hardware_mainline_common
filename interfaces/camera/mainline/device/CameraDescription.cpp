@@ -24,6 +24,7 @@
 #include "isp/Autofocus.h"
 #include "isp/IspTuning.h"
 #include "isp/RawColor.h"
+#include "isp/SoftIsp.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -175,6 +176,8 @@ void CameraDescription::BuildCharacteristics() {
 
     Metadata& m = characteristics_;
 
+    if (tuning.has_value()) BuildRawOutput(*tuning);
+
     // android.colorCorrection: nothing to correct, FAST is the same as OFF.
     m.Set(ANDROID_COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES,
           std::vector<uint8_t>{ANDROID_COLOR_CORRECTION_ABERRATION_MODE_OFF,
@@ -215,6 +218,18 @@ void CameraDescription::BuildCharacteristics() {
               std::vector<float>{0.3f, 30.0f});
     }
     m.Set(ANDROID_CONTROL_AE_AVAILABLE_MODES, ae_modes_);
+    if (has_manual_exposure() && raw_output_.has_value() && !raw_output_->shading_map.empty()) {
+        post_processing_ = PostProcessing{
+                .ccm = *tuning->ccm,
+                .tone_curve = SampleToneCurve([&](double linear) {
+                    return ToneCurve(linear, tuning->contrast);
+                })};
+    }
+    // Modes of a processing step that can be switched off.
+    const auto step_modes = [this](uint8_t off, uint8_t fast, uint8_t high_quality) {
+        return post_processing_.has_value() ? std::vector<uint8_t>{off, fast, high_quality}
+                                            : std::vector<uint8_t>{off};
+    };
     std::vector<int32_t> fps_ranges;
     for (const auto& range : fps_ranges_) {
         fps_ranges.push_back(range[0]);
@@ -235,7 +250,10 @@ void CameraDescription::BuildCharacteristics() {
     }
     m.Set(ANDROID_CONTROL_AF_AVAILABLE_MODES, af_modes);
     m.Set(ANDROID_CONTROL_AVAILABLE_EFFECTS, std::vector<uint8_t>{ANDROID_CONTROL_EFFECT_MODE_OFF});
-    m.Set(ANDROID_CONTROL_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_CONTROL_MODE_AUTO});
+    m.Set(ANDROID_CONTROL_AVAILABLE_MODES,
+          post_processing_.has_value()
+                  ? std::vector<uint8_t>{ANDROID_CONTROL_MODE_OFF, ANDROID_CONTROL_MODE_AUTO}
+                  : std::vector<uint8_t>{ANDROID_CONTROL_MODE_AUTO});
     m.Set(ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
           std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_DISABLED});
     m.Set(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
@@ -250,6 +268,9 @@ void CameraDescription::BuildCharacteristics() {
                            ANDROID_CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
                            ANDROID_CONTROL_AWB_MODE_SHADE});
     }
+    if (post_processing_.has_value()) {
+        awb_modes_.insert(awb_modes_.begin(), ANDROID_CONTROL_AWB_MODE_OFF);
+    }
     m.Set(ANDROID_CONTROL_AWB_AVAILABLE_MODES, awb_modes_);
     m.SetU8(ANDROID_CONTROL_AWB_LOCK_AVAILABLE, ANDROID_CONTROL_AWB_LOCK_AVAILABLE_TRUE);
     // AE, AWB, AF.
@@ -257,13 +278,27 @@ void CameraDescription::BuildCharacteristics() {
           std::vector<int32_t>{has_isp() ? 1 : 0, 0, has_lens() ? 1 : 0});
     m.Set(ANDROID_CONTROL_ZOOM_RATIO_RANGE, std::vector<float>{1.0f, max_zoom_});
 
-    // android.edge, android.hotPixel, android.noiseReduction, android.shading
-    m.Set(ANDROID_EDGE_AVAILABLE_EDGE_MODES, std::vector<uint8_t>{ANDROID_EDGE_MODE_OFF});
+    // android.edge, android.hotPixel, android.noiseReduction, android.shading,
+    // android.tonemap
+    m.Set(ANDROID_EDGE_AVAILABLE_EDGE_MODES,
+          step_modes(ANDROID_EDGE_MODE_OFF, ANDROID_EDGE_MODE_FAST,
+                     ANDROID_EDGE_MODE_HIGH_QUALITY));
     m.Set(ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,
           std::vector<uint8_t>{ANDROID_HOT_PIXEL_MODE_OFF});
     m.Set(ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
-          std::vector<uint8_t>{ANDROID_NOISE_REDUCTION_MODE_OFF});
-    m.Set(ANDROID_SHADING_AVAILABLE_MODES, std::vector<uint8_t>{ANDROID_SHADING_MODE_OFF});
+          step_modes(ANDROID_NOISE_REDUCTION_MODE_OFF, ANDROID_NOISE_REDUCTION_MODE_FAST,
+                     ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY));
+    m.Set(ANDROID_SHADING_AVAILABLE_MODES,
+          step_modes(ANDROID_SHADING_MODE_OFF, ANDROID_SHADING_MODE_FAST,
+                     ANDROID_SHADING_MODE_HIGH_QUALITY));
+    if (post_processing_.has_value()) {
+        m.Set(ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES,
+              std::vector<uint8_t>{ANDROID_TONEMAP_MODE_CONTRAST_CURVE, ANDROID_TONEMAP_MODE_FAST,
+                                   ANDROID_TONEMAP_MODE_HIGH_QUALITY,
+                                   ANDROID_TONEMAP_MODE_GAMMA_VALUE,
+                                   ANDROID_TONEMAP_MODE_PRESET_CURVE});
+        m.SetI32(ANDROID_TONEMAP_MAX_CURVE_POINTS, kMaxCurvePoints);
+    }
 
     // android.flash: LEDs at torch brightness, also for flash captures.
     m.SetU8(ANDROID_FLASH_INFO_AVAILABLE,
@@ -306,9 +341,11 @@ void CameraDescription::BuildCharacteristics() {
     }
 
     // android.request
-    if (tuning.has_value()) BuildRawOutput(*tuning);
     std::vector<uint8_t> capabilities = {ANDROID_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE};
     if (raw_output_.has_value()) capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_RAW);
+    if (post_processing_.has_value()) {
+        capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
+    }
     m.Set(ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
     m.SetI32(ANDROID_REQUEST_MAX_NUM_INPUT_STREAMS, 0);
     m.Set(ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS,
@@ -328,6 +365,14 @@ void CameraDescription::BuildCharacteristics() {
     if (has_lens()) {
         request_keys.push_back(ANDROID_CONTROL_AF_REGIONS);
         request_keys.push_back(ANDROID_LENS_FOCUS_DISTANCE);
+    }
+    if (post_processing_.has_value()) {
+        request_keys.insert(request_keys.end(),
+                            {ANDROID_COLOR_CORRECTION_GAINS, ANDROID_COLOR_CORRECTION_MODE,
+                             ANDROID_COLOR_CORRECTION_TRANSFORM, ANDROID_SHADING_MODE,
+                             ANDROID_TONEMAP_CURVE_BLUE, ANDROID_TONEMAP_CURVE_GREEN,
+                             ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_GAMMA,
+                             ANDROID_TONEMAP_MODE, ANDROID_TONEMAP_PRESET_CURVE});
     }
     m.Set(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, request_keys);
     std::vector<int32_t> result_keys = request_keys;

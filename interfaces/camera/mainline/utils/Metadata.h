@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -60,6 +61,9 @@ class Metadata {
     std::optional<float> GetFloat(uint32_t tag) const;
     std::optional<double> GetDouble(uint32_t tag) const;
     std::vector<int32_t> GetI32s(uint32_t tag) const;
+    std::vector<float> GetFloats(uint32_t tag) const;
+    // Rationals, with 0 for those without a denominator.
+    std::vector<float> GetRationals(uint32_t tag) const;
 
     // All tags present, in storage order.
     std::vector<int32_t> Tags() const;
@@ -81,5 +85,8 @@ class Metadata {
 
     Buffer buffer_;
 };
+
+// ANDROID_COLOR_CORRECTION_TRANSFORM of a row major matrix.
+std::vector<camera_metadata_rational_t> ToRationals(const std::array<float, 9>& matrix);
 
 }  // namespace aidl::android::hardware::camera::mainline
