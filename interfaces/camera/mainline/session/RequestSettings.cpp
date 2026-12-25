@@ -421,6 +421,10 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     parsed.stabilize = description.stabilization().has_value() && high_speed.empty() &&
                        settings.GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE) ==
                                ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON;
+    parsed.bokeh = description.bokeh().has_value() && high_speed.empty() &&
+                   control_mode == ANDROID_CONTROL_MODE_USE_EXTENDED_SCENE_MODE &&
+                   settings.GetU8(ANDROID_CONTROL_EXTENDED_SCENE_MODE) ==
+                           ANDROID_CONTROL_EXTENDED_SCENE_MODE_BOKEH_STILL_CAPTURE;
 
     const auto pattern = settings.GetI32(ANDROID_SENSOR_TEST_PATTERN_MODE);
     parsed.black = pattern == ANDROID_SENSOR_TEST_PATTERN_MODE_SOLID_COLOR ||
@@ -534,6 +538,14 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
     result.SetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE,
                  parsed.stabilize ? ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON
                                   : ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+    if (parsed.bokeh) {
+        result.SetU8(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_USE_EXTENDED_SCENE_MODE);
+        result.SetU8(ANDROID_CONTROL_EXTENDED_SCENE_MODE,
+                     ANDROID_CONTROL_EXTENDED_SCENE_MODE_BOKEH_STILL_CAPTURE);
+    } else if (settings.Find(ANDROID_CONTROL_EXTENDED_SCENE_MODE).has_value()) {
+        result.SetU8(ANDROID_CONTROL_EXTENDED_SCENE_MODE,
+                     ANDROID_CONTROL_EXTENDED_SCENE_MODE_DISABLED);
+    }
     result.SetU8(ANDROID_CONTROL_AE_ANTIBANDING_MODE, parsed.antibanding_mode);
     result.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
                std::vector<int32_t>{parsed.fps_range[0], parsed.fps_range[1]});

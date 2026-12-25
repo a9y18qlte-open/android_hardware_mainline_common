@@ -203,6 +203,41 @@ std::shared_ptr<const CameraDescription> CameraDescription::CreateLogical(
     return description;
 }
 
+std::shared_ptr<const CameraDescription> CameraDescription::WithBokeh(BokehInfo bokeh) const {
+    std::shared_ptr<CameraDescription> description(new CameraDescription(*this));
+    Metadata& m = description->characteristics_;
+    auto append_unique_u8 = [&](uint32_t tag, uint8_t value) {
+        std::vector<uint8_t> values;
+        if (const auto entry = m.Find(tag)) {
+            values.assign(entry->data.u8, entry->data.u8 + entry->count);
+        }
+        if (std::find(values.begin(), values.end(), value) == values.end()) {
+            values.push_back(value);
+            m.Set(tag, values);
+        }
+    };
+    auto append_unique_i32 = [&](uint32_t tag, int32_t value) {
+        std::vector<int32_t> values = m.GetI32s(tag);
+        if (std::find(values.begin(), values.end(), value) == values.end()) {
+            values.push_back(value);
+            m.Set(tag, values);
+        }
+    };
+    append_unique_u8(ANDROID_CONTROL_AVAILABLE_MODES, ANDROID_CONTROL_MODE_USE_EXTENDED_SCENE_MODE);
+    m.Set(ANDROID_CONTROL_AVAILABLE_EXTENDED_SCENE_MODE_MAX_SIZES,
+          std::vector<int32_t>{ANDROID_CONTROL_EXTENDED_SCENE_MODE_DISABLED, 0, 0,
+                               ANDROID_CONTROL_EXTENDED_SCENE_MODE_BOKEH_STILL_CAPTURE,
+                               bokeh.max_size.width, bokeh.max_size.height});
+    m.Set(ANDROID_CONTROL_AVAILABLE_EXTENDED_SCENE_MODE_ZOOM_RATIO_RANGES,
+          std::vector<float>{1.0f, 1.0f});
+    append_unique_i32(ANDROID_REQUEST_AVAILABLE_SESSION_KEYS, ANDROID_CONTROL_EXTENDED_SCENE_MODE);
+    append_unique_i32(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, ANDROID_CONTROL_EXTENDED_SCENE_MODE);
+    append_unique_i32(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, ANDROID_CONTROL_EXTENDED_SCENE_MODE);
+    m.Set(ANDROID_REQUEST_AVAILABLE_CHARACTERISTICS_KEYS, m.Tags());
+    description->bokeh_ = std::move(bokeh);
+    return description;
+}
+
 CameraDescription::CameraDescription(const CameraCandidate& candidate, int32_t flash_levels)
     : candidate_(candidate),
       flash_levels_(flash_levels),

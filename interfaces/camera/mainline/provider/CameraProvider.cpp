@@ -7,13 +7,17 @@
 
 #include "provider/CameraProvider.h"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <set>
 
 #include <android-base/logging.h>
 #include <android-base/strings.h>
 
+#include "bokeh/Bokeh.h"
 #include "device/LensSet.h"
+#include "isp/IspTuning.h"
 #include "stab/GlWarper.h"
 #include "stab/GyroSource.h"
 #include "utils/Status.h"
@@ -122,6 +126,8 @@ bool CameraProvider::Rescan() {
             added.front().internal && added.front().facing == Facing::kBack) {
             std::rotate(added.begin() + 1, first_front, first_front + 1);
         }
+        std::set<std::string> added_keys;
+        std::map<std::string, std::shared_ptr<Flash>> added_flashes;
         for (auto& candidate : added) {
             candidate.gyroscope = candidate.internal && GyroSource::HasGyroscope();
             candidate.gpu_scaling = candidate.internal && candidate.pipeline != nullptr &&
@@ -143,11 +149,17 @@ bool CameraProvider::Rescan() {
             }
             camera.description = description;
             camera.candidate = std::move(candidate);
-            camera.device = MakeDevice(camera, std::move(flash));
+            added_flashes[camera.candidate.key] = std::move(flash);
+            added_keys.insert(camera.candidate.key);
+            cameras_.emplace(camera.candidate.key, std::move(camera));
+        }
+        ResolveBokehLocked(added_keys);
+        for (const std::string& key : added_keys) {
+            Camera& camera = cameras_.at(key);
+            camera.device = MakeDevice(camera, std::move(added_flashes[key]));
             LOG(INFO) << "camera " << camera.name << " (" << camera.candidate.key << ") added, "
                       << (camera.candidate.internal ? "internal" : "external");
             changes.push_back({camera.name, CameraDeviceStatus::PRESENT});
-            cameras_.emplace(camera.candidate.key, std::move(camera));
         }
         if (const std::string name = AddLogicalCameraLocked(); !name.empty()) {
             changes.push_back({name, CameraDeviceStatus::PRESENT});
@@ -173,6 +185,62 @@ std::shared_ptr<CameraDevice> CameraProvider::MakeDevice(const Camera& camera,
                                                   std::move(flash), DeviceOpeners(),
                                                   CreateGrallocBuffers, pipelines_,
                                                   std::move(cost));
+}
+
+void CameraProvider::ResolveBokehLocked(const std::set<std::string>& added_keys) {
+    for (const std::string& key : added_keys) {
+        auto it = cameras_.find(key);
+        if (it == cameras_.end() || !it->second.candidate.internal ||
+            !it->second.candidate.properties.tuning.has_value()) {
+            continue;
+        }
+        Camera& camera = it->second;
+        auto tuning = LoadIspTuning(*camera.candidate.properties.tuning);
+        if (!tuning.has_value() || !tuning->bokeh.has_value()) continue;
+        BokehConfig config = *tuning->bokeh;
+        if (!ApplyBokehOverrides(&config)) {
+            LOG(INFO) << camera.name << ": bokeh disabled by property or incomplete config";
+            continue;
+        }
+        if (access(config.helper.c_str(), X_OK) != 0) {
+            LOG(INFO) << camera.name << ": bokeh helper not executable: " << config.helper;
+            continue;
+        }
+        const Camera* depth = nullptr;
+        for (const auto& [other_key, other] : cameras_) {
+            if (other_key == key || other_key == kLogicalKey || !other.candidate.internal) continue;
+            const bool id_match = std::to_string(other.id) == config.depth_camera;
+            const bool sel_match =
+                    std::find(other.candidate.selectors.begin(), other.candidate.selectors.end(),
+                              config.depth_camera) != other.candidate.selectors.end();
+            if (id_match || sel_match) {
+                depth = &other;
+                break;
+            }
+        }
+        if (depth == nullptr) {
+            LOG(INFO) << camera.name << ": bokeh depth camera not found: " << config.depth_camera;
+            continue;
+        }
+        std::vector<uint8_t> calibration;
+        if (!ReadBokehCalibration(config.cal_path, config.cal_offset, config.cal_size,
+                                  &calibration)) {
+            LOG(INFO) << camera.name << ": bokeh calibration unreadable: " << config.cal_path
+                      << " offset=" << config.cal_offset << " size=" << config.cal_size;
+            continue;
+        }
+        BokehInfo info;
+        info.helper = config.helper;
+        info.depth_description = depth->description;
+        info.calibration = std::move(calibration);
+        info.max_size = BokehMaxSize(camera.description->planner());
+        info.fov = config.fov;
+        camera.description = camera.description->WithBokeh(std::move(info));
+        LOG(INFO) << camera.name << ": bokeh enabled (depth " << depth->name << ", max "
+                  << camera.description->bokeh()->max_size.width << "x"
+                  << camera.description->bokeh()->max_size.height << ", helper " << config.helper
+                  << ", cal " << config.cal_path << "@" << config.cal_offset << ")";
+    }
 }
 
 std::string CameraProvider::AddLogicalCameraLocked() {

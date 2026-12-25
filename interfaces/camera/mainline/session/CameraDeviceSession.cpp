@@ -252,6 +252,7 @@ bool CameraDeviceSession::IsClosed() {
     std::lock_guard<std::mutex> lock(lock_);
     standby_.reset();
     partner_.reset();
+    bokeh_lens_.reset();
     lens_.reset();
     if (flash_ != nullptr) flash_->Release();
     FreeAllBuffersLocked();
@@ -279,11 +280,19 @@ bool CameraDeviceSession::IsClosed() {
     }
 
     bool stabilize = false;
-    if (description_->stabilization().has_value() && !config.sessionParams.metadata.empty() &&
+    bool bokeh_session = false;
+    if (!config.sessionParams.metadata.empty() &&
         config.operationMode != device::StreamConfigurationMode::CONSTRAINED_HIGH_SPEED_MODE) {
         const auto params = Metadata::FromAidl(config.sessionParams);
-        stabilize = params.has_value() && params->GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE) ==
-                                                  ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON;
+        if (params.has_value()) {
+            stabilize = description_->stabilization().has_value() &&
+                        params->GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE) ==
+                                ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON;
+            bokeh_session =
+                    description_->bokeh().has_value() &&
+                    params->GetU8(ANDROID_CONTROL_EXTENDED_SCENE_MODE) ==
+                            ANDROID_CONTROL_EXTENDED_SCENE_MODE_BOKEH_STILL_CAPTURE;
+        }
     }
     std::vector<SessionLens::Plan> plans;
     if (const auto& lenses = description_->lenses(); lenses != nullptr) {
@@ -359,6 +368,11 @@ bool CameraDeviceSession::IsClosed() {
     pinned_lens_.reset();
     partner_index_.reset();
     partner_.reset();
+    bokeh_session_ = bokeh_session;
+    bokeh_open_failed_ = false;
+    bokeh_lens_warm_ = false;
+    bokeh_aux_ready_ = false;
+    bokeh_lens_.reset();
     if (const auto& lenses = description_->lenses(); lenses != nullptr) {
         std::set<size_t> single;
         bool raw = false;
@@ -538,8 +552,15 @@ SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& descrip
         return metadata.has_value() && metadata->GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE) ==
                                                ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON;
     };
-    *required = description_->stabilization().has_value() &&
-                stabilize(old_params) != stabilize(new_params);
+    const auto bokeh = [](const device::CameraMetadata& params) {
+        const auto metadata = params.metadata.empty() ? std::nullopt : Metadata::FromAidl(params);
+        return metadata.has_value() &&
+               metadata->GetU8(ANDROID_CONTROL_EXTENDED_SCENE_MODE) ==
+                       ANDROID_CONTROL_EXTENDED_SCENE_MODE_BOKEH_STILL_CAPTURE;
+    };
+    *required = (description_->stabilization().has_value() &&
+                 stabilize(old_params) != stabilize(new_params)) ||
+                (description_->bokeh().has_value() && bokeh(old_params) != bokeh(new_params));
     return ::ndk::ScopedAStatus::ok();
 }
 
@@ -763,6 +784,39 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     const bool raw_only =
             outputs(PixelFormat::RAW16) == static_cast<ptrdiff_t>(request.outputs.size());
     const bool still = raw || outputs(PixelFormat::BLOB) > 0;
+    const bool bokeh_request =
+            parsed.bokeh && still && !raw_only && !parsed.black &&
+            outputs(PixelFormat::BLOB) > 0 && description_->bokeh().has_value() &&
+            description_->lenses() == nullptr &&
+            std::any_of(request.outputs.begin(), request.outputs.end(), [&](const OutputBuffer& o) {
+                return o.stream.format == PixelFormat::BLOB &&
+                       o.stream.size.width <= description_->bokeh()->max_size.width &&
+                       o.stream.size.height <= description_->bokeh()->max_size.height;
+            });
+    bokeh_aux_ready_ = false;
+    if (bokeh_session_ || bokeh_request) EnsureBokehLens();
+    std::future<::android::base::Result<int64_t>> bokeh_future;
+    if (bokeh_request && bokeh_lens_ != nullptr) {
+        const bool warmup = !std::exchange(bokeh_lens_warm_, true);
+        bokeh_future = std::async(std::launch::async, [&]() -> ::android::base::Result<int64_t> {
+            Metadata depth_meta;
+            depth_meta.SetU8(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_AUTO);
+            depth_meta.SetU8(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON);
+            depth_meta.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
+            const RequestSettings depth_settings =
+                    ParseSettings(depth_meta, bokeh_lens_->description());
+            CaptureStream& stream = bokeh_lens_->stream();
+            const int tries = warmup ? 5 : 1;
+            ::android::base::Result<int64_t> last;
+            for (int i = 0; i < tries; ++i) {
+                auto prepared = stream.Prepare(depth_settings, false);
+                if (!prepared.ok()) return prepared.error();
+                last = stream.Capture(&bokeh_aux_frame_);
+                if (!last.ok()) return last.error();
+            }
+            return last;
+        });
+    }
     // Streams of single lenses.
     const auto from = [&](std::optional<size_t> lens) {
         return lens.has_value() &&
@@ -800,6 +854,14 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
             partner_timestamp = *result;
         } else if (captured.ok()) {
             captured = result.error();
+        }
+    }
+    if (bokeh_future.valid()) {
+        const auto result = bokeh_future.get();
+        if (result.ok()) {
+            bokeh_aux_ready_ = true;
+        } else {
+            LOG(WARNING) << name_ << ": bokeh depth capture failed: " << result.error().message();
         }
     }
     if (flash.lit && !flash.keep_lit) {
@@ -928,7 +990,9 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         const bool ok = stabilized.count(&output) != 0 ||
                         (from_partner
                                  ? WriteOutput(output, partner_frame_, partner_region, metadata)
-                                 : WriteOutput(output, frame_, shown, metadata));
+                                 : WriteOutput(output, frame_, shown, metadata,
+                                               bokeh_request && output.stream.format == PixelFormat::BLOB,
+                                               &parsed));
         if (!ok) {
             NotifyMsg error;
             error.set<NotifyMsg::Tag::error>(ErrorMsg{.frameNumber = request.frame_number,
@@ -1499,8 +1563,71 @@ std::set<const CameraDeviceSession::OutputBuffer*> CameraDeviceSession::WriteSta
     return done;
 }
 
+void CameraDeviceSession::EnsureBokehLens() {
+    if (bokeh_lens_ != nullptr || bokeh_open_failed_ || !description_->bokeh().has_value()) return;
+    const auto& depth_desc = description_->bokeh()->depth_description;
+    if (depth_desc == nullptr) {
+        bokeh_open_failed_ = true;
+        return;
+    }
+    auto opened = SessionLens::Open(depth_desc, open_, pipelines_, /*yields=*/false);
+    if (!opened.ok()) {
+        LOG(WARNING) << name_ << ": cannot open bokeh depth camera: " << opened.error().message();
+        bokeh_open_failed_ = true;
+        return;
+    }
+    const std::vector<Size> target = {{1280, 960}};
+    auto mode = depth_desc->planner().PlanPreview(target);
+    if (!mode.has_value()) mode = depth_desc->planner().Plan(target);
+    if (!mode.has_value()) {
+        const Size largest = depth_desc->active_array();
+        mode = depth_desc->planner().Plan({largest});
+    }
+    if (!mode.has_value()) {
+        LOG(WARNING) << name_ << ": no capture mode for bokeh depth camera";
+        bokeh_open_failed_ = true;
+        return;
+    }
+    SessionLens::Plan plan;
+    plan.preview = MakePlan(*mode, target);
+    (*opened)->Configure(plan);
+    bokeh_lens_ = std::move(*opened);
+    bokeh_lens_warm_ = false;
+    LOG(INFO) << name_ << ": bokeh depth camera opened (" << mode->size.width << "x"
+              << mode->size.height << " at " << plan.preview.scale.numerator << "/"
+              << plan.preview.scale.denominator << ")";
+}
+
+bool CameraDeviceSession::ApplyBokehToImage(const I420Image& main_image, const Rect& region,
+                                            Size target_size, const RequestSettings& parsed,
+                                            I420Image* out) {
+    if (!bokeh_aux_ready_ || !description_->bokeh().has_value()) return false;
+    const auto& bokeh = *description_->bokeh();
+    if (target_size.width > bokeh.max_size.width || target_size.height > bokeh.max_size.height) {
+        return false;
+    }
+    const Rect parsed_crop = CenterCropToAspect(parsed.region, target_size);
+    const Rect full_af = parsed.af_region;
+    const int32_t af_cx = full_af.x + full_af.width / 2;
+    const int32_t af_cy = full_af.y + full_af.height / 2;
+    const int32_t focus_x =
+            parsed_crop.width > 0
+                    ? static_cast<int32_t>(static_cast<int64_t>(af_cx - parsed_crop.x) *
+                                           target_size.width / parsed_crop.width)
+                    : target_size.width / 2;
+    const int32_t focus_y =
+            parsed_crop.height > 0
+                    ? static_cast<int32_t>(static_cast<int64_t>(af_cy - parsed_crop.y) *
+                                           target_size.height / parsed_crop.height)
+                    : target_size.height / 2;
+    return RunBokeh(bokeh, main_image, region, target_size, bokeh_aux_frame_,
+                    camera().active_array(), bokeh.depth_description->active_array(), focus_x,
+                    focus_y, BokehBlurLevel(), out);
+}
+
 bool CameraDeviceSession::WriteOutput(OutputBuffer& output, const I420Image& image,
-                                      const Rect& region, const Metadata& settings) {
+                                      const Rect& region, const Metadata& settings,
+                                      bool bokeh_still, const RequestSettings* parsed) {
     if (!WaitForBuffer(output)) return false;
 
     const Size size = output.stream.size;
@@ -1524,8 +1651,18 @@ bool CameraDeviceSession::WriteOutput(OutputBuffer& output, const I420Image& ima
             // BLOB buffers are one row of buffer_size bytes.
             const Size bytes = {output.stream.buffer_size, 1};
             if (auto destination = buffers_->Lock(output.handle, bytes)) {
-                ok = WriteJpeg(image, region, size, settings, jpeg_context_, destination->data,
-                               static_cast<size_t>(output.stream.buffer_size), &jpeg_workspace_);
+                const I420Image* source = &image;
+                Rect jpeg_region = region;
+                if (bokeh_still && parsed != nullptr &&
+                    ApplyBokehToImage(image, region, size, *parsed, &bokeh_out_frame_)) {
+                    source = &bokeh_out_frame_;
+                    jpeg_region = {0, 0, bokeh_out_frame_.width(), bokeh_out_frame_.height()};
+                } else if (bokeh_still) {
+                    LOG(WARNING) << name_ << ": bokeh failed, encoding unblurred still";
+                }
+                ok = WriteJpeg(*source, jpeg_region, size, settings, jpeg_context_,
+                               destination->data, static_cast<size_t>(output.stream.buffer_size),
+                               &jpeg_workspace_);
                 buffers_->Unlock(output.handle);
             }
             break;

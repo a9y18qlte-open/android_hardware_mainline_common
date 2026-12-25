@@ -61,10 +61,17 @@ bool LensShading::Valid() const {
     });
 }
 
+bool BokehConfig::Valid() const {
+    return !helper.empty() && helper[0] == '/' && !depth_camera.empty() && !cal_path.empty() &&
+           cal_path[0] == '/' && cal_size > 0 && cal_size <= 65536 && fov > 0.0f && fov < 180.0f;
+}
+
 std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::string& name) {
     IspTuning tuning;
     LensShading shading;
     bool has_shading = false;
+    BokehConfig bokeh;
+    bool has_bokeh = false;
     std::istringstream lines(text);
     std::string line;
     int number = 0;
@@ -190,6 +197,27 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
                           [](const WhitePoint& a, const WhitePoint& b) { return a.red < b.red; });
                 tuning.white_locus = std::move(locus);
             }
+        } else if (key == "bokeh_helper") {
+            ok = static_cast<bool>(in >> bokeh.helper) && !bokeh.helper.empty() &&
+                 bokeh.helper[0] == '/';
+            if (ok) has_bokeh = true;
+        } else if (key == "bokeh_depth_camera") {
+            ok = static_cast<bool>(in >> bokeh.depth_camera) && !bokeh.depth_camera.empty();
+            if (ok) has_bokeh = true;
+        } else if (key == "bokeh_cal_path") {
+            ok = static_cast<bool>(in >> bokeh.cal_path) && !bokeh.cal_path.empty() &&
+                 bokeh.cal_path[0] == '/';
+            if (ok) has_bokeh = true;
+        } else if (key == "bokeh_cal_offset") {
+            ok = static_cast<bool>(in >> bokeh.cal_offset);
+            if (ok) has_bokeh = true;
+        } else if (key == "bokeh_cal_size") {
+            ok = static_cast<bool>(in >> bokeh.cal_size) && bokeh.cal_size > 0 &&
+                 bokeh.cal_size <= 65536;
+            if (ok) has_bokeh = true;
+        } else if (key == "bokeh_fov") {
+            ok = static_cast<bool>(in >> bokeh.fov) && bokeh.fov > 0.0f && bokeh.fov < 180.0f;
+            if (ok) has_bokeh = true;
         } else {
             LOG(WARNING) << name << ":" << number << ": unknown key " << key;
             continue;
@@ -202,6 +230,13 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             tuning.lens_shading = std::move(shading);
         } else {
             LOG(WARNING) << name << ": incomplete lens shading tables, ignored";
+        }
+    }
+    if (has_bokeh) {
+        if (bokeh.Valid()) {
+            tuning.bokeh = std::move(bokeh);
+        } else {
+            LOG(WARNING) << name << ": incomplete bokeh config, ignored";
         }
     }
     return tuning;

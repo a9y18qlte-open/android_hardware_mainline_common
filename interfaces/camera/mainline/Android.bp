@@ -64,6 +64,7 @@ cc_library_static {
     defaults: ["android.hardware.camera.provider-service.mainline_defaults"],
     srcs: [
         "Properties.cpp",
+        "bokeh/Bokeh.cpp",
         "config/CameraHwdb.cpp",
         "convert/FormatConverter.cpp",
         "convert/Image.cpp",
@@ -138,6 +139,7 @@ cc_test {
     defaults: ["android.hardware.camera.provider-service.mainline_defaults"],
     srcs: [
         "tests/AutofocusTest.cpp",
+        "tests/BokehTest.cpp",
         "tests/CameraDescriptionTest.cpp",
         "tests/CameraHwdbTest.cpp",
         "tests/CameraIdAllocatorTest.cpp",

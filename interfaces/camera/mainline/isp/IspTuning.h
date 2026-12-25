@@ -83,6 +83,19 @@ struct NoiseModel {
     double read = 1e-7;
 };
 
+// Dual-camera bokeh configuration from a tuning file.
+struct BokehConfig {
+    std::string helper;
+    // Sensor model/entity selector or numeric camera ID of the depth camera.
+    std::string depth_camera;
+    std::string cal_path;
+    uint64_t cal_offset = 0;
+    uint32_t cal_size = 0;
+    float fov = 0.0f;
+
+    bool Valid() const;
+};
+
 // Tuning of the software ISP for one camera module. Everything is optional;
 // unset values keep the generic behaviour.
 struct IspTuning {
@@ -129,6 +142,7 @@ struct IspTuning {
     std::vector<ModeGrain> mode_grain;
     // Light of the flash at its flash current, relative to torch brightness.
     double flash_ratio = 4.0;
+    std::optional<BokehConfig> bokeh;
 
     // Sensitivity of the mode of that size, 1 when not listed.
     double Sensitivity(int32_t width, int32_t height) const;
@@ -155,6 +169,12 @@ struct IspTuning {
 //   noise_grain <width> <height> <0-1>   (one line per mode with coarse noise)
 //   flash_ratio <factor>   (light of the flash over that of the torch)
 //   awb_locus <r/g> <b/g> [<r/g> <b/g>...]   (gray under 2+ light sources)
+//   bokeh_helper <path>
+//   bokeh_depth_camera <selector-or-id>
+//   bokeh_cal_path <path>
+//   bokeh_cal_offset <bytes>
+//   bokeh_cal_size <bytes>
+//   bokeh_fov <degrees>
 // Unknown keys and malformed lines are logged and skipped.
 std::optional<IspTuning> LoadIspTuning(const std::string& path);
 std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::string& name);

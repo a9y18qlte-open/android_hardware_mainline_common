@@ -347,6 +347,15 @@ Everything is derived from what the capture node offers:
   full size would require shrinking default `ACTIVE_ARRAY_SIZE` and moving 24 MP
   outputs behind `MAXIMUM_RESOLUTION`.
 * Video stabilisation, see [there](#video-stabilisation).
+* Dual-camera bokeh (`CONTROL_MODE_USE_EXTENDED_SCENE_MODE` with
+  `CONTROL_EXTENDED_SCENE_MODE_BOKEH_STILL_CAPTURE`, max size set to the largest
+  binned full-field capture mode and zoom ratio range `[1.0, 1.0]`) when the
+  tuning file sets `bokeh_helper`, `bokeh_depth_camera`, `bokeh_cal_path`,
+  `bokeh_cal_offset`, `bokeh_cal_size` and `bokeh_fov`, the helper executable
+  exists, the depth camera is present, and the calibration blob is readable and
+  non-blank. Bokeh still requests capture the depth camera alongside the main
+  camera, invoke the helper over anonymous pipes with NV21 frames, and fall back
+  to the unblurred still on any error.
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
   the AE modes `ON_AUTO_FLASH`, `ON_ALWAYS_FLASH` and `ON_AUTO_FLASH_REDEYE`, and
   torch strength levels when the LEDs have more than one.
@@ -659,6 +668,11 @@ per-device keys when the device is discovered.
 | `mbus_jpeg`            | bool | `true`  | Offer the JPEG media bus code of media controller sensors as a capture format; `false` when it is a still capture that cannot stream. |
 | `logical.lenses`       | IDs  | unset   | Comma separated IDs of internal cameras that also make up a [logical multi-camera](#logical-multi-camera), the main one first. |
 | `logical.replaces_main` | bool | `false` | The logical camera takes the ID of its main camera, which then only exists as part of it. |
+| `bokeh.enable`         | bool | `true`  | Set `false` to disable dual-camera bokeh even when configured and available. |
+| `bokeh.helper`         | path | unset   | Override `bokeh_helper` from the tuning file (absolute path). |
+| `bokeh.cal_path`       | path | unset   | Override `bokeh_cal_path` from the tuning file (resets offset to `0` unless `bokeh.cal_offset` is set). |
+| `bokeh.cal_offset`     | int  | unset   | Override `bokeh_cal_offset` from the tuning file (decimal or `0x` hex). |
+| `bokeh.blur`           | int  | `70`    | Bokeh blur intensity (0–100). |
 | `log.verbose`          | bool | `false` | VERBOSE instead of DEBUG logging. |
 
 ### Per-device properties

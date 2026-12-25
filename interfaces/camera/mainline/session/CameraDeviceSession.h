@@ -207,7 +207,11 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     std::set<const OutputBuffer*> WriteUpscaled(PendingRequest& request, const Rect& region);
     // Writes one output; false if the buffer has to be returned with an error.
     bool WriteOutput(OutputBuffer& output, const I420Image& image, const Rect& region,
-                     const Metadata& settings);
+                     const Metadata& settings, bool bokeh_still = false,
+                     const RequestSettings* parsed = nullptr);
+    void EnsureBokehLens();
+    bool ApplyBokehToImage(const I420Image& main_image, const Rect& region, Size target_size,
+                           const RequestSettings& parsed, I420Image* out);
     device::StreamBuffer ReturnBuffer(OutputBuffer& output, bool ok);
     void SendResult(device::CaptureResult result, const Metadata* metadata);
     void Notify(const std::vector<device::NotifyMsg>& messages);
@@ -260,6 +264,14 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     std::optional<size_t> partner_index_;
     std::unique_ptr<SessionLens> partner_;
     I420Image partner_frame_;
+    // Depth lens for dual-camera bokeh still captures.
+    bool bokeh_session_ = false;
+    bool bokeh_open_failed_ = false;
+    bool bokeh_lens_warm_ = false;
+    std::unique_ptr<SessionLens> bokeh_lens_;
+    I420Image bokeh_aux_frame_;
+    I420Image bokeh_out_frame_;
+    bool bokeh_aux_ready_ = false;
     // Frames read out later (CLOCK_MONOTONIC) come after those of the lens used
     // before.
     int64_t takeover_ns_ = 0;

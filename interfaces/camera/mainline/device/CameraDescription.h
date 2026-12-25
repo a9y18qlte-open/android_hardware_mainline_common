@@ -14,6 +14,7 @@
 #include <aidl/android/hardware/camera/device/StreamConfiguration.h>
 #include <system/camera_metadata.h>
 
+#include "bokeh/Bokeh.h"
 #include "device/StreamPlanner.h"
 #include "isp/BayerFormat.h"
 #include "isp/IspTuning.h"
@@ -56,6 +57,9 @@ class CameraDescription {
     // range of all of them.
     static std::shared_ptr<const CameraDescription> CreateLogical(
             std::shared_ptr<const LensSet> lenses);
+
+    // Copy of this description advertising BOKEH_STILL_CAPTURE with `bokeh`.
+    std::shared_ptr<const CameraDescription> WithBokeh(BokehInfo bokeh) const;
 
     const CameraCandidate& candidate() const { return candidate_; }
     const StreamPlanner& planner() const { return planner_; }
@@ -117,6 +121,8 @@ class CameraDescription {
     float max_zoom() const { return max_zoom_; }
     // Set for a logical multi-camera.
     const std::shared_ptr<const LensSet>& lenses() const { return lenses_; }
+    // Set when BOKEH_STILL_CAPTURE is available.
+    const std::optional<BokehInfo>& bokeh() const { return bokeh_; }
     // ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES as (min, max) pairs.
     const std::vector<std::array<int32_t, 2>>& fps_ranges() const { return fps_ranges_; }
     // What high speed sessions offer (ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS):
@@ -183,6 +189,7 @@ class CameraDescription {
     std::optional<RawOutput> raw_output_;
     std::optional<PostProcessing> post_processing_;
     std::optional<Stabilization> stabilization_;
+    std::optional<BokehInfo> bokeh_;
     Metadata characteristics_;
 };
 

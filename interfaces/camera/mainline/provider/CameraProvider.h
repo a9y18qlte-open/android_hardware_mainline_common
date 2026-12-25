@@ -70,6 +70,7 @@ class CameraProvider : public provider::BnCameraProvider {
     // Makes the logical multi-camera once all of its lenses are there. Returns
     // the name of a new one, empty if there is none.
     std::string AddLogicalCameraLocked();
+    void ResolveBokehLocked(const std::set<std::string>& added_keys);
     std::shared_ptr<CameraDevice> MakeDevice(const Camera& camera, std::shared_ptr<Flash> flash);
     // Whether only one of them can be open.
     static bool Conflict(const Camera& a, const Camera& b);

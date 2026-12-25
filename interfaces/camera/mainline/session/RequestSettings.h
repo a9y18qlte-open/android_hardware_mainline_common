@@ -81,6 +81,8 @@ struct RequestSettings {
     // The video and preview images have to be stabilised, of which less than the
     // field of view is shown then.
     bool stabilize = false;
+    // Dual-camera bokeh still capture (CONTROL_EXTENDED_SCENE_MODE_BOKEH_STILL_CAPTURE).
+    bool bokeh = false;
 
     // Field of view to output, in active array coordinates.
     Rect region;
