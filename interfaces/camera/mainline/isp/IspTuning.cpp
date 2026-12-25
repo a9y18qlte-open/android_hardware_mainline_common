@@ -155,6 +155,10 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
                  lens.focal_length > 0.0f && lens.aperture > 0.0f && lens.horizontal_fov > 0.0f &&
                  lens.horizontal_fov < 180.0f;
             if (ok) tuning.lens = lens;
+        } else if (key == "gyro_offset") {
+            double milliseconds = 0.0;
+            ok = static_cast<bool>(in >> milliseconds) && std::abs(milliseconds) <= 100.0;
+            if (ok) tuning.gyro_offset_ns = std::llround(milliseconds * 1'000'000);
         } else if (key == "noise") {
             NoiseModel noise;
             ok = static_cast<bool>(in >> noise.shot >> noise.read) && noise.shot > 0.0 &&

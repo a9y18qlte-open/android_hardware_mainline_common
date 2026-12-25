@@ -353,6 +353,9 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
             Mode(settings, ANDROID_CONTROL_SCENE_MODE, description.characteristics(),
                  ANDROID_CONTROL_AVAILABLE_SCENE_MODES, ANDROID_CONTROL_SCENE_MODE_DISABLED) ==
                     ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY;
+    parsed.stabilize = description.stabilization().has_value() && high_speed.empty() &&
+                       settings.GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE) ==
+                               ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON;
 
     const auto pattern = settings.GetI32(ANDROID_SENSOR_TEST_PATTERN_MODE);
     parsed.black = pattern == ANDROID_SENSOR_TEST_PATTERN_MODE_SOLID_COLOR ||
@@ -455,6 +458,9 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
     result.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, parsed.result_zoom_ratio);
     result.SetU8(ANDROID_CONTROL_AE_MODE, parsed.ae_mode);
     result.SetU8(ANDROID_CONTROL_AWB_MODE, parsed.awb_mode);
+    result.SetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE,
+                 parsed.stabilize ? ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                  : ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF);
     result.SetU8(ANDROID_CONTROL_AE_ANTIBANDING_MODE, parsed.antibanding_mode);
     result.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
                std::vector<int32_t>{parsed.fps_range[0], parsed.fps_range[1]});

@@ -115,6 +115,9 @@ struct IspTuning {
     // Time the lens takes to settle after a move.
     std::optional<int64_t> focus_settle_ns;
     std::optional<LensOptics> lens;
+    // For video stabilisation: what to add to the time a frame was read out to
+    // get the time at which the gyroscope reports how the camera moved then.
+    std::optional<int64_t> gyro_offset_ns;
     // How much larger than with the main lens of a logical multi-camera things
     // are in the middle of the image. The horizontal fields of view tell that
     // as long as neither lens is distorted.
@@ -146,6 +149,7 @@ struct IspTuning {
 //   af_range <infinity> <macro>   (lens positions)
 //   af_settle <milliseconds>
 //   lens <focal_mm> <aperture> <hfov_deg>
+//   gyro_offset <milliseconds>   (lets the camera stabilise video, needs lens)
 //   magnification <factor>   (relative to the main lens)
 //   noise <shot> <read>
 //   noise_grain <width> <height> <0-1>   (one line per mode with coarse noise)

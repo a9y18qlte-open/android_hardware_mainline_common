@@ -85,6 +85,18 @@ struct FrameLight {
     std::function<void()> exposed;
 };
 
+// Where the last image lies in what the camera sees, and when it was read out.
+struct FrameGeometry {
+    // Width of the active array and position of its middle, in pixels of the image.
+    double array_width = 0.0;
+    double center_x = 0.0;
+    double center_y = 0.0;
+    // Time it took to read out the rows of the image, and what was left of the
+    // frame after them. 0 if unknown.
+    int64_t readout_ns = 0;
+    int64_t after_ns = 0;
+};
+
 // The capture device of a session: streams in the capture mode of the
 // current stream configuration and turns frames into I420 images.
 class CaptureStream {
@@ -146,6 +158,9 @@ class CaptureStream {
     // Maps an active-array region into coordinates of the last image Capture()
     // returned (accounting for full-resolution ROI demosaicing).
     Rect MapRegion(const Rect& active_array_region) const;
+
+    // Of the last image Capture() returned.
+    FrameGeometry Geometry() const;
 
     // State of AF after the last frame Capture() returned.
     const FocusState& focus() const { return focus_; }

@@ -71,6 +71,9 @@ struct RequestSettings {
     // Report faces, and let them decide what to expose for and focus on.
     bool face_detection = false;
     bool face_priority = false;
+    // The video and preview images have to be stabilised, of which less than the
+    // field of view is shown then.
+    bool stabilize = false;
 
     // Field of view to output, in active array coordinates.
     Rect region;

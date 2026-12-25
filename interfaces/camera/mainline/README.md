@@ -23,6 +23,7 @@ Verification status, known issues and what is left: `TODO.md`.
 | Flash and torch (LED class devices, V4L2 flash sub-devices) | done; full flash current with LED flash class devices |
 | Raw Bayer sensors (software ISP)          | done (CPU, tuning files) |
 | Face detection (`SIMPLE`)                 | done (CPU) |
+| Video stabilisation (gyroscope and GPU)   | done, for cameras with a hardware ISP |
 
 ## Packaging
 
@@ -316,6 +317,7 @@ Everything is derived from what the capture node offers:
   switches for lens shading correction, noise reduction and edge enhancement.
   The effects `MONO`, `NEGATIVE`, `SOLARIZE`, `SEPIA`, `POSTERIZE` and `AQUA`
   come with it.
+* Video stabilisation, see [there](#video-stabilisation).
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
   the AE modes `ON_AUTO_FLASH`, `ON_ALWAYS_FLASH` and `ON_AUTO_FLASH_REDEYE`, and
   torch strength levels when the LEDs have more than one.
@@ -400,6 +402,7 @@ module, one `key values...` line each, `#` comments:
 | `af_range` | infinity macro | Lens positions (`V4L2_CID_FOCUS_ABSOLUTE`) of focus at infinity and the closest focus. |
 | `af_settle` | milliseconds | Time the lens takes to settle after a move (default 15). |
 | `flash_ratio` | factor | Light of the flash at its flash current, relative to that at torch brightness (default 4). |
+| `gyro_offset` | milliseconds | Lets the camera [stabilise video](#video-stabilisation): what to add to the time at which a frame was read out for the gyroscope's time of the same moment. |
 | `lens` | focal_mm aperture hfov_deg | Physical focal length (mm), f-number, and horizontal field of view (degrees) for camera characteristics. |
 | `noise` | shot read | Noise of the raw samples, see `NoiseModel` in `isp/IspTuning.h`. |
 | `noise_grain` | width height 0-1 | How coarse the noise of the sensor mode of that size is, e.g. 1 for one that is interpolated from groups of pixels of one colour. |
@@ -510,6 +513,47 @@ to 10 faces, no IDs or landmarks. Requests that do not ask for it cost nothing.
 * `CONTROL_SCENE_MODE_FACE_PRIORITY` lets exposure and focus go by the largest
   face, unless the request has regions of its own.
 * High-speed sessions, stills and raw images go without.
+
+### Video stabilisation
+
+`CONTROL_VIDEO_STABILIZATION_MODE_ON` for internal cameras with a hardware ISP,
+on devices with a gyroscope, when the tuning file has `lens` and `gyro_offset`:
+
+* The gyroscope (at 200 Hz, through `android.frameworks.sensorservice`) tells the
+  orientation of the camera for every row of a frame. A virtual camera that moves
+  smoothly stays where it is while the hands only shake, follows the faster the
+  further it is off, and goes along with turns. The GPU (OpenGL ES 3, no surface)
+  draws what it would have seen, as a grid of 16x24 cells whose rows are turned
+  each by themselves. This also removes the skew of a rolling shutter.
+* The field of view of the video and preview is 1/1.2 of the one without, in each
+  direction and at every zoom ratio. The zoom ratio and crop region of the results do
+  not account for it. What is around it is what the image can be moved by, and
+  with zoom there is more of it than is used.
+* The images wait for the gyroscope, up to 20 ms after the middle of the frame was
+  read out: about as long as they take to get there anyway. No frame is held
+  back.
+* It is a session key: without it the session parameters do not say that larger
+  images are needed. It still works then, less sharp.
+* JPEGs of such a session show the whole field of view, not stabilised. High speed
+  sessions and logical multi-cameras do not offer it.
+* The GPU draws to output buffers whose layout is linear NV12 or NV21, which go back
+  with a release fence. Others are written by the CPU from a copy.
+* When the sensor service, the gyroscope or the GPU does not work, the results
+  say `OFF` and the images are those without stabilisation. Whether there is a
+  gyroscope is looked up when the camera is found, before the sensor service may be
+  up, from the feature file `android.hardware.sensor.gyroscope.xml` in `/vendor` or
+  `/odm`.
+* Access: the policy has to let the HAL find and call the sensor service (and be
+  called back), use the GPU, and allocate from `/dev/dma_heap/system`. AOSP grants
+  this to camera HALs, except for `binder_call(hal_camera_default, system_server)` in
+  both directions. libEGL also reads `zygote_config_prop`.
+* The APEX links `libEGL.so` and `libGLESv3.so` of the system. The build lists them in
+  `requireNativeLibs` of its manifest, from which linkerconfig makes them visible, so
+  a binary that is replaced on its own in an older APEX does not start.
+
+`gyro_offset` is what is left of the difference between the clocks of the two:
+record a scene while shaking the phone and choose the value that leaves the
+least motion.
 
 ## Flash and torch
 

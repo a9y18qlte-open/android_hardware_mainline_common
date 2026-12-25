@@ -20,6 +20,7 @@
 
 #include "device/CameraDescription.h"
 #include "device/RequestTemplates.h"
+#include "session/RequestSettings.h"
 #include "tests/FakeVideoDevice.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -182,6 +183,67 @@ TEST(CameraDescriptionTest, FaceDetection) {
               modes.end());
     const auto keys = with.GetI32s(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS);
     EXPECT_NE(std::find(keys.begin(), keys.end(), ANDROID_STATISTICS_FACE_RECTANGLES), keys.end());
+}
+
+TEST(CameraDescriptionTest, VideoStabilization) {
+    const std::string path = "/tmp/camera_description_stabilization_test.tuning";
+    const auto create = [&](const std::string& tuning, bool gyroscope, bool hardware_isp) {
+        std::ofstream(path) << tuning;
+        CameraCandidate candidate = IspCamera();
+        candidate.properties.tuning = path;
+        candidate.gyroscope = gyroscope;
+        auto pipeline = std::make_shared<MediaPipeline>();
+        if (hardware_isp) pipeline->isp_paths.emplace_back();
+        candidate.pipeline = pipeline;
+        auto description = CameraDescription::Create(candidate);
+        remove(path.c_str());
+        return description;
+    };
+    const auto modes = [](const CameraDescription& description) {
+        const auto entry = description.characteristics().Find(
+                ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+        return entry.has_value()
+                       ? std::vector<uint8_t>(entry->data.u8, entry->data.u8 + entry->count)
+                       : std::vector<uint8_t>{};
+    };
+    const std::string tuning = "lens 4.0 1.7 65\ngyro_offset -1.5\n";
+    const std::vector<uint8_t> off = {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF};
+    for (const auto& description :
+         {create(tuning, false, true), create(tuning, true, false),
+          create("lens 4.0 1.7 65\n", true, true), create("gyro_offset 0\n", true, true)}) {
+        ASSERT_NE(description, nullptr);
+        EXPECT_FALSE(description->stabilization().has_value());
+        EXPECT_EQ(modes(*description), off);
+        EXPECT_FALSE(description->characteristics()
+                             .Find(ANDROID_REQUEST_AVAILABLE_SESSION_KEYS)
+                             .has_value());
+    }
+
+    const auto description = create(tuning, true, true);
+    ASSERT_NE(description, nullptr);
+    ASSERT_TRUE(description->stabilization().has_value());
+    EXPECT_NEAR(description->stabilization()->focal_length,
+                0.5 / std::tan(32.5 * M_PI / 180), 1e-4);
+    EXPECT_EQ(description->stabilization()->gyro_offset_ns, -1'500'000);
+    EXPECT_EQ(modes(*description),
+              (std::vector<uint8_t>{ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                                    ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON}));
+    EXPECT_EQ(description->characteristics().GetI32s(ANDROID_REQUEST_AVAILABLE_SESSION_KEYS),
+              std::vector<int32_t>{ANDROID_CONTROL_VIDEO_STABILIZATION_MODE});
+
+    // In requests, but not those of high speed sessions.
+    Metadata settings;
+    EXPECT_FALSE(ParseSettings(settings, *description).stabilize);
+    settings.SetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE,
+                   ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
+    const RequestSettings parsed = ParseSettings(settings, *description);
+    EXPECT_TRUE(parsed.stabilize);
+    EXPECT_EQ(BuildResult(settings, parsed, 0, 1).GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE),
+              ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
+    const RequestSettings fast = ParseSettings(settings, *description, {{{1280, 720}, 120}});
+    EXPECT_FALSE(fast.stabilize);
+    EXPECT_EQ(BuildResult(settings, fast, 0, 1).GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE),
+              ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF);
 }
 
 TEST(CameraDescriptionTest, Flash) {

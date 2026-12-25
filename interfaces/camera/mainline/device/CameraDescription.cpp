@@ -176,6 +176,10 @@ std::shared_ptr<const CameraDescription> CameraDescription::CreateLogical(
         }
         m.Set(ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS, durations);
     }
+    description->stabilization_.reset();
+    m.SetU8(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
+            ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+    m.Erase(ANDROID_REQUEST_AVAILABLE_SESSION_KEYS);
     description->high_speed_outputs_.clear();
     m.Erase(ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS);
 
@@ -350,8 +354,19 @@ void CameraDescription::BuildCharacteristics() {
           has_face_detection()
                   ? std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY}
                   : std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_DISABLED});
-    m.Set(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
-          std::vector<uint8_t>{ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
+    // The images need a hardware ISP: the software ISP has no time to spare, and
+    // less for all of the field of view.
+    std::vector<uint8_t> stabilization_modes = {ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF};
+    if (candidate_.gyroscope && candidate_.pipeline != nullptr &&
+        !candidate_.pipeline->isp_paths.empty() && tuning.has_value() &&
+        tuning->lens.has_value() && tuning->gyro_offset_ns.has_value()) {
+        stabilization_ = Stabilization{.focal_length = focal_length_ / physical_width,
+                                       .gyro_offset_ns = *tuning->gyro_offset_ns};
+        stabilization_modes.push_back(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON);
+        // The images are larger with it.
+        m.SetI32(ANDROID_REQUEST_AVAILABLE_SESSION_KEYS, ANDROID_CONTROL_VIDEO_STABILIZATION_MODE);
+    }
+    m.Set(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES, stabilization_modes);
     awb_modes_ = {ANDROID_CONTROL_AWB_MODE_AUTO};
     if (has_isp() && tuning.has_value() && tuning->white_locus.size() >= 2) {
         awb_modes_.insert(awb_modes_.end(),

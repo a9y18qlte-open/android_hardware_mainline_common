@@ -210,6 +210,21 @@ Rect CaptureStream::MapRegion(const Rect& active_array_region) const {
     return MapRegionFor(active_array_region, frame_roi_, image_size_);
 }
 
+FrameGeometry CaptureStream::Geometry() const {
+    const Rect shown = frame_roi_.value_or(Rect{0, 0, frame_size_.width, frame_size_.height});
+    if (shown.width <= 0 || shown.height <= 0) return {};
+    const double scale_x = static_cast<double>(image_size_.width) / shown.width;
+    const double scale_y = static_cast<double>(image_size_.height) / shown.height;
+    const FieldOfView& field = mode_.field;
+    const double array_width = frame_size_.width / field.width;
+    const double array_height = frame_size_.height / field.height;
+    return {.array_width = array_width * scale_x,
+            .center_x = ((0.5 - field.x) * array_width - shown.x) * scale_x,
+            .center_y = ((0.5 - field.y) * array_height - shown.y) * scale_y,
+            .readout_ns = shown.height * LineNs(),
+            .after_ns = (frame_size_.height - shown.y - shown.height) * LineNs()};
+}
+
 void CaptureStream::ConfigureHardwareIsp() {
     if (!raw_ || pipeline_ == nullptr || !pipeline_->has_isp() ||
         mode_.fourcc != preview_.mode.fourcc || mode_.size != preview_.mode.size ||
@@ -441,7 +456,9 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     hardware_images_ = hardware_images;
 
     std::optional<Rect> new_roi;
-    if (raw_ && !(IsFast() && hardware_images_) && active_array_.width > 0 &&
+    // Stabilisation needs what is around the field of view.
+    const bool whole = hardware_images_ && (IsFast() || settings.stabilize);
+    if (raw_ && !whole && active_array_.width > 0 &&
         active_array_.height > 0 &&
         (settings.region.width < active_array_.width ||
          settings.region.height < active_array_.height)) {

@@ -14,6 +14,7 @@
 #include <android-base/strings.h>
 
 #include "device/LensSet.h"
+#include "stab/GyroSource.h"
 #include "utils/Status.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -121,6 +122,7 @@ bool CameraProvider::Rescan() {
             std::rotate(added.begin() + 1, first_front, first_front + 1);
         }
         for (auto& candidate : added) {
+            candidate.gyroscope = candidate.internal && GyroSource::HasGyroscope();
             auto flash = candidate.flash_leds.empty() ? nullptr : Flash::Open(candidate.flash_leds);
             auto description = CameraDescription::Create(candidate, flash ? flash->max_level() : 0);
             if (description == nullptr) {

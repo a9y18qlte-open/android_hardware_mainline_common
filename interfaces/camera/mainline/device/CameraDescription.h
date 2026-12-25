@@ -100,6 +100,15 @@ class CameraDescription {
         std::vector<float> tone_curve;
     };
     const std::optional<PostProcessing>& post_processing() const { return post_processing_; }
+    // Video stabilisation.
+    struct Stabilization {
+        // Relative to the width of the active array.
+        double focal_length = 1.0;
+        // See IspTuning::gyro_offset_ns.
+        int64_t gyro_offset_ns = 0;
+    };
+    // Set for cameras that can do that.
+    const std::optional<Stabilization>& stabilization() const { return stabilization_; }
     // Points of a tone curve.
     static constexpr int32_t kMaxCurvePoints = 128;
     // The full field of view: ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE.
@@ -173,6 +182,7 @@ class CameraDescription {
     std::optional<float> magnification_;
     std::optional<RawOutput> raw_output_;
     std::optional<PostProcessing> post_processing_;
+    std::optional<Stabilization> stabilization_;
     Metadata characteristics_;
 };
 

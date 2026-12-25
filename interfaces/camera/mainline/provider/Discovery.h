@@ -53,6 +53,8 @@ struct CameraCandidate {
     // For a sensor behind a media controller: the pipeline to set up before
     // capturing from `info`. Null for plain capture nodes.
     std::shared_ptr<const MediaPipeline> pipeline;
+    // The device has a gyroscope, which turns with the camera.
+    bool gyroscope = false;
     // Flash LEDs, as OpenFlashLed() takes them; see AssignFlashLeds().
     std::vector<std::string> flash_leds;
 

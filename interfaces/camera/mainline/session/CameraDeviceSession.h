@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,6 +34,7 @@
 #include "session/GraphicBuffers.h"
 #include "session/SessionLens.h"
 #include "session/StandbyLens.h"
+#include "stab/VideoStabilization.h"
 #include "utils/Metadata.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -138,9 +140,9 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     const CameraDescription& camera() const { return lens_->description(); }
     // The camera behind a lens of a logical multi-camera.
     const std::shared_ptr<const CameraDescription>& LensDescription(size_t lens) const;
-    // How to capture `config` with a camera, in `mode` if that is known already.
+    // How to capture `config` with a camera, stabilised or not, in `mode` if that is known already.
     SessionLens::Plan PlanLens(const CameraDescription& description, const std::optional<CaptureMode>& mode,
-                               const device::StreamConfiguration& config) const;
+                               const device::StreamConfiguration& config, bool stabilize) const;
     // The settings of a request for a lens, with the zoom it reports.
     RequestSettings LensSettings(const Metadata& settings, size_t lens) const;
     // For a logical multi-camera: makes the lens the one in use that suits the
@@ -190,6 +192,14 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
                                           const RequestSettings& settings, Metadata* metadata);
     // Adds what raw converters need to know about a frame to its result.
     void AddRawMetadata(const ExposureState& exposure, Metadata* metadata) const;
+    // Waits until nobody else uses the buffer.
+    bool WaitForBuffer(OutputBuffer& output);
+    // Whether video stabilisation works. Starts it when it is needed.
+    bool CanStabilize();
+    // Writes the video and preview outputs stabilised. `region` of the last image
+    // is their field of view. Returns those that are done.
+    std::set<const OutputBuffer*> WriteStabilized(PendingRequest& request, const Rect& region,
+                                                  int64_t timestamp);
     // Writes one output; false if the buffer has to be returned with an error.
     bool WriteOutput(OutputBuffer& output, const I420Image& image, const Rect& region,
                      const Metadata& settings);
@@ -265,6 +275,12 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     // Once a request wants faces.
     std::unique_ptr<FaceDetector> face_detector_;
     PriorityFace priority_face_;
+    std::unique_ptr<VideoStabilization> stabilization_;
+    bool stabilization_failed_ = false;
+    // Buffers it has drawn to may be gone.
+    bool buffers_changed_ = false;
+    // For outputs the GPU can not draw to.
+    std::vector<I420Image> stabilized_;
     FlashControl flash_control_;
     bool flash_lit_ = false;
     // When it was lit or turned off (CLOCK_MONOTONIC).

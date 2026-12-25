@@ -146,6 +146,14 @@ Rect Shifted(const Rect& region, const ViewShift& shift, Size array) {
     return shifted;
 }
 
+// Whether video stabilisation applies to such an output.
+bool IsVideo(PixelFormat format) {
+    return format == PixelFormat::YCBCR_420_888 || format == PixelFormat::RGBA_8888;
+}
+
+// Longest time without a request before stabilisation stops.
+constexpr std::chrono::seconds kStabilizationIdle{1};
+
 bool SamePlan(const CapturePlan& a, const CapturePlan& b) {
     return a.mode.fourcc == b.mode.fourcc && a.mode.size == b.mode.size && a.scale == b.scale;
 }
@@ -269,13 +277,20 @@ bool CameraDeviceSession::IsClosed() {
         return ToBinderStatus(Status::INTERNAL_ERROR);
     }
 
+    bool stabilize = false;
+    if (description_->stabilization().has_value() && !config.sessionParams.metadata.empty() &&
+        config.operationMode != device::StreamConfigurationMode::CONSTRAINED_HIGH_SPEED_MODE) {
+        const auto params = Metadata::FromAidl(config.sessionParams);
+        stabilize = params.has_value() && params->GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE) ==
+                                                  ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON;
+    }
     std::vector<SessionLens::Plan> plans;
     if (const auto& lenses = description_->lenses(); lenses != nullptr) {
         for (const auto& lens : lenses->lenses()) {
-            plans.push_back(PlanLens(*lens.description, std::nullopt, config));
+            plans.push_back(PlanLens(*lens.description, std::nullopt, config, false));
         }
     } else {
-        plans.push_back(PlanLens(*description_, *mode, config));
+        plans.push_back(PlanLens(*description_, *mode, config, stabilize));
     }
     std::vector<HighSpeedOutput> high_speed;
     if (config.operationMode == device::StreamConfigurationMode::CONSTRAINED_HIGH_SPEED_MODE) {
@@ -331,6 +346,8 @@ bool CameraDeviceSession::IsClosed() {
     high_speed_ = std::move(high_speed);
     last_settings_.reset();
     plans_ = std::move(plans);
+    stabilization_failed_ = false;
+    buffers_changed_ = true;
     standby_.reset();
     standby_after_ns_ = 0;
     takeover_ns_ = 0;
@@ -376,7 +393,8 @@ bool CameraDeviceSession::IsClosed() {
 
 SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& description,
                                                 const std::optional<CaptureMode>& mode,
-                                                const device::StreamConfiguration& config) const {
+                                                const device::StreamConfiguration& config,
+                                                bool stabilize) const {
     // Still captures may need a larger capture mode than the other outputs;
     // those run in the mode that suits them, and still captures switch over.
     // Outputs may be larger than what a lens other than the main one captures.
@@ -422,6 +440,18 @@ SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& descrip
         if (fast_mode.has_value() &&
             fast_mode->MinFrameDurationNs() * 11 / 10 < preview.mode.MinFrameDurationNs()) {
             fast = MakePlan(*fast_mode, preview_sizes);
+        }
+    }
+    if (stabilize) {
+        // Less of the image is shown. Some more detail for zoom, if there is time.
+        if (preview.image.Area() > 0) preview.image = preview.mode.size;
+        if (fast.has_value() && fast->image.Area() > 0) {
+            std::vector<Size> larger = preview_sizes;
+            for (Size& size : larger) {
+                size.width = static_cast<int32_t>(size.width * VideoStabilization::kMargin);
+                size.height = static_cast<int32_t>(size.height * VideoStabilization::kMargin);
+            }
+            fast->image = ImageSize(fast->mode.size, larger);
         }
     }
     const bool raw = still_sizes.size() > sizes.size();
@@ -473,10 +503,16 @@ SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& descrip
 }
 
 ::ndk::ScopedAStatus CameraDeviceSession::isReconfigurationRequired(
-        const device::CameraMetadata& /*old_params*/, const device::CameraMetadata& /*new_params*/,
+        const device::CameraMetadata& old_params, const device::CameraMetadata& new_params,
         bool* required) {
-    // There are no session parameters.
-    *required = false;
+    // The only session parameter there may be, see PlanLens().
+    const auto stabilize = [](const device::CameraMetadata& params) {
+        const auto metadata = params.metadata.empty() ? std::nullopt : Metadata::FromAidl(params);
+        return metadata.has_value() && metadata->GetU8(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE) ==
+                                               ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_ON;
+    };
+    *required = description_->stabilization().has_value() &&
+                stabilize(old_params) != stabilize(new_params);
     return ::ndk::ScopedAStatus::ok();
 }
 
@@ -623,7 +659,13 @@ void CameraDeviceSession::Run() {
         uint8_t depth;
         {
             std::unique_lock<std::mutex> lock(lock_);
-            changed_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
+            const auto ready = [&] { return stopping_ || !queue_.empty(); };
+            if (stabilization_ != nullptr && !changed_.wait_for(lock, kStabilizationIdle, ready)) {
+                lock.unlock();
+                stabilization_.reset();
+                lock.lock();
+            }
+            changed_.wait(lock, ready);
             if (queue_.empty()) break;
             request = std::move(queue_.front());
             queue_.pop_front();
@@ -645,6 +687,7 @@ void CameraDeviceSession::Run() {
         }
         changed_.notify_all();
     }
+    stabilization_.reset();
 }
 
 void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_depth) {
@@ -662,6 +705,15 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     }
     RequestSettings parsed = LensSettings(*settings, lens_index_);
     parsed.region = Shifted(parsed.region, view_shift_, camera().active_array());
+    if (parsed.stabilize) {
+        parsed.stabilize = std::any_of(request.outputs.begin(), request.outputs.end(),
+                                       [](const OutputBuffer& output) {
+                                           return IsVideo(output.stream.format);
+                                       }) &&
+                           CanStabilize();
+    } else {
+        stabilization_.reset();
+    }
     const FlashControl::Plan flash = flash_control_.Begin(
             parsed, NowNs(),
             !description_->has_isp() || capture().exposure().ae_settled);
@@ -818,15 +870,20 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     };
     if (own_images) add_physical(*lens_, lens_index_, timestamp);
     if (partner_images) add_physical(*partner_, *partner_index_, partner_timestamp);
+    std::set<const OutputBuffer*> stabilized;
+    if (parsed.stabilize) stabilized = WriteStabilized(request, region, timestamp);
+    const Rect video_region = parsed.stabilize ? VideoStabilization::Shown(region) : region;
     std::vector<NotifyMsg> errors;
     for (auto& output : request.outputs) {
         const bool from_partner = output.stream.lens.has_value() &&
                                   output.stream.lens == partner_index_;
-        const bool ok = from_partner ? WriteOutput(output, partner_frame_, partner_region, metadata)
-                                     : WriteOutput(output, frame_,
-                                                   output.stream.lens.has_value() ? full_region
-                                                                                  : region,
-                                                   metadata);
+        const Rect& shown = output.stream.lens.has_value()  ? full_region
+                            : IsVideo(output.stream.format) ? video_region
+                                                            : region;
+        const bool ok = stabilized.count(&output) != 0 ||
+                        (from_partner
+                                 ? WriteOutput(output, partner_frame_, partner_region, metadata)
+                                 : WriteOutput(output, frame_, shown, metadata));
         if (!ok) {
             NotifyMsg error;
             error.set<NotifyMsg::Tag::error>(ErrorMsg{.frameNumber = request.frame_number,
@@ -864,6 +921,7 @@ RequestSettings CameraDeviceSession::LensSettings(const Metadata& settings, size
     parsed.view = logical.view;
     parsed.result_crop_region = logical.result_crop_region;
     parsed.result_zoom_ratio = logical.result_zoom_ratio;
+    parsed.stabilize = logical.stabilize;
     if (!parsed.ae_region.has_value()) {
         // All lenses meter what is shown, or the brightness changes with them.
         parsed.ae_region = parsed.region;
@@ -880,7 +938,9 @@ RequestSettings CameraDeviceSession::PhysicalSettings(const Metadata& settings,
     full.Erase(ANDROID_SCALER_CROP_REGION);
     full.Erase(ANDROID_CONTROL_AE_REGIONS);
     full.Erase(ANDROID_CONTROL_AF_REGIONS);
-    return ParseSettings(full, *LensDescription(lens));
+    RequestSettings parsed = ParseSettings(full, *LensDescription(lens));
+    parsed.stabilize = false;
+    return parsed;
 }
 
 void CameraDeviceSession::SelectLens(const Metadata& settings) {
@@ -1252,16 +1312,69 @@ std::optional<Measurement> CameraDeviceSession::MeterLight(const RequestSettings
     return captured;
 }
 
+bool CameraDeviceSession::WaitForBuffer(OutputBuffer& output) {
+    if (output.acquire_fence.get() < 0) return true;
+    if (sync_wait(output.acquire_fence.get(), kAcquireFenceTimeoutMs) != 0) {
+        PLOG(ERROR) << name_ << ": buffer " << output.buffer_id << " of stream " << output.stream_id
+                    << " not released in time";
+        return false;
+    }
+    output.acquire_fence.reset();
+    return true;
+}
+
+bool CameraDeviceSession::CanStabilize() {
+    if (stabilization_ != nullptr && !stabilization_->working()) {
+        stabilization_.reset();
+        stabilization_failed_ = true;
+    }
+    if (stabilization_failed_) return false;
+    if (stabilization_ == nullptr) {
+        stabilization_ = VideoStabilization::Create(*description_);
+        stabilization_failed_ = stabilization_ == nullptr;
+    } else if (buffers_changed_) {
+        stabilization_->ReleaseTargets();
+    }
+    buffers_changed_ = false;
+    return stabilization_ != nullptr;
+}
+
+std::set<const CameraDeviceSession::OutputBuffer*> CameraDeviceSession::WriteStabilized(
+        PendingRequest& request, const Rect& region, int64_t timestamp) {
+    std::vector<OutputBuffer*> buffers;
+    std::vector<VideoStabilization::Output> outputs;
+    stabilized_.resize(request.outputs.size());
+    for (OutputBuffer& buffer : request.outputs) {
+        if (!IsVideo(buffer.stream.format) || !WaitForBuffer(buffer)) continue;
+        VideoStabilization::Output output = {.size = buffer.stream.size};
+        if (buffer.stream.format == PixelFormat::YCBCR_420_888) {
+            output.target = buffers_->Describe(buffer.handle, output.size);
+        }
+        if (!output.target.has_value()) output.image = &stabilized_[buffers.size()];
+        buffers.push_back(&buffer);
+        outputs.push_back(std::move(output));
+    }
+    stabilization_->Warp(frame_, capture().Geometry(), timestamp,
+                         capture().exposure().exposure_time_ns.value_or(0), region, &outputs);
+    std::set<const OutputBuffer*> done;
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        VideoStabilization::Output& output = outputs[i];
+        if (!output.done) continue;
+        // Goes back with the buffer.
+        buffers[i]->acquire_fence = std::move(output.fence);
+        if (output.image != nullptr) {
+            output.image->full_range = frame_.full_range;
+            const Rect all = {0, 0, output.size.width, output.size.height};
+            if (!WriteOutput(*buffers[i], *output.image, all, {})) continue;
+        }
+        done.insert(buffers[i]);
+    }
+    return done;
+}
+
 bool CameraDeviceSession::WriteOutput(OutputBuffer& output, const I420Image& image,
                                       const Rect& region, const Metadata& settings) {
-    if (output.acquire_fence.get() >= 0) {
-        if (sync_wait(output.acquire_fence.get(), kAcquireFenceTimeoutMs) != 0) {
-            PLOG(ERROR) << name_ << ": buffer " << output.buffer_id << " of stream "
-                        << output.stream_id << " not released in time";
-            return false;
-        }
-        output.acquire_fence.reset();
-    }
+    if (!WaitForBuffer(output)) return false;
 
     const Size size = output.stream.size;
     bool ok = false;
@@ -1316,7 +1429,8 @@ StreamBuffer CameraDeviceSession::ReturnBuffer(OutputBuffer& output, bool ok) {
     buffer.bufferId = output.buffer_id;
     buffer.status = ok ? BufferStatus::OK : BufferStatus::ERROR;
     // A buffer that was never waited for still belongs to its previous
-    // user: hand the acquire fence back as release fence.
+    // user: hand the acquire fence back as release fence. The GPU may still draw
+    // to one of a stabilised video.
     if (output.acquire_fence.get() >= 0) {
         buffer.releaseFence.fds.emplace_back(output.acquire_fence.release());
     }
