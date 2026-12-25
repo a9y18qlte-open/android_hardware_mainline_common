@@ -648,7 +648,9 @@ void CameraDescription::BuildCharacteristics() {
              has_face_detection() ? static_cast<int32_t>(FaceTracker::kMaxFaces) : 0);
 
     // android.sync
-    m.SetI32(ANDROID_SYNC_MAX_LATENCY, ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
+    m.SetI32(ANDROID_SYNC_MAX_LATENCY, has_manual_exposure()
+                                               ? ANDROID_SYNC_MAX_LATENCY_PER_FRAME_CONTROL
+                                               : ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
 
     // Every key set above, and this one.
     std::vector<int32_t> keys = m.Tags();

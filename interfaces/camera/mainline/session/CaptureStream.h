@@ -278,6 +278,8 @@ class CaptureStream {
     SensorHistory sensor_history_;
     // Frames up to this time (CLOCK_MONOTONIC) may not show the manual settings.
     int64_t settled_after_ns_ = 0;
+    // Frames to skip while a hardware ISP control update latches.
+    int settle_frames_ = 0;
     FocusState focus_;
     ExposureState exposure_;
     std::optional<Measurement> measurement_;

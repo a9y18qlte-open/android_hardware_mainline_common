@@ -339,13 +339,16 @@ Everything is derived from what the capture node offers:
   the other scene modes override them to automatic (except `LANDSCAPE`, which
   forces `AF_MODE_OFF` at infinity on focusing lenses). `CONTROL_MODE_AUTO` and
   `OFF` ignore the scene mode.
-* `BURST_CAPTURE`, finite `SYNC_MAX_LATENCY` / `PER_FRAME_CONTROL`,
-  `ULTRA_HIGH_RESOLUTION_SENSOR` and hardware level `FULL` are not advertised:
-  full-size YUV capture on 24 MP IMX576 runs through the CPU ISP (~1.7 fps),
-  exposure stepping is not request-synchronized to SOF (`SensorHistory` tracks
-  actual exposure with ~2-frame lag), and offering binned `RAW16` alongside
-  full size would require shrinking default `ACTIVE_ARRAY_SIZE` and moving 24 MP
-  outputs behind `MAXIMUM_RESOLUTION`.
+* `SYNC_MAX_LATENCY_PER_FRAME_CONTROL` is advertised on raw Bayer cameras with
+  sensor exposure controls: changing manual exposure, sensitivity, frame
+  duration, or manual hardware-ISP controls drains the pipeline until the new
+  setting has taken effect (leaving steady manual and automatic streaming
+  unthrottled). Other cameras report `SYNC_MAX_LATENCY_UNKNOWN`.
+* `BURST_CAPTURE`, `ULTRA_HIGH_RESOLUTION_SENSOR` and hardware level `FULL` are
+  not advertised: full-size YUV capture on 24 MP IMX576 runs through the CPU ISP
+  (~1.7 fps), and offering binned `RAW16` alongside full size would require
+  shrinking default `ACTIVE_ARRAY_SIZE` and moving 24 MP outputs behind
+  `MAXIMUM_RESOLUTION`.
 * Video stabilisation, see [there](#video-stabilisation).
 * Dual-camera bokeh (`CONTROL_MODE_USE_EXTENDED_SCENE_MODE` with
   `CONTROL_EXTENDED_SCENE_MODE_BOKEH_STILL_CAPTURE`, max size set to the largest

@@ -65,6 +65,10 @@ constexpr double kBurstLift = 2.0;
 
 // Images the hardware ISP may miss in a row before the software ISP takes over.
 constexpr int kMaxHardwareFailures = 3;
+// Margin before active readout starts for sensor register latching and VFE EOF
+// interrupt delay (measured on imx576: 16.48 ms missed, 18.42 ms latched for
+// a 16.26 ms active readout).
+constexpr int64_t kSensorLatchMarginNs = 2'000'000;
 
 int64_t Now(clockid_t clock) {
     timespec ts;
@@ -316,6 +320,7 @@ Result<void> CaptureStream::StartStreaming() {
 void CaptureStream::StopStreaming() {
     if (raw_) isp_3a_.ResetFrameLength();
     settled_after_ns_ = 0;
+    settle_frames_ = 0;
     pending_isp_frame_.reset();
     device_->StopStreaming();
     if (hardware_isp_.has_value()) pipeline_->isp_device()->StopStreaming();
@@ -549,10 +554,32 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     controls_.SetAwbLock(settings.awb_lock);
     const int changes = isp_3a_.manual_changes();
     const int64_t old_frame_ns = FrameNs();
+    const double old_digital = isp_3a_.params().digital_gain;
+    const IspLook old_look = isp_3a_.params().look;
+    const double old_red = isp_3a_.params().red_gain;
+    const double old_blue = isp_3a_.params().blue_gain;
     Apply3ASettings(settings);
+    const int64_t new_frame_ns = FrameNs();
     if (raw_) sensor_history_.Set(SensorState(), Now(CLOCK_MONOTONIC));
+    const bool isp_changed =
+            hardware_images_ &&
+            (settings.ae_mode == ANDROID_CONTROL_AE_MODE_OFF ||
+             settings.awb_mode == ANDROID_CONTROL_AWB_MODE_OFF) &&
+            (std::abs(isp_3a_.params().digital_gain - old_digital) > 1e-3 ||
+             !(isp_3a_.params().look == old_look) ||
+             std::abs(isp_3a_.params().red_gain - old_red) > 1e-3 ||
+             std::abs(isp_3a_.params().blue_gain - old_blue) > 1e-3);
     if (hardware_isp_.has_value()) hardware_isp_->Apply(isp_3a_.params());
-    if (still && isp_3a_.manual_changes() != changes) WaitForExposure(old_frame_ns);
+    const bool manual_changed = isp_3a_.manual_changes() != changes ||
+                                (settings.ae_mode == ANDROID_CONTROL_AE_MODE_OFF &&
+                                 old_frame_ns != new_frame_ns);
+    if (manual_changed) {
+        prefetched_.reset();
+        WaitForExposure(old_frame_ns);
+    } else if (isp_changed) {
+        prefetched_.reset();
+        settle_frames_ = std::max(settle_frames_, 1);
+    }
     return {};
 }
 
@@ -796,10 +823,12 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         if (!frame.ok()) return frame.error();
 
         const int64_t line_ns = LineNs();
+        const int64_t readout_ns = frame_size_.height * line_ns;
+        const int64_t latch_ns =
+                line_ns > 0 ? std::min(readout_ns + kSensorLatchMarginNs, FrameNs()) : readout_ns;
         const SensorHistory::State sensor =
                 raw_ && frame->timestamp_ns > 0
-                        ? sensor_history_.Frame(frame->sequence, frame->timestamp_ns,
-                                                frame_size_.height * line_ns)
+                        ? sensor_history_.Frame(frame->sequence, frame->timestamp_ns, latch_ns)
                         : SensorState();
 
         const int64_t exposed_ns =
@@ -818,7 +847,12 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             continue;
         }
 
-        if (frame->timestamp_ns > 0 && frame->timestamp_ns <= settled_after_ns_) {
+        const bool settling =
+                settle_frames_ > 0 ||
+                (frame->timestamp_ns > 0 && frame->timestamp_ns <= settled_after_ns_ &&
+                 stale++ < kMaxStaleFrames);
+        if (settling) {
+            if (settle_frames_ > 0) --settle_frames_;
             if (auto queued = device_->QueueFrame(frame->index); !queued.ok()) {
                 if (queued.error().code().value() == ENODEV) return queued.error();
                 LOG(WARNING) << queued.error().message();

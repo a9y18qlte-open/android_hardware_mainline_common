@@ -556,7 +556,7 @@ TEST(CameraDescriptionTest, IspManualExposure) {
               1);
     const auto keys = m.GetI32s(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS);
     EXPECT_EQ(std::count(keys.begin(), keys.end(), ANDROID_SENSOR_FRAME_DURATION), 1);
-    EXPECT_EQ(m.GetI32(ANDROID_SYNC_MAX_LATENCY), ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
+    EXPECT_EQ(m.GetI32(ANDROID_SYNC_MAX_LATENCY), ANDROID_SYNC_MAX_LATENCY_PER_FRAME_CONTROL);
     EXPECT_EQ(U8s(m, ANDROID_CONTROL_AVAILABLE_SCENE_MODES),
               (std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_ACTION,
                                     ANDROID_CONTROL_SCENE_MODE_PORTRAIT,
@@ -572,6 +572,8 @@ TEST(CameraDescriptionTest, IspManualExposure) {
     // Without sensor exposure controls, ACTION is omitted.
     auto no_exp = CameraDescription::Create(IspCamera());
     ASSERT_NE(no_exp, nullptr);
+    EXPECT_EQ(no_exp->characteristics().GetI32(ANDROID_SYNC_MAX_LATENCY),
+              ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
     const auto no_exp_scenes = U8s(no_exp->characteristics(), ANDROID_CONTROL_AVAILABLE_SCENE_MODES);
     EXPECT_EQ(std::find(no_exp_scenes.begin(), no_exp_scenes.end(),
                         ANDROID_CONTROL_SCENE_MODE_ACTION),
