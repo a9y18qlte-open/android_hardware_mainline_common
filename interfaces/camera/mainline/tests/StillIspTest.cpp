@@ -201,6 +201,25 @@ TEST_F(StillIspTest, Window) {
     EXPECT_FALSE(isp_.ProcessStill(Format(8, 8), small, {}, &part));
 }
 
+TEST_F(StillIspTest, RemovesHotPixel) {
+    RawImage clean = Scene(kWidth, kHeight, [](int, int) { return 0.1; }, 0.0, 1);
+    RawImage hot = clean;
+    hot.samples[100 * kWidth + 120] = kWhite;
+    IspParams params;
+    params.look.denoise = false;
+    I420Image ref, off, hq;
+    ASSERT_TRUE(isp_.ProcessStill(format_, clean, params, &ref));
+    ASSERT_TRUE(isp_.ProcessStill(format_, hot, params, &off));
+    params.look.hot_pixel = IspLook::HotPixelMode::kHighQuality;
+    ASSERT_TRUE(isp_.ProcessStill(format_, hot, params, &hq));
+    EXPECT_GT(off.y()[100 * off.y_stride() + 120], ref.y()[100 * ref.y_stride() + 120] + 40);
+    EXPECT_NEAR(hq.y()[100 * hq.y_stride() + 120], ref.y()[100 * ref.y_stride() + 120], 1);
+    params.look.denoise = true;
+    ASSERT_TRUE(isp_.ProcessStill(format_, clean, params, &ref));
+    ASSERT_TRUE(isp_.ProcessStill(format_, hot, params, &hq));
+    EXPECT_NEAR(hq.y()[100 * hq.y_stride() + 120], ref.y()[100 * ref.y_stride() + 120], 1);
+}
+
 class FrameMergerTest : public StillIspTest {
   protected:
     // Texture that alignment can follow.

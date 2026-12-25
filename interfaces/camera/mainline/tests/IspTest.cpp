@@ -352,6 +352,97 @@ TEST(SoftIspLookTest, StepsOff) {
     EXPECT_EQ(process(&tuned, {}), all);
 }
 
+TEST(SoftIspHotPixelTest, RemovesIsolatedHotAndColdPreservesEdgesAndCheckerboard) {
+    constexpr int kWidth = 64;
+    constexpr int kHeight = 48;
+    const auto make_frame = [&](const std::function<uint16_t(int, int)>& pixel) {
+        std::vector<uint8_t> data(static_cast<size_t>(kWidth) * kHeight * 2);
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const uint16_t v = pixel(x, y);
+                const size_t i = (static_cast<size_t>(y) * kWidth + x) * 2;
+                data[i] = static_cast<uint8_t>(v & 0xff);
+                data[i + 1] = static_cast<uint8_t>(v >> 8);
+            }
+        }
+        return data;
+    };
+    const auto run = [&](const std::vector<uint8_t>& data, IspLook::HotPixelMode mode,
+                         SoftIsp::Scale scale = SoftIsp::kFull) {
+        CaptureFormat format;
+        format.fourcc = V4L2_PIX_FMT_SRGGB10;
+        format.width = kWidth;
+        format.height = kHeight;
+        format.planes = {{kWidth * 2, static_cast<uint32_t>(data.size())}};
+        CapturedFrame frame;
+        frame.planes = {{data.data(), data.size()}};
+        IspTuning tuning;
+        tuning.black_level = 64;
+        SoftIsp isp(tuning);
+        isp.SetScale(scale);
+        IspParams params;
+        params.look.hot_pixel = mode;
+        I420Image image;
+        EXPECT_TRUE(isp.Process(format, frame, params, &image));
+        return image;
+    };
+
+    // Flat field with one isolated hot pixel and one dead pixel (different Bayer colours).
+    const auto flat = make_frame([](int, int) { return 300; });
+    const auto defective = make_frame([](int x, int y) {
+        if (x == 20 && y == 16) return uint16_t{1023};  // hot red
+        if (x == 41 && y == 31) return uint16_t{64};    // cold blue
+        return uint16_t{300};
+    });
+    const I420Image ref = run(flat, IspLook::HotPixelMode::kOff);
+    const I420Image off = run(defective, IspLook::HotPixelMode::kOff);
+    const I420Image fast = run(defective, IspLook::HotPixelMode::kFast);
+    const I420Image hq = run(defective, IspLook::HotPixelMode::kHighQuality);
+    EXPECT_GT(std::abs(off.y()[16 * off.y_stride() + 20] - ref.y()[16 * ref.y_stride() + 20]), 50);
+    EXPECT_GT(std::abs(off.y()[31 * off.y_stride() + 41] - ref.y()[31 * ref.y_stride() + 41]), 20);
+    for (const I420Image* img : {&fast, &hq}) {
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                EXPECT_EQ(img->y()[y * img->y_stride() + x], ref.y()[y * ref.y_stride() + x])
+                        << y << "," << x;
+            }
+        }
+    }
+    // Half-resolution software ISP path also suppresses the hot pixel.
+    const I420Image half_ref = run(flat, IspLook::HotPixelMode::kOff, SoftIsp::kHalf);
+    const I420Image half_fast = run(defective, IspLook::HotPixelMode::kFast, SoftIsp::kHalf);
+    EXPECT_EQ(half_fast.y()[8 * half_fast.y_stride() + 10],
+              half_ref.y()[8 * half_ref.y_stride() + 10]);
+
+    // Milder hot pixel (+5% full scale) is removed by HIGH_QUALITY, left by FAST.
+    const auto mild = make_frame([](int x, int y) {
+        return (x == 20 && y == 16) ? uint16_t{348} : uint16_t{300};
+    });
+    const I420Image mild_fast = run(mild, IspLook::HotPixelMode::kFast);
+    const I420Image mild_hq = run(mild, IspLook::HotPixelMode::kHighQuality);
+    EXPECT_GT(mild_fast.y()[16 * mild_fast.y_stride() + 20],
+              ref.y()[16 * ref.y_stride() + 20] + 2);
+    EXPECT_EQ(mild_hq.y()[16 * mild_hq.y_stride() + 20], ref.y()[16 * ref.y_stride() + 20]);
+
+    // Sharp step edge and 1x1, 2x2, 4x4 checkerboards are completely untouched.
+    for (const int pattern : {0, 1, 2, 4}) {
+        const auto chart = make_frame([pattern](int x, int y) {
+            const bool hi = pattern == 0 ? x >= kWidth / 2 : ((x / pattern) + (y / pattern)) % 2 == 0;
+            return hi ? uint16_t{900} : uint16_t{150};
+        });
+        const I420Image chart_off = run(chart, IspLook::HotPixelMode::kOff);
+        const I420Image chart_hq = run(chart, IspLook::HotPixelMode::kHighQuality);
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                EXPECT_EQ(chart_hq.y()[y * chart_hq.y_stride() + x],
+                          chart_off.y()[y * chart_off.y_stride() + x])
+                        << "pattern=" << pattern << " " << y << "," << x;
+            }
+        }
+    }
+    EXPECT_EQ(HotPixelThreshold(IspLook::HotPixelMode::kOff, 1.0, {}), 0);
+}
+
 TEST_F(SoftIspTest, Clipped) {
     Run(255, 255, 255);
     EXPECT_EQ(isp_.stats().saturated, 1.0);

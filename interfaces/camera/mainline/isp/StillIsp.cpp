@@ -151,6 +151,10 @@ bool SoftIsp::ProcessStill(const BayerFormat& bayer, const RawImage& raw, int bi
     }
     Pool();
     Prepare(bayer, width, height, params);
+    hot_pixel_threshold_ = HotPixelThreshold(
+            params.look.hot_pixel, std::max(params.analogue_gain * params.digital_gain, 1.0),
+            tuning_.noise);
+    hot_pixel_hq_ = params.look.hot_pixel == IspLook::HotPixelMode::kHighQuality;
     if (still_ == nullptr) still_ = std::make_shared<Still>(pool_.get());
     Still& still = *still_;
 
@@ -332,6 +336,13 @@ void SoftIsp::DevelopStillBand(const BayerFormat& bayer, const RawImage& raw, fl
         for (const int x : {-2, -1, width, width + 1}) {
             const int source = Reflect(roi.x + x, static_cast<int>(width_)) - roi.x;
             out[x] = Limit(static_cast<int>((in[source] - black) * factor[x]));
+        }
+    }
+    if (hot_pixel_threshold_ > 0) {
+        for (int y = y0; y < y1; ++y) {
+            CorrectHotPixelsRow(
+                    linear.data() + static_cast<size_t>(y - y0 + kMargin) * padded + kMargin,
+                    padded, width, hot_pixel_threshold_, hot_pixel_hq_);
         }
     }
 

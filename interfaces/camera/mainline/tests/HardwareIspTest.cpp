@@ -322,6 +322,14 @@ TEST_F(HardwareIspTest, Look) {
     EXPECT_EQ(state.payloads[HardwareIsp::kGamma], gamma);
     EXPECT_EQ(state.payloads[HardwareIsp::kLensShading], lsc);
 
+    // Hot pixel mode alone does not re-upload look tables to the hardware ISP.
+    state.payloads.clear();
+    IspParams hp;
+    hp.look.hot_pixel = IspLook::HotPixelMode::kFast;
+    ASSERT_TRUE(isp.Apply(hp));
+    EXPECT_EQ(state.payloads.count(HardwareIsp::kColorMatrix), 0u);
+    EXPECT_EQ(state.payloads.count(HardwareIsp::kLensShading), 0u);
+
     EXPECT_TRUE(HardwareIsp::Supports(params.look));
     params.look.curves[2] = {};
     EXPECT_FALSE(HardwareIsp::Supports(params.look));

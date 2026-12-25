@@ -72,6 +72,12 @@ std::array<std::vector<double>, 4> ShadingGains(const LensShading& lsc, double l
 
 // How an app wants images to look, where that differs from the tuning.
 struct IspLook {
+    enum class HotPixelMode : uint8_t {
+        kOff,
+        kFast,
+        kHighQuality,
+    };
+
     // Largest coefficient of `ccm`.
     static constexpr float kMaxCcm = 4.0f;
 
@@ -83,6 +89,7 @@ struct IspLook {
     bool shading = true;
     bool denoise = true;
     bool sharpen = true;
+    HotPixelMode hot_pixel = HotPixelMode::kOff;
 
     bool operator==(const IspLook&) const = default;
 };
@@ -252,6 +259,9 @@ class SoftIsp {
     std::array<std::vector<int32_t>, 4> block_columns_;
     // Threshold of the luma denoise for the current frame (0 = off).
     int denoise_ = 0;
+    // Threshold (14 bit linear) of hot pixel rejection for the current frame (0 = off).
+    int hot_pixel_threshold_ = 0;
+    bool hot_pixel_hq_ = false;
     IspStats stats_;
 
     int bits_ = 0;
@@ -289,5 +299,14 @@ class SoftIsp {
 // into libyuv ARGB. Exposed for the unit tests.
 void DemosaicBilinear(const uint8_t* mosaic, int width, int height, const BayerFormat& format,
                       uint8_t* argb);
+
+// Threshold (14 bit linear) for same-colour Bayer hot pixel rejection (0 = off).
+int HotPixelThreshold(IspLook::HotPixelMode mode, double gain, const NoiseModel& noise);
+
+// Rejects isolated hot/cold single-pixel outliers in a row of 14 bit linear
+// Bayer samples using the 8 same-colour neighbours at (+/-2, +/-2), (+/-2, 0),
+// (0, +/-2). Caller must provide at least 2 margin samples on all four sides.
+void CorrectHotPixelsRow(int16_t* row, int stride, int width, int threshold, bool high_quality);
+void CorrectHotPixelsRow(uint16_t* row, int stride, int width, int threshold, bool high_quality);
 
 }  // namespace aidl::android::hardware::camera::mainline

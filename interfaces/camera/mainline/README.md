@@ -322,7 +322,8 @@ Everything is derived from what the capture node offers:
   focus across `AUTO`/`MACRO` to continuous mode transitions.
 * `MANUAL_POST_PROCESSING` for sensors with exposure controls that offer `RAW16`
   and have a shading table: white balance gains, colour matrix, tone curves, and
-  switches for lens shading correction, noise reduction and edge enhancement.
+  switches for lens shading correction, noise reduction, edge enhancement and
+  hot pixel correction (`OFF`, `FAST`, `HIGH_QUALITY`).
   The effects `MONO`, `NEGATIVE`, `SOLARIZE`, `SEPIA`, `POSTERIZE` and `AQUA`
   come with it.
 * Video stabilisation, see [there](#video-stabilisation).
@@ -382,7 +383,9 @@ over all cores:
 
 1. Black level, lens shading correction, white balance and digital gain on
    the linear samples.
-2. Malvar-He-Cutler demosaicing, or one RGB pixel per 2x2 block at half or
+2. Same-colour 3x3 hot pixel / dead pixel rejection when `HOT_PIXEL_MODE` is
+   `FAST` or `HIGH_QUALITY` (NEON-accelerated; off in `OFF`), followed by
+   Malvar-He-Cutler demosaicing, or one RGB pixel per 2x2 block at half or
    two thirds of the resolution when every output fits (see below).
 3. Colour correction matrix, then a tone curve (sRGB gamma with optional
    contrast).
@@ -486,8 +489,8 @@ the software ISP takes over.
 
 Black level, white balance and digital gain, lens shading, colour correction,
 tone curve and saturation come from the same tuning file. The VFE does no
-sharpening or denoising, and has one tone curve for all colours: still
-captures with `HIGH_QUALITY` noise reduction or edge enhancement and requests
+sharpening, denoising or hot pixel correction, and has one tone curve for all colours: still
+captures with `HIGH_QUALITY` noise reduction, edge enhancement or hot pixel correction and requests
 with different curves take the software ISP. It only sees the upper 8 of the sensor's 10 bits,
 which tints dark areas without enough noise to hide the steps, so the HAL
 measures the lost bits in the raw frames and corrects the colours with them.

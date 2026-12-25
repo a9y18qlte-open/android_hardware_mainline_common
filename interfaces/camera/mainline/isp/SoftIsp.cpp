@@ -283,7 +283,82 @@ void DenoiseRow(const uint8_t* above, const uint8_t* row, const uint8_t* below, 
                     below[x], below[x]);
 }
 
+void CorrectHotPixelsScalar(int16_t* row, int stride, int x0, int x1, int threshold,
+                            bool high_quality) {
+    const int16_t* n2 = row - 2 * stride;
+    const int16_t* s2 = row + 2 * stride;
+    for (int x = x0; x < x1; ++x) {
+        const int a0 = n2[x], a1 = s2[x], a2 = row[x - 2], a3 = row[x + 2];
+        const int d0 = n2[x - 2], d1 = n2[x + 2], d2 = s2[x - 2], d3 = s2[x + 2];
+        const int lo = std::min(std::min(std::min(a0, a1), std::min(a2, a3)),
+                                std::min(std::min(d0, d1), std::min(d2, d3)));
+        const int hi = std::max(std::max(std::max(a0, a1), std::max(a2, a3)),
+                                std::max(std::max(d0, d1), std::max(d2, d3)));
+        const int span = hi - lo;
+        const int margin = std::max(threshold, span >> 1);
+        const int c = row[x];
+        if (c > hi + margin) {
+            row[x] = static_cast<int16_t>(high_quality && span <= threshold
+                                                  ? (a0 + a1 + a2 + a3 + 2) >> 2
+                                                  : hi);
+        } else if (c < lo - margin) {
+            row[x] = static_cast<int16_t>(high_quality && span <= threshold
+                                                  ? (a0 + a1 + a2 + a3 + 2) >> 2
+                                                  : lo);
+        }
+    }
+}
+
 }  // namespace
+
+int HotPixelThreshold(IspLook::HotPixelMode mode, double gain, const NoiseModel& noise) {
+    if (mode == IspLook::HotPixelMode::kOff) return 0;
+    const bool hq = mode == IspLook::HotPixelMode::kHighQuality;
+    const double base = hq ? 0.03 : 0.06;
+    const double sigmas = hq ? 4.0 : 5.0;
+    const double g = std::max(gain, 1.0);
+    const double sigma = std::sqrt(noise.shot * g * 0.2 + noise.read * g * g);
+    return static_cast<int>(std::clamp(std::lround(std::max(base, sigmas * sigma) * kLinearMax),
+                                       1L, static_cast<long>(kLinearMax / 2)));
+}
+
+void CorrectHotPixelsRow(int16_t* row, int stride, int width, int threshold, bool high_quality) {
+    if (threshold <= 0 || width <= 0) return;
+    int x = 0;
+#if defined(__aarch64__)
+    const int16_t* n2 = row - 2 * stride;
+    const int16_t* s2 = row + 2 * stride;
+    const int16x8_t vthresh = vdupq_n_s16(static_cast<int16_t>(threshold));
+    for (; x + 8 <= width; x += 8) {
+        const int16x8_t a0 = vld1q_s16(n2 + x);
+        const int16x8_t a1 = vld1q_s16(s2 + x);
+        const int16x8_t a2 = vld1q_s16(row + x - 2);
+        const int16x8_t a3 = vld1q_s16(row + x + 2);
+        const int16x8_t d0 = vld1q_s16(n2 + x - 2);
+        const int16x8_t d1 = vld1q_s16(n2 + x + 2);
+        const int16x8_t d2 = vld1q_s16(s2 + x - 2);
+        const int16x8_t d3 = vld1q_s16(s2 + x + 2);
+        const int16x8_t lo = vminq_s16(vminq_s16(vminq_s16(a0, a1), vminq_s16(a2, a3)),
+                                       vminq_s16(vminq_s16(d0, d1), vminq_s16(d2, d3)));
+        const int16x8_t hi = vmaxq_s16(vmaxq_s16(vmaxq_s16(a0, a1), vmaxq_s16(a2, a3)),
+                                       vmaxq_s16(vmaxq_s16(d0, d1), vmaxq_s16(d2, d3)));
+        const int16x8_t margin = vmaxq_s16(vthresh, vshrq_n_s16(vsubq_s16(hi, lo), 1));
+        const int16x8_t c = vld1q_s16(row + x);
+        const uint16x8_t outlier =
+                vorrq_u16(vcgtq_s16(c, vqaddq_s16(hi, margin)),
+                          vcltq_s16(c, vqsubq_s16(lo, margin)));
+        if (vmaxvq_u16(outlier) != 0) {
+            CorrectHotPixelsScalar(row, stride, x, x + 8, threshold, high_quality);
+        }
+    }
+#endif
+    CorrectHotPixelsScalar(row, stride, x, width, threshold, high_quality);
+}
+
+void CorrectHotPixelsRow(uint16_t* row, int stride, int width, int threshold, bool high_quality) {
+    // 14 bit linear samples (0..16383) fit non-negatively in int16_t.
+    CorrectHotPixelsRow(reinterpret_cast<int16_t*>(row), stride, width, threshold, high_quality);
+}
 
 double ToneCurve(double linear, double contrast) {
     const double value = SrgbGamma(linear);
@@ -758,6 +833,13 @@ void SoftIsp::ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_
     const ColorPipeline color{ccm_.data(), identity_ccm_, tones_};
     const DemosaicPairFn demosaic = GetDemosaicPair(bayer);
     const int out_rows = p1 - p0;
+    if (hot_pixel_threshold_ > 0) {
+        for (int oy = p0; oy < p1; ++oy) {
+            CorrectHotPixelsRow(band->linear.data() +
+                                        static_cast<size_t>(oy - p0 + kMargin) * padded + kMargin,
+                                padded, out_width, hot_pixel_threshold_, hot_pixel_hq_);
+        }
+    }
     band->rgb.resize(static_cast<size_t>(out_rows) * out_width * 3);
     for (int oy = p0; oy < p1; oy += 2) {
         const uint16_t* top = band->linear.data() +
@@ -771,13 +853,16 @@ void SoftIsp::ProcessBand(const BayerFormat& bayer, const uint8_t* data, uint32_
 void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uint32_t stride,
                               int y0, int y1, I420Image* out, Band* band) {
     const int width = static_cast<int>(width_);
+    const int height = static_cast<int>(height_);
     const int padded = width + 2 * kMargin;
     const int out_width = out->width();
     const int out_height = out->height();
     const int p0 = std::max(y0 - kLumaMargin, 0);
     const int p1 = std::min(y1 + kLumaMargin, out_height);
     const int out_rows = p1 - p0;
-    band->linear.resize(static_cast<size_t>(2) * padded);
+    const bool hot_pixel = hot_pixel_threshold_ > 0;
+    const int ring = hot_pixel ? 6 : 2;
+    band->linear.resize(static_cast<size_t>(ring) * padded);
     band->rgb.resize(static_cast<size_t>(out_rows) * out_width * 3);
     band->linear_rgb.resize(static_cast<size_t>(out_width) * 3);
 
@@ -785,36 +870,85 @@ void SoftIsp::ProcessBandHalf(const BayerFormat& bayer, const uint8_t* data, uin
     for (int i = 0; i < 4; ++i) position[static_cast<int>(bayer.pattern[i])] = i;
     const ColorPipeline color{ccm_.data(), identity_ccm_, tones_};
 
-    for (int oy = p0; oy < p1; ++oy) {
-        const bool core = oy >= y0 && oy < y1;
-        for (int i = 0; i < 2; ++i) {
-            const int y = 2 * oy + i;
+    if (!hot_pixel) {
+        for (int oy = p0; oy < p1; ++oy) {
+            const bool core = oy >= y0 && oy < y1;
+            for (int i = 0; i < 2; ++i) {
+                const int y = 2 * oy + i;
+                UnpackRow(bayer, data, stride, y, band,
+                          band->linear.data() + static_cast<size_t>(i) * padded + kMargin,
+                          core && (oy % kStatsStep == 0));
+            }
+            const uint16_t* row0 = band->linear.data() + kMargin;
+            const uint16_t* row1 = row0 + padded;
+            const uint16_t* samples[4] = {row0, row0 + 1, row1, row1 + 1};
+            const uint16_t* red = samples[position[static_cast<int>(BayerColor::kRed)]];
+            const uint16_t* green_red = samples[position[static_cast<int>(BayerColor::kGreenRed)]];
+            const uint16_t* green_blue = samples[position[static_cast<int>(BayerColor::kGreenBlue)]];
+            const uint16_t* blue = samples[position[static_cast<int>(BayerColor::kBlue)]];
+            uint8_t* __restrict rgb = band->rgb.data() + static_cast<size_t>(oy - p0) * out_width * 3;
+            uint16_t* __restrict lr = band->linear_rgb.data();
+            uint16_t* __restrict lg = lr + out_width;
+            uint16_t* __restrict lb = lg + out_width;
+            for (int ox = 0; ox < out_width; ++ox) {
+                const int x = 2 * ox;
+                int r = red[x];
+                int g = (green_red[x] + green_blue[x] + 1) >> 1;
+                int b = blue[x];
+                color.Correct(&r, &g, &b);
+                lr[ox] = static_cast<uint16_t>(r);
+                lg[ox] = static_cast<uint16_t>(g);
+                lb[ox] = static_cast<uint16_t>(b);
+            }
+            color.ApplyTone(lr, out_width, rgb);
+        }
+    } else {
+        int held[6] = {-100, -100, -100, -100, -100, -100};
+        const auto load = [&](int y_raw) {
+            const int y = Reflect(y_raw, height);
+            const int slot = ((y_raw % 6) + 6) % 6;
+            if (held[slot] == y_raw) return;
+            held[slot] = y_raw;
+            const bool stats = y_raw >= 2 * y0 && y_raw < 2 * y1 &&
+                               ((y_raw / 2) % kStatsStep == 0);
             UnpackRow(bayer, data, stride, y, band,
-                      band->linear.data() + static_cast<size_t>(i) * padded + kMargin,
-                      core && (oy % kStatsStep == 0));
+                      band->linear.data() + static_cast<size_t>(slot) * padded + kMargin, stats);
+        };
+        std::vector<uint16_t> temp(static_cast<size_t>(6) * padded);
+        for (int oy = p0; oy < p1; ++oy) {
+            const int base_y = 2 * oy;
+            for (int d = -2; d <= 3; ++d) load(base_y + d);
+            for (int d = -2; d <= 3; ++d) {
+                const int slot = (((base_y + d) % 6) + 6) % 6;
+                std::memcpy(temp.data() + static_cast<size_t>(d + 2) * padded,
+                            band->linear.data() + static_cast<size_t>(slot) * padded,
+                            static_cast<size_t>(padded) * sizeof(uint16_t));
+            }
+            uint16_t* row0 = temp.data() + 2 * padded + kMargin;
+            uint16_t* row1 = row0 + padded;
+            CorrectHotPixelsRow(row0, padded, width, hot_pixel_threshold_, hot_pixel_hq_);
+            CorrectHotPixelsRow(row1, padded, width, hot_pixel_threshold_, hot_pixel_hq_);
+            const uint16_t* samples[4] = {row0, row0 + 1, row1, row1 + 1};
+            const uint16_t* red = samples[position[static_cast<int>(BayerColor::kRed)]];
+            const uint16_t* green_red = samples[position[static_cast<int>(BayerColor::kGreenRed)]];
+            const uint16_t* green_blue = samples[position[static_cast<int>(BayerColor::kGreenBlue)]];
+            const uint16_t* blue = samples[position[static_cast<int>(BayerColor::kBlue)]];
+            uint8_t* __restrict rgb = band->rgb.data() + static_cast<size_t>(oy - p0) * out_width * 3;
+            uint16_t* __restrict lr = band->linear_rgb.data();
+            uint16_t* __restrict lg = lr + out_width;
+            uint16_t* __restrict lb = lg + out_width;
+            for (int ox = 0; ox < out_width; ++ox) {
+                const int x = 2 * ox;
+                int r = red[x];
+                int g = (green_red[x] + green_blue[x] + 1) >> 1;
+                int b = blue[x];
+                color.Correct(&r, &g, &b);
+                lr[ox] = static_cast<uint16_t>(r);
+                lg[ox] = static_cast<uint16_t>(g);
+                lb[ox] = static_cast<uint16_t>(b);
+            }
+            color.ApplyTone(lr, out_width, rgb);
         }
-        const uint16_t* row0 = band->linear.data() + kMargin;
-        const uint16_t* row1 = row0 + padded;
-        const uint16_t* samples[4] = {row0, row0 + 1, row1, row1 + 1};
-        const uint16_t* red = samples[position[static_cast<int>(BayerColor::kRed)]];
-        const uint16_t* green_red = samples[position[static_cast<int>(BayerColor::kGreenRed)]];
-        const uint16_t* green_blue = samples[position[static_cast<int>(BayerColor::kGreenBlue)]];
-        const uint16_t* blue = samples[position[static_cast<int>(BayerColor::kBlue)]];
-        uint8_t* __restrict rgb = band->rgb.data() + static_cast<size_t>(oy - p0) * out_width * 3;
-        uint16_t* __restrict lr = band->linear_rgb.data();
-        uint16_t* __restrict lg = lr + out_width;
-        uint16_t* __restrict lb = lg + out_width;
-        for (int ox = 0; ox < out_width; ++ox) {
-            const int x = 2 * ox;
-            int r = red[x];
-            int g = (green_red[x] + green_blue[x] + 1) >> 1;
-            int b = blue[x];
-            color.Correct(&r, &g, &b);
-            lr[ox] = static_cast<uint16_t>(r);
-            lg[ox] = static_cast<uint16_t>(g);
-            lb[ox] = static_cast<uint16_t>(b);
-        }
-        color.ApplyTone(lr, out_width, rgb);
     }
     EmitRows(band, out_rows, p0, y0, y1, out_width, out);
 }
@@ -1198,13 +1332,16 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
 
     const Scale scale = scale_;
     const bool blocks = !roi_active && scale.numerator < scale.denominator;
+    const double total_gain = std::max(params.analogue_gain * params.digital_gain, 1.0);
+    hot_pixel_threshold_ = HotPixelThreshold(params.look.hot_pixel, total_gain, tuning_.noise);
+    hot_pixel_hq_ = params.look.hot_pixel == IspLook::HotPixelMode::kHighQuality;
     denoise_ = 0;
     if (tuning_.luma_denoise > 0.0f && params.look.denoise) {
         // Below full resolution every pixel averages 2x2 samples: half the
         // noise.
-        const double gain = std::max(params.analogue_gain * params.digital_gain, 1.0);
         denoise_ = static_cast<int>(std::clamp(
-                std::lround(tuning_.luma_denoise * std::sqrt(gain) * (blocks ? 1 : 2)), 1L, 64L));
+                std::lround(tuning_.luma_denoise * std::sqrt(total_gain) * (blocks ? 1 : 2)), 1L,
+                64L));
     }
     const int out_width = roi_active ? full_roi.width
                                      : static_cast<int>(blocks ? Scaled(width, scale) : width);

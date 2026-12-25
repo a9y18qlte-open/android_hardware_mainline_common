@@ -496,6 +496,9 @@ TEST(CameraDescriptionTest, PostProcessing) {
     EXPECT_TRUE(has(ANDROID_CONTROL_AVAILABLE_MODES, ANDROID_CONTROL_MODE_OFF));
     EXPECT_TRUE(has(ANDROID_CONTROL_AWB_AVAILABLE_MODES, ANDROID_CONTROL_AWB_MODE_OFF));
     EXPECT_TRUE(has(ANDROID_EDGE_AVAILABLE_EDGE_MODES, ANDROID_EDGE_MODE_FAST));
+    EXPECT_EQ(U8s(m, ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES),
+              (std::vector<uint8_t>{ANDROID_HOT_PIXEL_MODE_OFF, ANDROID_HOT_PIXEL_MODE_FAST,
+                                    ANDROID_HOT_PIXEL_MODE_HIGH_QUALITY}));
     EXPECT_TRUE(has(ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES,
                     ANDROID_TONEMAP_MODE_CONTRAST_CURVE));
     EXPECT_GE(m.GetI32(ANDROID_TONEMAP_MAX_CURVE_POINTS).value_or(0), 64);
@@ -506,9 +509,11 @@ TEST(CameraDescriptionTest, PostProcessing) {
     ASSERT_TRUE(still.has_value());
     EXPECT_EQ(still->GetU8(ANDROID_NOISE_REDUCTION_MODE),
               ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY);
+    EXPECT_EQ(still->GetU8(ANDROID_HOT_PIXEL_MODE), ANDROID_HOT_PIXEL_MODE_HIGH_QUALITY);
     const auto preview = BuildRequestTemplate(*isp, device::RequestTemplate::PREVIEW);
     ASSERT_TRUE(preview.has_value());
     EXPECT_EQ(preview->GetU8(ANDROID_TONEMAP_MODE), ANDROID_TONEMAP_MODE_FAST);
+    EXPECT_EQ(preview->GetU8(ANDROID_HOT_PIXEL_MODE), ANDROID_HOT_PIXEL_MODE_FAST);
 
     // Without shading correction there is no map to report.
     auto plain = CameraDescription::Create(IspCamera());
@@ -516,6 +521,8 @@ TEST(CameraDescriptionTest, PostProcessing) {
     EXPECT_FALSE(plain->post_processing().has_value());
     EXPECT_EQ(U8s(plain->characteristics(), ANDROID_EDGE_AVAILABLE_EDGE_MODES),
               std::vector<uint8_t>{ANDROID_EDGE_MODE_OFF});
+    EXPECT_EQ(U8s(plain->characteristics(), ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES),
+              std::vector<uint8_t>{ANDROID_HOT_PIXEL_MODE_OFF});
 }
 
 TEST(CameraDescriptionTest, IspManualExposure) {

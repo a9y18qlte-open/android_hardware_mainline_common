@@ -103,9 +103,10 @@ std::optional<Metadata> BuildRequestTemplate(const CameraDescription& descriptio
 
     m.SetU8(ANDROID_COLOR_CORRECTION_ABERRATION_MODE,
             ANDROID_COLOR_CORRECTION_ABERRATION_MODE_FAST);
-    m.SetU8(ANDROID_HOT_PIXEL_MODE, ANDROID_HOT_PIXEL_MODE_OFF);
     if (const auto& processing = description.post_processing()) {
         const bool still = type == RequestTemplate::STILL_CAPTURE;
+        m.SetU8(ANDROID_HOT_PIXEL_MODE,
+                still ? ANDROID_HOT_PIXEL_MODE_HIGH_QUALITY : ANDROID_HOT_PIXEL_MODE_FAST);
         m.SetU8(ANDROID_EDGE_MODE, still ? ANDROID_EDGE_MODE_HIGH_QUALITY : ANDROID_EDGE_MODE_FAST);
         m.SetU8(ANDROID_NOISE_REDUCTION_MODE, still ? ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY
                                                     : ANDROID_NOISE_REDUCTION_MODE_FAST);
@@ -124,6 +125,7 @@ std::optional<Metadata> BuildRequestTemplate(const CameraDescription& descriptio
         m.Set(ANDROID_COLOR_CORRECTION_GAINS, std::vector<float>{1.0f, 1.0f, 1.0f, 1.0f});
         m.Set(ANDROID_COLOR_CORRECTION_TRANSFORM, ToRationals(processing->ccm));
     } else {
+        m.SetU8(ANDROID_HOT_PIXEL_MODE, ANDROID_HOT_PIXEL_MODE_OFF);
         m.SetU8(ANDROID_EDGE_MODE, ANDROID_EDGE_MODE_OFF);
         m.SetU8(ANDROID_NOISE_REDUCTION_MODE, ANDROID_NOISE_REDUCTION_MODE_OFF);
     }

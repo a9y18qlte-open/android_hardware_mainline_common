@@ -288,14 +288,23 @@ TEST(ParseSettingsTest, PostProcessing) {
     auto isp = CameraDescription::Create(candidate);
     std::remove(path.c_str());
     ASSERT_NE(isp, nullptr);
-    EXPECT_EQ(ParseSettings(Metadata(), *isp).look, IspLook{});
+    EXPECT_EQ(ParseSettings(Metadata(), *isp).look.hot_pixel, IspLook::HotPixelMode::kFast);
     const auto preview = BuildRequestTemplate(*isp, device::RequestTemplate::PREVIEW);
     ASSERT_TRUE(preview.has_value());
-    EXPECT_EQ(ParseSettings(*preview, *isp).look, IspLook{});
+    EXPECT_EQ(ParseSettings(*preview, *isp).look.hot_pixel, IspLook::HotPixelMode::kFast);
     EXPECT_FALSE(ParseSettings(*preview, *isp).high_quality_still);
     const auto still = BuildRequestTemplate(*isp, device::RequestTemplate::STILL_CAPTURE);
     ASSERT_TRUE(still.has_value());
+    EXPECT_EQ(ParseSettings(*still, *isp).look.hot_pixel, IspLook::HotPixelMode::kHighQuality);
     EXPECT_TRUE(ParseSettings(*still, *isp).high_quality_still);
+    Metadata hp_off = *preview;
+    hp_off.SetU8(ANDROID_HOT_PIXEL_MODE, ANDROID_HOT_PIXEL_MODE_OFF);
+    EXPECT_EQ(ParseSettings(hp_off, *isp).look, IspLook{});
+    Metadata hp_hq_still = *preview;
+    hp_hq_still.SetU8(ANDROID_CONTROL_CAPTURE_INTENT,
+                      ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE);
+    hp_hq_still.SetU8(ANDROID_HOT_PIXEL_MODE, ANDROID_HOT_PIXEL_MODE_HIGH_QUALITY);
+    EXPECT_TRUE(ParseSettings(hp_hq_still, *isp).high_quality_still);
 
     Metadata effect = *preview;
     effect.SetU8(ANDROID_CONTROL_EFFECT_MODE, ANDROID_CONTROL_EFFECT_MODE_MONO);

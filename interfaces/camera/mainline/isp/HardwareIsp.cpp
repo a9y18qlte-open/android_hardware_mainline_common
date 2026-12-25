@@ -225,8 +225,12 @@ bool HardwareIsp::Start(const IspParams& params) {
     return true;
 }
 
+bool SameHardwareLook(const IspLook& a, const IspLook& b) {
+    return a.ccm == b.ccm && a.curves == b.curves && a.shading == b.shading;
+}
+
 bool HardwareIsp::Apply(const IspParams& params) {
-    const bool same_look = params_.has_value() && params_->look == params.look;
+    const bool same_look = params_.has_value() && SameHardwareLook(params_->look, params.look);
     const double lift = CurveLift(params.shadow_lift, params.analogue_gain, tuning_.noise);
     const bool same_gamma = same_look && lift == curve_lift_;
     if (same_gamma && params_->red_gain == params.red_gain &&

@@ -170,6 +170,14 @@ void ParsePostProcessing(const Metadata& settings, const CameraDescription& desc
         return Mode(settings, tag, m, available_tag, 1) == 0;
     };
     IspLook& look = parsed->look;
+    const uint8_t hot_pixel = Mode(settings, ANDROID_HOT_PIXEL_MODE, m,
+                                   ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES,
+                                   ANDROID_HOT_PIXEL_MODE_FAST);
+    look.hot_pixel = hot_pixel == ANDROID_HOT_PIXEL_MODE_HIGH_QUALITY
+                             ? IspLook::HotPixelMode::kHighQuality
+                     : hot_pixel == ANDROID_HOT_PIXEL_MODE_FAST
+                             ? IspLook::HotPixelMode::kFast
+                             : IspLook::HotPixelMode::kOff;
     look.sharpen = !off(ANDROID_EDGE_MODE, ANDROID_EDGE_AVAILABLE_EDGE_MODES);
     look.denoise = !off(ANDROID_NOISE_REDUCTION_MODE,
                         ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
@@ -178,7 +186,8 @@ void ParsePostProcessing(const Metadata& settings, const CameraDescription& desc
                     ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE &&
             (settings.GetU8(ANDROID_NOISE_REDUCTION_MODE) ==
                      ANDROID_NOISE_REDUCTION_MODE_HIGH_QUALITY ||
-             settings.GetU8(ANDROID_EDGE_MODE) == ANDROID_EDGE_MODE_HIGH_QUALITY);
+             settings.GetU8(ANDROID_EDGE_MODE) == ANDROID_EDGE_MODE_HIGH_QUALITY ||
+             hot_pixel == ANDROID_HOT_PIXEL_MODE_HIGH_QUALITY);
     look.shading = !off(ANDROID_SHADING_MODE, ANDROID_SHADING_AVAILABLE_MODES);
     look.curves = ParseCurves(settings, Mode(settings, ANDROID_TONEMAP_MODE, m,
                                              ANDROID_TONEMAP_AVAILABLE_TONE_MAP_MODES,
@@ -217,6 +226,7 @@ Metadata HighSpeedSettings(const Metadata& settings, const CameraDescription& de
     if (description.post_processing().has_value()) {
         result.SetU8(ANDROID_COLOR_CORRECTION_MODE, ANDROID_COLOR_CORRECTION_MODE_FAST);
         result.SetU8(ANDROID_EDGE_MODE, ANDROID_EDGE_MODE_FAST);
+        result.SetU8(ANDROID_HOT_PIXEL_MODE, ANDROID_HOT_PIXEL_MODE_FAST);
         result.SetU8(ANDROID_NOISE_REDUCTION_MODE, ANDROID_NOISE_REDUCTION_MODE_FAST);
         result.SetU8(ANDROID_SHADING_MODE, ANDROID_SHADING_MODE_FAST);
         result.SetU8(ANDROID_TONEMAP_MODE, ANDROID_TONEMAP_MODE_FAST);
