@@ -6,6 +6,9 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <new>
+#include <utility>
 #include <vector>
 
 #include "device/StreamPlanner.h"
@@ -54,10 +57,34 @@ class I420Image {
     std::vector<uint8_t> data_;
 };
 
+// For vectors of numbers that are written before they are read: resize() leaves
+// new elements as they are, which takes no time and memory until then.
+template <typename T>
+struct UninitializedAllocator : std::allocator<T> {
+    template <typename U>
+    struct rebind {
+        using other = UninitializedAllocator<U>;
+    };
+    UninitializedAllocator() = default;
+    template <typename U>
+    UninitializedAllocator(const UninitializedAllocator<U>&) {}
+
+    template <typename U>
+    void construct(U* element) {
+        ::new (static_cast<void*>(element)) U;
+    }
+    template <typename U, typename... Args>
+    void construct(U* element, Args&&... args) {
+        ::new (static_cast<void*>(element)) U(std::forward<Args>(args)...);
+    }
+};
+template <typename T>
+using UninitializedVector = std::vector<T, UninitializedAllocator<T>>;
+
 // The samples of a raw Bayer frame, without padding.
 struct RawImage {
     Size size;
-    std::vector<uint16_t> samples;
+    UninitializedVector<uint16_t> samples;
 };
 
 // Where to write a YUV 4:2:0 output: planar or semi-planar (either chroma

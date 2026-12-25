@@ -324,6 +324,8 @@ module, one `key values...` line each, `#` comments:
 | `af_settle` | milliseconds | Time the lens takes to settle after a move (default 15). |
 | `flash_ratio` | factor | Light of the flash at its flash current, relative to that at torch brightness (default 4). |
 | `lens` | focal_mm aperture hfov_deg | Physical focal length (mm), f-number, and horizontal field of view (degrees) for camera characteristics. |
+| `noise` | shot read | Noise of the raw samples, see `NoiseModel` in `isp/IspTuning.h`. |
+| `noise_grain` | width height 0-1 | How coarse the noise of the sensor mode of that size is, e.g. 1 for one that is interpolated from groups of pixels of one colour. |
 | `sensitivity` | width height factor | Sensitivity of the sensor mode of that size relative to the others, e.g. of a binned mode that sums pixels. |
 
 Statistics of every frame (mean per colour, clipped samples) drive:
@@ -353,6 +355,19 @@ sensors take new settings over at the start of a frame, for the exposure of the
 next one, so the HAL remembers when it set what (`session/SensorHistory.h`).
 
 AE and AWB locks freeze them.
+
+Requests with the `STILL_CAPTURE` intent and a BLOB output of the full image
+take more time for a better one (`SoftIsp::ProcessStill()`):
+
+1. When the gain is 3x or more, or shadows are lifted by 2x or more, up to three
+   more frames of the same exposure are averaged with the first one
+   (`isp/FrameMerger.h`): aligned in tiles, and only where they show the same.
+   Not with a RAW output, a manual exposure, a tone curve of the app, noise
+   reduction `OFF`, or for the frame lit by the flash.
+2. Shadows are lifted area by area instead of by the tone curve, which keeps
+   the contrast within them.
+3. Noise is reduced at several scales, by the noise that the model of the
+   tuning, the gains and the number of averaged frames predict for each area.
 
 Capture modes are picked as for other cameras. When a configuration has a
 still capture (BLOB) stream that needs a larger mode than the other streams,

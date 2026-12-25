@@ -14,6 +14,7 @@
 
 #include "convert/Image.h"
 #include "isp/BayerFormat.h"
+#include "isp/FrameMerger.h"
 #include "isp/IspTuning.h"
 #include "isp/ThreadPool.h"
 #include "v4l2/VideoDevice.h"
@@ -116,6 +117,7 @@ struct IspParams {
 //      contrast);
 //   4. RGB to I420 (BT.601), saturation, luma denoise and sharpening,
 //      chroma denoise.
+// ProcessStill() takes more time for a better image.
 // Lens shading, the matrix, sharpening and denoising come from the IspTuning.
 class SoftIsp {
   public:
@@ -161,6 +163,25 @@ class SoftIsp {
     // the frame is unusable.
     bool Unpack(const CaptureFormat& format, const CapturedFrame& frame, RawImage* out);
 
+    // Processes a raw frame, e.g. from Unpack(), as well as possible, for still
+    // captures: shadows are lifted area by area instead of by the tone curve,
+    // and noise is reduced at several scales by the noise model of the tuning.
+    // `format` is that of the frames `raw` is from. Does not gather statistics.
+    bool ProcessStill(const CaptureFormat& format, const RawImage& raw, const IspParams& params,
+                      I420Image* out, std::optional<Rect> roi = std::nullopt);
+    // The same for the average of several frames.
+    bool ProcessStill(const CaptureFormat& format, const RawImage& average,
+                      const FrameMerger& merger, const IspParams& params, I420Image* out,
+                      std::optional<Rect> roi = std::nullopt);
+
+    // Frees the memory ProcessStill() needs.
+    void FinishStills() { still_.reset(); }
+
+    // Starts to average frames of `format` with `reference`, that the sensor
+    // took with that gain. Null when that is not possible.
+    std::unique_ptr<FrameMerger> StartMerger(const CaptureFormat& format,
+                                             const RawImage& reference, double analogue_gain);
+
     // FocusMeasure() of `window` (in pixels of the output) of the image
     // Process() would make, estimated from the frame's samples without
     // processing it. Nullopt at full resolution or when the frame is
@@ -173,6 +194,7 @@ class SoftIsp {
 
   private:
     struct Band;
+    struct Still;
     struct Layout {
         BayerFormat bayer;
         uint32_t width;
@@ -202,6 +224,15 @@ class SoftIsp {
                            int y0, int y1, I420Image* out, Band* band);
     void EmitRows(Band* band, int rows, int y_first, int y0, int y1, int width, I420Image* out);
     void DenoiseChroma(I420Image* out);
+    ThreadPool* Pool();
+    bool ProcessStill(const BayerFormat& bayer, const RawImage& raw, int bits,
+                      const FrameMerger* merger, const IspParams& params, I420Image* out,
+                      const std::optional<Rect>& roi);
+    void MapStillTones(const BayerFormat& bayer, const RawImage& raw, float black, float scale,
+                       double lift);
+    void DevelopStillBand(const BayerFormat& bayer, const RawImage& raw, float black, float scale,
+                          const FrameMerger* merger, const Rect& roi, int y0, int y1);
+    void FinishStillBand(int y0, int y1, I420Image* out);
 
     const IspTuning tuning_;
     std::unique_ptr<ThreadPool> pool_;
@@ -240,6 +271,8 @@ class SoftIsp {
     std::array<uint8_t, 256> chroma_{};
     std::vector<std::unique_ptr<Band>> bands_;
     std::vector<uint8_t> scratch_;
+    // Buffers of ProcessStill().
+    std::shared_ptr<Still> still_;
 };
 
 // Demosaics an 8 bit Bayer mosaic of even width and height (at least 2x2)

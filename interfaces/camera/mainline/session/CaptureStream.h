@@ -118,6 +118,8 @@ class CaptureStream {
     // that fail to decode are skipped, and so are frames without the `light`.
     // ENODEV means the device is gone. While the session handles a frame, the
     // next one is converted in the background.
+    // Still captures at full resolution get the better processing of
+    // SoftIsp::ProcessStill(), and average a few frames when that pays.
     // When `raw` is set, it gets the samples of the frame. `image` may be null
     // then.
     ::android::base::Result<int64_t> Capture(I420Image* image, const FrameLight& light = {},
@@ -156,6 +158,14 @@ class CaptureStream {
 
     ::android::base::Result<Frame> CaptureFrame(I420Image* image, const FrameLight& light,
                                                 RawImage* raw = nullptr);
+    // Whether averaging the next frames pays for a still capture.
+    bool WantsBurst() const;
+    // The image of a still capture from `frame`, and from the next ones when that
+    // pays. Unless `keep_frame`, which rules that out, `frame` is given back to
+    // the device, and streaming stops when the preview needs another mode. `raw`
+    // gets the samples when it is set.
+    bool ProcessStill(const CapturedFrame& frame, const SensorHistory::State& sensor, bool keep_frame,
+                      I420Image* image, RawImage* raw);
     Rect MapRegionFor(const Rect& region, const std::optional<Rect>& roi, Size image) const;
     // Size of the images of the software ISP, or of the frames of a mode that
     // needs none.
@@ -204,6 +214,9 @@ class CaptureStream {
     // still captures in another mode are not comparable).
     bool af_frames_ = false;
     bool prefetch_ = false;
+    // The next frame becomes a still capture, whose exposure is automatic.
+    bool still_quality_ = false;
+    bool still_burst_ = false;
     bool raw_ = false;
     // Differs from the mode's size when a pipeline stage scales.
     Size frame_size_;

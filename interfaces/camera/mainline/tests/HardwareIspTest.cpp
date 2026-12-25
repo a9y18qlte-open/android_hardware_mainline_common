@@ -118,7 +118,7 @@ class HardwareIspTest : public ::testing::Test {
         CapturePlan plan;
         plan.mode = {V4L2_PIX_FMT_SRGGB10, {kWidth, kHeight}, false, {{1, 30}}};
         plan.scale = SoftIsp::kHalf;
-        stream->Configure(plan);
+        stream->Configure(plan, CapturePlan{plan.mode, SoftIsp::kFull});
         return stream;
     }
 
@@ -367,6 +367,43 @@ TEST_F(HardwareIspTest, Captures) {
     ASSERT_TRUE(stream->Prepare(Settings(), /*still=*/true).ok());
     ASSERT_TRUE(stream->Capture(&image).ok());
     EXPECT_NE(image.y()[0], 77);
+    stream->Stop();
+}
+
+TEST_F(HardwareIspTest, StillBurst) {
+    // Dark: AE without a sensor to control uses digital gain.
+    std::vector<uint8_t> dark(kWidth * kHeight * 2);
+    for (size_t i = 0; i < dark.size(); i += 2) dark[i] = 80;
+    raw_->frames = {dark};
+    auto stream = Stream();
+    I420Image image;
+    RequestSettings settings = Settings();
+    settings.ae_mode = ANDROID_CONTROL_AE_MODE_ON;
+    for (int i = 0; i < 30; ++i) {
+        ASSERT_TRUE(stream->Prepare(settings).ok());
+        ASSERT_TRUE(stream->Capture(&image).ok());
+    }
+    const auto frames_of = [&](RawImage* raw = nullptr) {
+        // Waits for the frame that is captured in the background.
+        EXPECT_TRUE(stream->Prepare(settings, /*still=*/true, raw != nullptr).ok());
+        const int before = raw_->dequeued;
+        EXPECT_TRUE(stream->Capture(&image, {}, raw).ok());
+        EXPECT_EQ(image.size(), (Size{kWidth, kHeight}));
+        return raw_->dequeued - before;
+    };
+    EXPECT_EQ(frames_of(), 1);
+    settings.still_capture = true;
+    EXPECT_EQ(frames_of(), 4);
+
+    RawImage raw;
+    EXPECT_EQ(frames_of(&raw), 1);
+    EXPECT_EQ(raw.samples[0], 80);
+    settings.look.curves.fill({0.0f, 0.0f, 1.0f, 1.0f});
+    EXPECT_EQ(frames_of(), 1);
+    settings.look = {};
+    settings.ae_mode = ANDROID_CONTROL_AE_MODE_OFF;
+    settings.post_raw_sensitivity_boost = 400;
+    EXPECT_EQ(frames_of(), 1);
     stream->Stop();
 }
 

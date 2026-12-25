@@ -1081,7 +1081,7 @@ bool SoftIsp::Analyze(const CaptureFormat& format, const CapturedFrame& frame,
     const auto layout = GetLayout(format, frame);
     if (!layout.has_value()) return false;
 
-    if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
+    Pool();
     Prepare(layout->bayer, layout->width, layout->height, params);
 
     const int groups = static_cast<int>((layout->height / 2 + kAnalyzeStep - 1) / kAnalyzeStep);
@@ -1117,7 +1117,7 @@ bool SoftIsp::Unpack(const CaptureFormat& format, const CapturedFrame& frame, Ra
     const auto layout = GetLayout(format, frame);
     if (!layout.has_value()) return false;
 
-    if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
+    Pool();
     out->size = {static_cast<int32_t>(layout->width), static_cast<int32_t>(layout->height)};
     out->samples.resize(static_cast<size_t>(layout->width) * layout->height);
     constexpr uint32_t kTasks = 4;
@@ -1143,7 +1143,7 @@ bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
     const uint32_t height = layout->height;
     const uint32_t stride = layout->stride;
 
-    if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
+    Pool();
     Prepare(bayer, width, height, params);
 
     const int32_t max_w = static_cast<int32_t>(width);

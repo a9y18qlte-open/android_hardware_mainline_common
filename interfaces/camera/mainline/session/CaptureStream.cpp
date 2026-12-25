@@ -44,6 +44,13 @@ constexpr int32_t kExposureMarginLines = 32;
 
 constexpr uint32_t kCaptureBuffers = 6;
 
+// Frames a still capture is the average of, and how much longer that may take.
+constexpr int kBurstFrames = 4;
+constexpr int64_t kMaxBurstNs = 350'000'000;
+// It pays from this gain on, or when shadows are lifted by this much.
+constexpr double kBurstGain = 3.0;
+constexpr double kBurstLift = 2.0;
+
 // Images the hardware ISP may miss in a row before the software ISP takes over.
 constexpr int kMaxHardwareFailures = 3;
 
@@ -293,6 +300,9 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     }
     isp_.SetScale(raw_ ? plan.scale : SoftIsp::kFull);
     if (isp_.scale() != scale) prefetched_.reset();
+    still_quality_ = still && raw_ && settings.still_capture && isp_.scale() == SoftIsp::kFull;
+    still_burst_ = still_quality_ && !raw && settings.ae_mode != ANDROID_CONTROL_AE_MODE_OFF;
+    if (!still) isp_.FinishStills();
 
     const Fraction target = ChooseFrameInterval(mode_.intervals, settings.fps_range[1]);
 
@@ -548,6 +558,77 @@ std::optional<int64_t> CaptureStream::WindowExposed(int64_t frame_ns,
     return frame_ns - (rows_after + *exposure) * line_ns;
 }
 
+bool CaptureStream::WantsBurst() const {
+    const IspParams& params = isp_3a_.params();
+    const auto& curves = params.look.curves;
+    return still_burst_ && params.look.denoise &&
+           std::all_of(curves.begin(), curves.end(),
+                       [](const auto& curve) { return curve.empty(); }) &&
+           (params.analogue_gain * params.digital_gain >= kBurstGain ||
+            params.shadow_lift >= kBurstLift);
+}
+
+bool CaptureStream::ProcessStill(const CapturedFrame& frame, const SensorHistory::State& sensor,
+                                 bool keep_frame, I420Image* image, RawImage* raw) {
+    IspParams params = isp_3a_.params();
+    params.analogue_gain = sensor.analogue_gain;
+    RawImage own;
+    RawImage& reference = raw != nullptr ? *raw : own;
+    const bool unpacked = isp_.Unpack(*format_, frame, &reference);
+    if (keep_frame) {
+        return unpacked && isp_.ProcessStill(*format_, reference, params, image, roi_);
+    }
+
+    const auto give_back = [&](const CapturedFrame& used) {
+        auto queued = device_->QueueFrame(used.index);
+        if (!queued.ok()) LOG(WARNING) << queued.error().message();
+        return queued.ok();
+    };
+    bool more = give_back(frame);
+    if (!unpacked) return false;
+
+    const int64_t start = Now(CLOCK_MONOTONIC);
+    const auto merger = WantsBurst()
+                                ? isp_.StartMerger(*format_, reference, params.analogue_gain)
+                                : nullptr;
+    int merged = 1;
+    if (merger != nullptr) {
+        const auto frames = std::min<int64_t>(
+                kBurstFrames, 1 + kMaxBurstNs / std::max<int64_t>(FrameNs(), 1));
+        RawImage next;
+        for (int i = 1; i < frames && more; ++i) {
+            auto captured = device_->DequeueFrame(kMinFrameTimeout);
+            if (!captured.ok()) {
+                LOG(WARNING) << captured.error().message();
+                break;
+            }
+            const SensorHistory::State state = sensor_history_.Frame(
+                    captured->sequence, captured->timestamp_ns, frame_size_.height * LineNs());
+            const bool usable = state.exposure_lines == sensor.exposure_lines &&
+                                state.analogue_gain == sensor.analogue_gain &&
+                                isp_.Unpack(*format_, *captured, &next);
+            more = give_back(*captured);
+            if (!usable) continue;
+            merger->Add(next);
+            ++merged;
+        }
+        if (merged > 1) merger->Finish(&reference);
+    }
+    if (mode_.size != preview_.mode.size || mode_.fourcc != preview_.mode.fourcc) {
+        // The next request most likely needs the other mode. Until then these large
+        // frames only keep the memory busy.
+        carried_exposure_ = isp_3a_.TotalExposure() * Sensitivity();
+        StopStreaming();
+    }
+    const int64_t averaged = Now(CLOCK_MONOTONIC);
+    const bool processed =
+            merged > 1 ? isp_.ProcessStill(*format_, reference, *merger, params, image, roi_)
+                       : isp_.ProcessStill(*format_, reference, params, image, roi_);
+    LOG(DEBUG) << "still capture: " << merged << " frames in " << (averaged - start) / 1'000'000
+               << " ms, processed in " << (Now(CLOCK_MONOTONIC) - averaged) / 1'000'000 << " ms";
+    return processed;
+}
+
 Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                                                          const FrameLight& light, RawImage* raw) {
     if (!format_.has_value() || !device_->IsStreaming()) {
@@ -632,8 +713,11 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             exposure.red_gain = isp_3a_.params().red_gain;
             exposure.blue_gain = isp_3a_.params().blue_gain;
             exposure.look = isp_3a_.params().look;
-            exposure.shadow_lift = CurveLift(isp_3a_.params().shadow_lift, sensor.analogue_gain,
-                                             isp_.tuning().noise);
+            exposure.shadow_lift = isp_3a_.params().shadow_lift;
+            if (!still_quality_) {
+                exposure.shadow_lift = CurveLift(exposure.shadow_lift, sensor.analogue_gain,
+                                                 isp_.tuning().noise);
+            }
         }
         const std::optional<Rect> roi = roi_;
         bool converted = false;
@@ -661,13 +745,21 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                 }
             }
         }
+        bool given_back = false;
         if (image == nullptr) {
             converted = raw_ && isp_.Analyze(*format_, *frame, isp_3a_.params());
+        } else if (still_quality_) {
+            converted = isp_.Analyze(*format_, *frame, isp_3a_.params());
+            given_back = converted && raw == nullptr && !light.exposed &&
+                         frame->timestamp_ns > 0;
+            converted = converted && ProcessStill(*frame, sensor, !given_back, image, raw);
         } else if (!converted) {
             converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image, roi)
                              : ConvertToI420(*format_, *frame, image);
         }
-        if (raw != nullptr) converted = converted && isp_.Unpack(*format_, *frame, raw);
+        if (raw != nullptr && !(still_quality_ && image != nullptr)) {
+            converted = converted && isp_.Unpack(*format_, *frame, raw);
+        }
         std::optional<Measurement> measurement;
         if (raw_ && converted) {
             if (sensor.exposure_lines.has_value()) {
@@ -692,9 +784,11 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             timestamp = frame->timestamp_ns + (timestamp - Now(CLOCK_MONOTONIC));
         }
 
-        if (auto queued = device_->QueueFrame(frame->index); !queued.ok()) {
-            if (queued.error().code().value() == ENODEV) return queued.error();
-            LOG(WARNING) << queued.error().message();
+        if (!given_back) {
+            if (auto queued = device_->QueueFrame(frame->index); !queued.ok()) {
+                if (queued.error().code().value() == ENODEV) return queued.error();
+                LOG(WARNING) << queued.error().message();
+            }
         }
         if (converted) {
             return Frame{timestamp, frame->timestamp_ns, exposure, std::move(measurement), roi,

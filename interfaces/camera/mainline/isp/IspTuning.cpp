@@ -160,6 +160,11 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             ok = static_cast<bool>(in >> noise.shot >> noise.read) && noise.shot > 0.0 &&
                  noise.read >= 0.0;
             if (ok) tuning.noise = noise;
+        } else if (key == "noise_grain") {
+            ModeGrain mode;
+            ok = static_cast<bool>(in >> mode.width >> mode.height >> mode.grain) &&
+                 mode.width > 0 && mode.height > 0 && mode.grain >= 0.0f && mode.grain <= 1.0f;
+            if (ok) tuning.mode_grain.push_back(mode);
         } else if (key == "flash_ratio") {
             double ratio = 0.0;
             ok = static_cast<bool>(in >> ratio) && ratio >= 1.0;
@@ -199,6 +204,13 @@ double IspTuning::Sensitivity(int32_t width, int32_t height) const {
         if (mode.width == width && mode.height == height) return mode.factor;
     }
     return 1.0;
+}
+
+float IspTuning::Grain(int32_t width, int32_t height) const {
+    for (const auto& mode : mode_grain) {
+        if (mode.width == width && mode.height == height) return mode.grain;
+    }
+    return 0.0f;
 }
 
 std::optional<IspTuning> LoadIspTuning(const std::string& path) {

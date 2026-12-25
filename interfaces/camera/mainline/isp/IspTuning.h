@@ -49,6 +49,14 @@ struct ModeSensitivity {
     double factor = 1.0;
 };
 
+// How coarse the noise of a sensor mode is: 0 when that of its samples is
+// independent, 1 for a mode that makes a Bayer mosaic of a quad Bayer one.
+struct ModeGrain {
+    int32_t width = 0;
+    int32_t height = 0;
+    float grain = 0.0f;
+};
+
 // Raw R/G and B/G of gray under a light source.
 struct WhitePoint {
     double red = 0.0;
@@ -111,11 +119,14 @@ struct IspTuning {
     // to incandescent): where white balance looks for neutral areas.
     std::vector<WhitePoint> white_locus;
     NoiseModel noise;
+    std::vector<ModeGrain> mode_grain;
     // Light of the flash at its flash current, relative to torch brightness.
     double flash_ratio = 4.0;
 
     // Sensitivity of the mode of that size, 1 when not listed.
     double Sensitivity(int32_t width, int32_t height) const;
+    // Coarseness of the noise of that mode, 0 when not listed.
+    float Grain(int32_t width, int32_t height) const;
 };
 
 // Reads a tuning file: one "key values..." line per setting, '#' comments.
@@ -132,6 +143,7 @@ struct IspTuning {
 //   af_settle <milliseconds>
 //   lens <focal_mm> <aperture> <hfov_deg>
 //   noise <shot> <read>
+//   noise_grain <width> <height> <0-1>   (one line per mode with coarse noise)
 //   flash_ratio <factor>   (light of the flash over that of the torch)
 //   awb_locus <r/g> <b/g> [<r/g> <b/g>...]   (gray under 2+ light sources)
 // Unknown keys and malformed lines are logged and skipped.

@@ -375,7 +375,7 @@ TEST(SoftIspUnpackTest, Samples) {
     constexpr uint32_t kHeight = 4;
     constexpr uint32_t kStride = 2 * kWidth + 4;
     std::vector<uint8_t> data(kStride * kHeight, 0xff);
-    std::vector<uint16_t> expected;
+    UninitializedVector<uint16_t> expected;
     for (uint32_t y = 0; y < kHeight; ++y) {
         for (uint32_t x = 0; x < kWidth; ++x) {
             const uint16_t sample = 100 * y + x;
@@ -569,6 +569,7 @@ TEST(IspTuningTest, Parse) {
             "awb_locus 0.86 0.30 0.47 0.57 0.60 0.36\n"
             "luma_denoise 3.5\n"
             "flash_ratio 4.7\n"
+            "noise_grain 5760 4312 0.8\n"
             "unknown 1\n",
             "test");
     ASSERT_TRUE(tuning.has_value());
@@ -596,6 +597,8 @@ TEST(IspTuningTest, Parse) {
     EXPECT_FLOAT_EQ(tuning->lens->horizontal_fov, 64.8f);
     EXPECT_FLOAT_EQ(tuning->luma_denoise, 3.5f);
     EXPECT_DOUBLE_EQ(tuning->flash_ratio, 4.7);
+    EXPECT_FLOAT_EQ(tuning->Grain(5760, 4312), 0.8f);
+    EXPECT_FLOAT_EQ(tuning->Grain(2880, 2156), 0.0f);
     ASSERT_EQ(tuning->white_locus.size(), 3u);
     EXPECT_DOUBLE_EQ(tuning->white_locus[0].red, 0.47);
     EXPECT_DOUBLE_EQ(tuning->white_locus[2].blue, 0.30);
