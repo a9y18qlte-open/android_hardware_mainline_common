@@ -55,6 +55,11 @@ Commit subject prefix: `mainline/common: intf/camera/mainline: ...`.
 | `flash/Flash.*`                   | A camera's flash: torch state and levels, taken over by the open session, torch status listener |
 | `session/GraphicBuffers.h`, `GrallocBuffers.cpp` | Output buffer import / lock, abstract for tests |
 | `convert/`                        | V4L2 formats to I420, crop / scale to YUV and RGBA outputs (libyuv) |
+| `face/FaceFinder.*`               | Faces in a small upright grey image, with neven |
+| `face/FaceTracker.*`              | When and where to look for faces, device rotations, which ones to report |
+| `face/FaceDetector.*`             | Thread and input image of the tracker, faces to rectangles of the active array |
+| `face/PriorityFace.*`             | The face exposure and focus go by |
+| `third_party/neven/`              | C core and model of AOSP's `external/neven` (keep as it is) |
 | `jpeg/JpegEncoder.*`              | I420 to JPEG with libjpeg (raw 4:2:0 input; errors `longjmp` back, never `exit()`) |
 | `jpeg/JpegOutput.*`               | BLOB outputs: scaling, thumbnail, EXIF (`android.hardware.camera.common-helper`), `CameraBlob` trailer |
 | `v4l2/VideoDevice.h`              | Abstract V4L2 capture node; everything above it is testable with a fake |

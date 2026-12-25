@@ -49,6 +49,7 @@ cc_defaults {
         "android.hardware.camera.provider-V4-ndk",
         "android.hardware.common-V2-ndk",
         "android.hardware.common.fmq-V1-ndk",
+        "libcamera_mainline_neven",
     ],
 }
 
@@ -67,6 +68,10 @@ cc_library_static {
         "device/LensSet.cpp",
         "device/RequestTemplates.cpp",
         "device/StreamPlanner.cpp",
+        "face/FaceDetector.cpp",
+        "face/FaceFinder.cpp",
+        "face/FaceTracker.cpp",
+        "face/PriorityFace.cpp",
         "flash/Flash.cpp",
         "flash/FlashLed.cpp",
         "isp/Autofocus.cpp",
@@ -128,6 +133,7 @@ cc_test {
         "tests/CameraIdAllocatorTest.cpp",
         "tests/ConcurrentCamerasTest.cpp",
         "tests/DiscoveryTest.cpp",
+        "tests/FaceTest.cpp",
         "tests/FakeGraphicBuffers.cpp",
         "tests/FakeMedia.cpp",
         "tests/FakeVideoDevice.cpp",
