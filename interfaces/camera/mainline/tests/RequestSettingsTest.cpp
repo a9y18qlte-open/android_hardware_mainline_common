@@ -218,6 +218,20 @@ TEST(ParseSettingsTest, PostProcessing) {
     ASSERT_TRUE(still.has_value());
     EXPECT_TRUE(ParseSettings(*still, *isp).high_quality_still);
 
+    Metadata effect = *preview;
+    effect.SetU8(ANDROID_CONTROL_EFFECT_MODE, ANDROID_CONTROL_EFFECT_MODE_MONO);
+    const auto mono = ParseSettings(effect, *isp).look.ccm;
+    ASSERT_TRUE(mono.has_value());
+    for (size_t column = 0; column < 3; ++column) {
+        EXPECT_FLOAT_EQ((*mono)[column], (*mono)[3 + column]);
+        EXPECT_FLOAT_EQ((*mono)[column], (*mono)[6 + column]);
+    }
+    effect.SetU8(ANDROID_CONTROL_EFFECT_MODE, ANDROID_CONTROL_EFFECT_MODE_NEGATIVE);
+    const auto negative = ParseSettings(effect, *isp).look.curves;
+    ASSERT_EQ(negative[1].size(), isp->post_processing()->tone_curve.size());
+    EXPECT_FLOAT_EQ(negative[1][1], 1.0f);
+    EXPECT_NEAR(negative[1].back(), 0.0f, 1e-3f);
+
     Metadata settings = *preview;
     settings.SetU8(ANDROID_EDGE_MODE, ANDROID_EDGE_MODE_OFF);
     settings.SetU8(ANDROID_NOISE_REDUCTION_MODE, ANDROID_NOISE_REDUCTION_MODE_OFF);

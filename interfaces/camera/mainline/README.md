@@ -238,6 +238,8 @@ Everything is derived from what the capture node offers:
 * `MANUAL_POST_PROCESSING` for sensors with exposure controls that offer `RAW16`
   and have a shading table: white balance gains, colour matrix, tone curves, and
   switches for lens shading correction, noise reduction and edge enhancement.
+  The effects `MONO`, `NEGATIVE`, `SOLARIZE`, `SEPIA`, `POSTERIZE` and `AQUA`
+  come with it.
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
   the AE modes `ON_AUTO_FLASH` and `ON_ALWAYS_FLASH`, and torch strength
   levels when the LEDs have more than one.

@@ -249,7 +249,14 @@ void CameraDescription::BuildCharacteristics() {
                                          ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE});
     }
     m.Set(ANDROID_CONTROL_AF_AVAILABLE_MODES, af_modes);
-    m.Set(ANDROID_CONTROL_AVAILABLE_EFFECTS, std::vector<uint8_t>{ANDROID_CONTROL_EFFECT_MODE_OFF});
+    std::vector<uint8_t> effects = {ANDROID_CONTROL_EFFECT_MODE_OFF};
+    if (post_processing_.has_value()) {
+        effects.insert(effects.end(),
+                       {ANDROID_CONTROL_EFFECT_MODE_MONO, ANDROID_CONTROL_EFFECT_MODE_NEGATIVE,
+                        ANDROID_CONTROL_EFFECT_MODE_SOLARIZE, ANDROID_CONTROL_EFFECT_MODE_SEPIA,
+                        ANDROID_CONTROL_EFFECT_MODE_POSTERIZE, ANDROID_CONTROL_EFFECT_MODE_AQUA});
+    }
+    m.Set(ANDROID_CONTROL_AVAILABLE_EFFECTS, effects);
     m.Set(ANDROID_CONTROL_AVAILABLE_MODES,
           post_processing_.has_value()
                   ? std::vector<uint8_t>{ANDROID_CONTROL_MODE_OFF, ANDROID_CONTROL_MODE_AUTO}

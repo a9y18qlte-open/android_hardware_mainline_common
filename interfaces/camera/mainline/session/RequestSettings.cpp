@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 #include <system/camera_metadata.h>
 
@@ -101,6 +102,52 @@ std::array<std::vector<float>, 3> ParseCurves(const Metadata& settings, uint8_t 
         }));
     }
     return curves;
+}
+
+// Every colour of the image becomes a shade of `tint`.
+std::array<float, 9> Tinted(const std::array<float, 9>& ccm, const std::array<float, 3>& tint) {
+    std::array<float, 9> tinted;
+    for (size_t column = 0; column < 3; ++column) {
+        const float luma =
+                0.299f * ccm[column] + 0.587f * ccm[3 + column] + 0.114f * ccm[6 + column];
+        for (size_t row = 0; row < 3; ++row) tinted[3 * row + column] = tint[row] * luma;
+    }
+    return tinted;
+}
+
+void ApplyEffect(uint8_t effect, const CameraDescription::PostProcessing& defaults,
+                 IspLook* look) {
+    const auto tint = [&](const std::array<float, 3>& color) {
+        look->ccm = Tinted(look->ccm.value_or(defaults.ccm), color);
+    };
+    const auto map = [&](const std::function<float(float)>& level) {
+        for (auto& curve : look->curves) {
+            if (curve.empty()) curve = defaults.tone_curve;
+            for (size_t i = 1; i < curve.size(); i += 2) curve[i] = level(curve[i]);
+        }
+    };
+    switch (effect) {
+        case ANDROID_CONTROL_EFFECT_MODE_MONO:
+            tint({1.0f, 1.0f, 1.0f});
+            break;
+        case ANDROID_CONTROL_EFFECT_MODE_SEPIA:
+            tint({1.25f, 0.95f, 0.6f});
+            break;
+        case ANDROID_CONTROL_EFFECT_MODE_AQUA:
+            tint({0.55f, 1.05f, 1.3f});
+            break;
+        case ANDROID_CONTROL_EFFECT_MODE_NEGATIVE:
+            map([](float level) { return 1.0f - level; });
+            break;
+        case ANDROID_CONTROL_EFFECT_MODE_SOLARIZE:
+            map([](float level) { return level < 0.5f ? level : 1.0f - level; });
+            break;
+        case ANDROID_CONTROL_EFFECT_MODE_POSTERIZE:
+            map([](float level) { return std::min(std::floor(level * 5.0f), 4.0f) / 4.0f; });
+            break;
+        default:
+            break;
+    }
 }
 
 void ParsePostProcessing(const Metadata& settings, const CameraDescription& description,
@@ -225,6 +272,9 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     }
     if (description.post_processing().has_value()) {
         ParsePostProcessing(settings, description, &parsed);
+        ApplyEffect(Mode(settings, ANDROID_CONTROL_EFFECT_MODE, description.characteristics(),
+                         ANDROID_CONTROL_AVAILABLE_EFFECTS, ANDROID_CONTROL_EFFECT_MODE_OFF),
+                    *description.post_processing(), &parsed.look);
     }
     parsed.flash_mode = settings.GetU8(ANDROID_FLASH_MODE).value_or(ANDROID_FLASH_MODE_OFF);
     parsed.precapture_trigger = settings.GetU8(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER)
