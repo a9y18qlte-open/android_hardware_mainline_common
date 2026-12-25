@@ -393,12 +393,13 @@ Status CameraDeviceSession::Prepare(const CaptureRequest& request, PendingReques
     if (!raw->metadata.empty()) {
         auto settings = Metadata::FromAidl(*raw);
         if (!settings.has_value()) return Status::ILLEGAL_ARGUMENT;
-        last_settings_ = std::make_shared<const Metadata>(std::move(*settings));
+        pending->settings = std::make_shared<const Metadata>(std::move(*settings));
     } else if (last_settings_ == nullptr) {
         LOG(ERROR) << name_ << ": first request " << request.frameNumber << " without settings";
         return Status::ILLEGAL_ARGUMENT;
+    } else {
+        pending->settings = last_settings_;
     }
-    pending->settings = last_settings_;
 
     for (const StreamBuffer& buffer : request.outputBuffers) {
         auto stream = streams_.find(buffer.streamId);
@@ -431,6 +432,7 @@ Status CameraDeviceSession::Prepare(const CaptureRequest& request, PendingReques
         }
         pending->outputs.push_back(std::move(output));
     }
+    last_settings_ = pending->settings;
     return Status::OK;
 }
 
