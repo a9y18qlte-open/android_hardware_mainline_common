@@ -32,6 +32,8 @@ class FakeVideoDevice : public VideoDevice {
         // Recorded calls.
         std::optional<CaptureFormat> format;
         std::optional<Fraction> interval;
+        // If non-zero, clamp reported NV12 size_image to bytes_per_line * max_nv12_rows.
+        uint32_t max_nv12_rows = 0;
         size_t backlog = 0;
         // Optional shared event log for verifying call ordering across devices.
         std::vector<std::string>* events = nullptr;

@@ -9,7 +9,9 @@
 
 #include <linux/media.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <set>
 
 #include <android-base/logging.h>
@@ -201,41 +203,75 @@ Result<Size> PipelineController::SetUpIsp(const MediaPipeline::IspPath& isp, Siz
     auto stream = (*last)->GetFormat(branch.source_pad);
     if (!stream.ok()) return stream.error();
 
-    for (size_t i = isp.shared; i + 1 < isp.hops.size(); ++i) {
-        const auto& hop = isp.hops[i];
-        auto stage = Stage(hop.sink_subdev);
-        if (!stage.ok()) return stage.error();
-        auto sink = (*stage)->SetFormat(hop.sink_pad, *stream);
-        if (!sink.ok()) return sink.error();
-        if (i == isp.isp) {
-            isp_controls_ = *stage;
-            stream = (*stage)->SetScaledSize(hop.sink_pad, hop.source_pad,
-                                             {HardwareIsp::kOutputCode,
-                                              static_cast<uint32_t>(output.width),
-                                              static_cast<uint32_t>(output.height)});
-        } else {
-            stream = (*stage)->SetFormat(hop.source_pad, *sink);
-            if (!stream.ok()) stream = (*stage)->GetFormat(hop.source_pad);
+    const MbusFormat input = *stream;
+    Size requested = output;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        stream = input;
+        for (size_t i = isp.shared; i + 1 < isp.hops.size(); ++i) {
+            const auto& hop = isp.hops[i];
+            auto stage = Stage(hop.sink_subdev);
+            if (!stage.ok()) return stage.error();
+            auto sink = (*stage)->SetFormat(hop.sink_pad, *stream);
+            if (!sink.ok()) return sink.error();
+            if (i == isp.isp) {
+                isp_controls_ = *stage;
+                stream = (*stage)->SetScaledSize(hop.sink_pad, hop.source_pad,
+                                                 {HardwareIsp::kOutputCode,
+                                                  static_cast<uint32_t>(requested.width),
+                                                  static_cast<uint32_t>(requested.height)});
+            } else {
+                stream = (*stage)->SetFormat(hop.source_pad, *sink);
+                if (!stream.ok()) stream = (*stage)->GetFormat(hop.source_pad);
+            }
+            if (!stream.ok()) return stream.error();
+            LOG(DEBUG) << hop.sink_entity << ": 0x" << std::hex << stream->code << std::dec << " "
+                       << stream->width << "x" << stream->height;
         }
-        if (!stream.ok()) return stream.error();
-        LOG(DEBUG) << hop.sink_entity << ": 0x" << std::hex << stream->code << std::dec << " "
-                   << stream->width << "x" << stream->height;
-    }
 
-    if (isp_device_ == nullptr || isp_device_->Info().path != isp.video_node) {
-        auto device = open_.video(isp.video_node);
-        if (!device.ok()) return device.error();
-        isp_device_ = std::move(*device);
+        if (isp_device_ == nullptr || isp_device_->Info().path != isp.video_node) {
+            auto device = open_.video(isp.video_node);
+            if (!device.ok()) return device.error();
+            isp_device_ = std::move(*device);
+        }
+        auto format = isp_device_->SetFormat(HardwareIsp::kOutputFormat, stream->width,
+                                             stream->height);
+        if (!format.ok()) return format.error();
+        if (format->fourcc != HardwareIsp::kOutputFormat || format->width != stream->width ||
+            format->height != stream->height) {
+            return Error(EINVAL) << isp.video_node << ": does not take " << stream->width << "x"
+                                 << stream->height;
+        }
+        if (format->planes.size() == 1) {
+            const auto& plane = format->planes[0];
+            const size_t stride = plane.bytes_per_line > 0 ? plane.bytes_per_line : format->width;
+            const size_t required =
+                    stride * (static_cast<size_t>(format->height) + (format->height + 1) / 2);
+            if (plane.size_image < required) {
+                const int32_t max_rows = static_cast<int32_t>(plane.size_image / stride);
+                const int32_t max_height = (max_rows * 2 / 3) & ~3;
+                if (attempt == 0 && max_height >= 4 &&
+                    max_height < static_cast<int32_t>(format->height) && output.height > 0) {
+                    const int32_t scaled_width = static_cast<int32_t>(std::lround(
+                            static_cast<double>(output.width) * max_height / output.height));
+                    const int32_t max_width = static_cast<int32_t>(input.width) & ~15;
+                    const int32_t aligned_width =
+                            std::clamp((scaled_width + 8) & ~15, 16, std::max(16, max_width));
+                    LOG(WARNING) << isp.video_node << ": " << format->width << "x" << format->height
+                                 << " buffer is " << plane.size_image << " bytes (need "
+                                 << required << "), retrying " << aligned_width << "x"
+                                 << max_height;
+                    requested = {aligned_width, max_height};
+                    continue;
+                }
+                return Error(EINVAL) << isp.video_node << ": " << format->width << "x"
+                                     << format->height << " buffer is " << plane.size_image
+                                     << " bytes (need " << required << ")";
+            }
+        }
+        isp_format_ = *format;
+        return Size{static_cast<int32_t>(format->width), static_cast<int32_t>(format->height)};
     }
-    auto format = isp_device_->SetFormat(HardwareIsp::kOutputFormat, stream->width, stream->height);
-    if (!format.ok()) return format.error();
-    if (format->fourcc != HardwareIsp::kOutputFormat || format->width != stream->width ||
-        format->height != stream->height) {
-        return Error(EINVAL) << isp.video_node << ": does not take " << stream->width << "x"
-                             << stream->height;
-    }
-    isp_format_ = *format;
-    return Size{static_cast<int32_t>(format->width), static_cast<int32_t>(format->height)};
+    return Error(EINVAL) << isp.video_node << ": failed to fit hardware ISP format";
 }
 
 void PipelineController::DisableIsp() {

@@ -551,6 +551,23 @@ TEST_F(HardwareIspTest, PrepAndStreamOrder) {
     EXPECT_EQ(raw_->backlog, 0u);
 }
 
+TEST_F(HardwareIspTest, FitsShortNv12Buffer) {
+    auto& sensor = graph_.SubDevice("/dev/v4l-subdev10");
+    sensor.sizes[{0, MEDIA_BUS_FMT_SRGGB10_1X10}] = {{3672, 2760, {{1, 30}}}};
+    auto controller = PipelineController::Open(Discover(), Openers());
+    ASSERT_TRUE(controller.ok());
+    ASSERT_TRUE((*controller)->Configure(V4L2_PIX_FMT_SRGGB10, {3672, 2760}).ok());
+
+    image_->max_nv12_rows = 4096;
+    auto size = (*controller)->ConfigureIsp({3664, 2760});
+    ASSERT_TRUE(size.ok()) << size.error().message();
+    EXPECT_EQ(*size, (Size{3616, 2728}));
+    EXPECT_EQ(image_->format->planes[0].size_image, 3616u * 2728u * 3u / 2u);
+
+    image_->max_nv12_rows = 1;
+    EXPECT_FALSE((*controller)->ConfigureIsp({3664, 2760}).ok());
+}
+
 TEST_F(HardwareIspTest, FallsBack) {
     image_->dequeue_error = ETIMEDOUT;
     auto stream = Stream();

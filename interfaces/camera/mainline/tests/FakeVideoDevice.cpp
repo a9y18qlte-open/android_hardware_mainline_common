@@ -29,7 +29,16 @@ Result<CaptureFormat> FakeVideoDevice::SetFormat(uint32_t fourcc, uint32_t width
     if (streaming_) return Error(EBUSY) << "streaming";
     // NV12 and packed 16 bit formats only; enough for the tests.
     CaptureFormat format = {fourcc, width, height, {{width * 2, width * height * 2}}};
-    if (fourcc == V4L2_PIX_FMT_NV12) format.planes = {{width, width * height * 3 / 2}};
+    if (fourcc == V4L2_PIX_FMT_NV12) {
+        std::lock_guard<std::mutex> lock(stream_->lock);
+        uint32_t size_image = width * height * 3 / 2;
+        if (stream_->max_nv12_rows > 0) {
+            size_image = std::min(size_image, width * stream_->max_nv12_rows);
+        }
+        format.planes = {{width, size_image}};
+        stream_->format = format;
+        return format;
+    }
     std::lock_guard<std::mutex> lock(stream_->lock);
     stream_->format = format;
     return format;

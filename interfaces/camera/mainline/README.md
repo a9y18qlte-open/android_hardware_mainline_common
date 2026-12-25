@@ -525,6 +525,14 @@ apply in both paths. It only sees the upper 8 of the sensor's 10 bits,
 which tints dark areas without enough noise to hide the steps, so the HAL
 measures the lost bits in the raw frames and corrects the colours with them.
 
+Both capture buffer rings are prepared while the sensor is idle, and the
+hardware ISP starts streaming immediately before the raw node so the two streams
+start in lockstep; the ISP ring keeps ready frames instead of dropping ahead of
+timestamp matching. If a driver returns a single-plane `NV12` `sizeimage`
+smaller than the requested frame requires (e.g. a height cap that omits part of
+the chroma plane), setup retries once at an aspect-preserving size that fits,
+falling back to the software ISP if it still does not fit.
+
 Such a path is found by the black level control of a stage on a branch off the
 path of the raw frames. Where the paths can split shows when the links are
 enabled: each possible branch is tried, the longest common path first. It is
