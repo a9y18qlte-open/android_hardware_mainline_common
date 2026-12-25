@@ -65,9 +65,20 @@ class HardwareIsp {
     // Corrects the colours of dark areas. The VFE only sees the upper 8 of the
     // sensor's 10 bits, which tints dark areas without enough noise. `stats`
     // are those of the raw frame `image` was made of.
-    void CorrectShadows(const LowBitStats& stats, I420Image* image);
+    // Without `measured`, `stats` are those of the last call, whose correction
+    // is used again.
+    void CorrectShadows(const LowBitStats& stats, I420Image* image, bool measured = true);
 
   private:
+    // Rows of chroma that share their correction.
+    struct CorrectionBand {
+        bool needed = false;
+        // What to add to Cb and Cr, by column.
+        std::vector<int16_t> offsets[2];
+    };
+
+    void UpdateCorrection(const LowBitStats& stats, const I420Image& image);
+
     ControlValue WhiteBalance(const IspParams& params) const;
     void AddGamma(const IspLook& look, std::vector<ControlValue>* controls);
     void AddLook(const IspLook& look, std::vector<ControlValue>* controls);
@@ -87,6 +98,7 @@ class HardwareIsp {
     std::array<std::vector<double>, 4> shading_;
     // Shading gains of the cells of the last statistics.
     std::vector<std::array<float, 3>> cell_shading_;
+    std::vector<CorrectionBand> bands_;
     // By how much the low bits of each cell differ from what the driver assumes,
     // averaged over a few frames.
     std::vector<std::array<float, 3>> low_bits_;

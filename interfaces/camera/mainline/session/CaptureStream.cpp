@@ -816,7 +816,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                 measured_frame = converted;
             }
             if (converted) {
-                hardware_isp_->CorrectShadows(low_bits_, image);
+                hardware_isp_->CorrectShadows(low_bits_, image, !skip_measuring);
                 // Changes apply from the next frame on.
                 if (const IspParams* params =
                             hardware_isp_->ParamsAt(frame->timestamp_ns - FrameNs())) {

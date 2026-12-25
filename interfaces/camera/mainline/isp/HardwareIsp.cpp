@@ -246,12 +246,33 @@ bool HardwareIsp::Apply(const IspParams& params) {
     return true;
 }
 
-void HardwareIsp::CorrectShadows(const LowBitStats& stats, I420Image* image) {
-    const int columns = stats.columns;
-    const int rows = stats.rows;
+void HardwareIsp::CorrectShadows(const LowBitStats& stats, I420Image* image, bool measured) {
     const int width = image->width() / 2;
     const int height = image->height() / 2;
-    if (!params_.has_value() || columns < 2 || rows < 2 || width < 1 || height < 1) return;
+    if (!params_.has_value() || stats.columns < 2 || stats.rows < 2 || width < 1 || height < 1) {
+        return;
+    }
+    const size_t bands = static_cast<size_t>((height + kCorrectionRows - 1) / kCorrectionRows);
+    if (measured || bands_.size() != bands ||
+        bands_.front().offsets[0].size() != static_cast<size_t>(width)) {
+        UpdateCorrection(stats, *image);
+    }
+    for (int y = 0; y < height; ++y) {
+        const CorrectionBand& band = bands_[y / kCorrectionRows];
+        if (!band.needed) continue;
+        const uint8_t* luma = image->y() + static_cast<size_t>(2 * y) * image->y_stride();
+        const size_t chroma_row = static_cast<size_t>(y) * image->uv_stride();
+        AddInShadows(luma, luma + image->y_stride(), band.offsets[0].data(),
+                     band.offsets[1].data(), width, image->u() + chroma_row,
+                     image->v() + chroma_row);
+    }
+}
+
+void HardwareIsp::UpdateCorrection(const LowBitStats& stats, const I420Image& image) {
+    const int columns = stats.columns;
+    const int rows = stats.rows;
+    const int width = image.width() / 2;
+    const int height = image.height() / 2;
 
     const size_t cells = static_cast<size_t>(columns) * rows;
     const bool first = low_bits_.size() != cells;
@@ -288,7 +309,7 @@ void HardwareIsp::CorrectShadows(const LowBitStats& stats, I420Image* image) {
 
     // What the ISP makes of a colour, as chroma in quarters of a level.
     const double black = tuning_.black_level.value_or(kDefaultBlackLevel);
-    const double range = image->full_range ? 255.0 : 224.0;
+    const double range = image.full_range ? 255.0 : 224.0;
     const auto chroma = [&](const std::array<double, 3>& linear) {
         double rgb[3];
         for (int i = 0; i < 3; ++i) {
@@ -345,36 +366,31 @@ void HardwareIsp::CorrectShadows(const LowBitStats& stats, I420Image* image) {
     const double row_step = static_cast<double>(rows) / height;
     const double row_offset = 1.0 / stats.row_height;
     std::vector<float> line(columns);
-    std::vector<int16_t> offsets[2];
-    for (auto& plane : offsets) plane.resize(width);
-    bool needed = false;
-    for (int y = 0; y < height; ++y) {
-        if (y % kCorrectionRows == 0) {
-            const double position = std::clamp(
-                    (y + kCorrectionRows / 2.0) * row_step - row_offset, 0.0, rows - 1.0);
-            const int top = std::min(static_cast<int>(position), rows - 2);
-            const float lower = static_cast<float>(position - top);
-            const size_t first_cell = static_cast<size_t>(top) * columns;
-            needed = std::any_of(&row_largest[top], &row_largest[top] + 2,
-                                 [](float value) { return value >= kMinCorrection; });
-            if (!needed) continue;
-            for (int i = 0; i < 2; ++i) {
-                const float* cell = &correction[i][first_cell];
-                for (int column = 0; column < columns; ++column) {
-                    line[column] = cell[column] + (cell[column + columns] - cell[column]) * lower;
-                }
-                for (int x = 0; x < width; ++x) {
-                    const float value =
-                            line[left[x]] + (line[left[x] + 1] - line[left[x]]) * share[x];
-                    offsets[i][x] = static_cast<int16_t>(value);
-                }
+    bands_.resize(static_cast<size_t>((height + kCorrectionRows - 1) / kCorrectionRows));
+    for (size_t index = 0; index < bands_.size(); ++index) {
+        CorrectionBand& band = bands_[index];
+        for (auto& plane : band.offsets) plane.resize(width);
+        const double position =
+                std::clamp((static_cast<int>(index) * kCorrectionRows + kCorrectionRows / 2.0) *
+                                           row_step -
+                                   row_offset,
+                           0.0, rows - 1.0);
+        const int top = std::min(static_cast<int>(position), rows - 2);
+        const float lower = static_cast<float>(position - top);
+        const size_t first_cell = static_cast<size_t>(top) * columns;
+        band.needed = std::any_of(&row_largest[top], &row_largest[top] + 2,
+                                  [](float value) { return value >= kMinCorrection; });
+        if (!band.needed) continue;
+        for (int i = 0; i < 2; ++i) {
+            const float* cell = &correction[i][first_cell];
+            for (int column = 0; column < columns; ++column) {
+                line[column] = cell[column] + (cell[column + columns] - cell[column]) * lower;
+            }
+            for (int x = 0; x < width; ++x) {
+                const float value = line[left[x]] + (line[left[x] + 1] - line[left[x]]) * share[x];
+                band.offsets[i][x] = static_cast<int16_t>(value);
             }
         }
-        if (!needed) continue;
-        const uint8_t* luma = image->y() + static_cast<size_t>(2 * y) * image->y_stride();
-        const size_t chroma_row = static_cast<size_t>(y) * image->uv_stride();
-        AddInShadows(luma, luma + image->y_stride(), offsets[0].data(), offsets[1].data(), width,
-                     image->u() + chroma_row, image->v() + chroma_row);
     }
 }
 

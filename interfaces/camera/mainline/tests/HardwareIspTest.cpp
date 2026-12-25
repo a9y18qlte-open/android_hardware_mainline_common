@@ -391,6 +391,12 @@ TEST_F(HardwareIspTest, CorrectShadows) {
         EXPECT_EQ(image.v()[i], image.v()[0]) << i;
     }
 
+    // The same again for a frame that was not measured.
+    const uint8_t blue = image.u()[0];
+    fill(30);
+    isp.CorrectShadows({.columns = 2, .rows = 2, .row_height = 32}, &image, /*measured=*/false);
+    EXPECT_EQ(image.u()[0], blue);
+
     // Bright pixels stay as they are.
     fill(128);
     isp.CorrectShadows(stats, &image);
