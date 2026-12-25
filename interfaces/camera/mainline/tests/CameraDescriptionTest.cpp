@@ -691,5 +691,70 @@ TEST(PlanStreamsTest, AdvertisedRgb) {
     EXPECT_TRUE(found);
 }
 
+TEST(CameraDescriptionTest, Upscaled4k) {
+    const auto make = [](bool gpu_scaling, bool hardware_isp) {
+        CameraCandidate candidate = IspCamera();
+        FormatDescription raw;
+        raw.fourcc = V4L2_PIX_FMT_SRGGB10P;
+        FrameSize full = {5760, 4312, {{1, 30}}};
+        FrameSize binned = {2880, 2154, {{1, 30}}};
+        binned.field = {0, 0, 1, 0.999};
+        FrameSize binned169 = {2880, 1620, {{1, 60}}};
+        binned169.field = {0.003, 0.12, 0.997, 0.7514};
+        raw.sizes = {full, binned, binned169};
+        candidate.formats = {raw};
+        candidate.gpu_scaling = gpu_scaling;
+        auto pipeline = std::make_shared<MediaPipeline>();
+        if (hardware_isp) pipeline->isp_paths.emplace_back();
+        candidate.pipeline = pipeline;
+        return CameraDescription::Create(candidate);
+    };
+
+    for (const auto& off : {make(false, true), make(true, false)}) {
+        ASSERT_NE(off, nullptr);
+        EXPECT_FALSE(off->planner().IsOutputSize({3840, 2160}));
+        std::string why;
+        EXPECT_FALSE(off->PlanStreams(
+                                Config({MakeStream(0, 3840, 2160,
+                                                   PixelFormat::IMPLEMENTATION_DEFINED)}),
+                                &why)
+                             .has_value());
+    }
+
+    auto on = make(true, true);
+    ASSERT_NE(on, nullptr);
+    EXPECT_TRUE(on->planner().IsOutputSize({3840, 2160}));
+    const auto durations = on->characteristics().Find(ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS);
+    ASSERT_TRUE(durations.has_value());
+    int64_t uhd_duration = 0;
+    for (size_t i = 0; i + 3 < durations->count; i += 4) {
+        if (durations->data.i64[i] == static_cast<int64_t>(PixelFormat::IMPLEMENTATION_DEFINED) &&
+            durations->data.i64[i + 1] == 3840 && durations->data.i64[i + 2] == 2160) {
+            uhd_duration = durations->data.i64[i + 3];
+        }
+    }
+    EXPECT_EQ(uhd_duration, 33'333'333);
+
+    std::string why;
+    auto preview = on->PlanStreams(
+            Config({MakeStream(0, 3840, 2160, PixelFormat::IMPLEMENTATION_DEFINED),
+                    MakeStream(1, 1920, 1080, PixelFormat::IMPLEMENTATION_DEFINED)}),
+            &why);
+    ASSERT_TRUE(preview.has_value()) << why;
+    EXPECT_EQ(preview->size, (Size{2880, 2154}));
+
+    auto still = on->PlanStreams(
+            Config({MakeStream(0, 3840, 2160, PixelFormat::BLOB, Dataspace::JFIF)}), &why);
+    ASSERT_TRUE(still.has_value()) << why;
+    EXPECT_EQ(still->size, (Size{5760, 4312}));
+
+    auto mixed = on->PlanStreams(
+            Config({MakeStream(0, 3840, 2160, PixelFormat::IMPLEMENTATION_DEFINED),
+                    MakeStream(1, 1920, 1080, PixelFormat::IMPLEMENTATION_DEFINED),
+                    MakeStream(2, 1920, 1080, PixelFormat::BLOB, Dataspace::JFIF)}),
+            &why);
+    ASSERT_TRUE(mixed.has_value()) << why;
+}
+
 }  // namespace
 }  // namespace aidl::android::hardware::camera::mainline

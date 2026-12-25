@@ -25,6 +25,7 @@
 #include "device/LensSet.h"
 #include "face/FaceTracker.h"
 #include "isp/Autofocus.h"
+#include "isp/HardwareIsp.h"
 #include "isp/IspTuning.h"
 #include "isp/RawColor.h"
 #include "isp/SoftIsp.h"
@@ -203,7 +204,13 @@ std::shared_ptr<const CameraDescription> CameraDescription::CreateLogical(
 }
 
 CameraDescription::CameraDescription(const CameraCandidate& candidate, int32_t flash_levels)
-    : candidate_(candidate), flash_levels_(flash_levels), planner_(candidate.formats) {}
+    : candidate_(candidate),
+      flash_levels_(flash_levels),
+      planner_(candidate.formats,
+               candidate.gpu_scaling && candidate.pipeline != nullptr &&
+                               !candidate.pipeline->isp_paths.empty()
+                       ? HardwareIsp::kMaxWidth
+                       : 0) {}
 
 void CameraDescription::BuildCharacteristics() {
     const Size array = planner_.MaxSize();
@@ -784,7 +791,7 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
         return PlanHighSpeedStreams(config, why);
     }
 
-    auto mode = planner_.Plan(sizes);
+    auto mode = (raw > 0 || stalling > 0) ? planner_.Plan(sizes) : planner_.PlanPreview(sizes);
     if (!mode.has_value()) *why = "no capture mode covers all streams";
     return mode;
 }

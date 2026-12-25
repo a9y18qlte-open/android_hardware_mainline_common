@@ -478,8 +478,8 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     hardware_images_ = hardware_images;
 
     std::optional<Rect> new_roi;
-    // Stabilisation needs what is around the field of view.
-    const bool whole = hardware_images_ && (IsFast() || settings.stabilize);
+    // Stabilisation and GPU upscaling need the whole hardware ISP frame.
+    const bool whole = hardware_images_ && (IsFast() || settings.stabilize || preview_.upscale);
     if (raw_ && !whole && active_array_.width > 0 &&
         active_array_.height > 0 &&
         (settings.region.width < active_array_.width ||

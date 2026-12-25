@@ -33,6 +33,9 @@ struct CapturePlan {
     SoftIsp::Scale scale = SoftIsp::kFull;
     // Size of the images the hardware ISP makes, empty for that of the scale.
     Size image = {};
+    // True when a processed stream is larger than `mode.size`, so keep the full
+    // frame on the hardware ISP for GPU upscaling instead of CPU ROI demosaic.
+    bool upscale = false;
 };
 
 // AF state as of a captured frame.

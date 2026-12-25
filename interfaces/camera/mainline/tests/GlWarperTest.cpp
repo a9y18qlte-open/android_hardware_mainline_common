@@ -111,6 +111,35 @@ TEST_F(GlWarperTest, OtherSizes) {
     }
 }
 
+TEST_F(GlWarperTest, Upscale4k) {
+    const Size src_size = {2880, 2152};
+    const Rect crop = {0, 266, 2880, 1620};
+    const Size dst_size = {3840, 2160};
+    const I420Image image = Scene(src_size, Luma);
+    ASSERT_TRUE(warper_->SetImage(image));
+    I420Image out;
+    ASSERT_TRUE(warper_->Draw(GlWarper::CropMesh(src_size, crop), dst_size, &out));
+    ASSERT_EQ(out.size(), dst_size);
+    double worst_y = 0.0;
+    for (int y = 0; y < dst_size.height; y += 67) {
+        for (int x = 0; x < dst_size.width; x += 97) {
+            const double expected = Luma(crop.x + (x + 0.5) * crop.width / dst_size.width,
+                                         crop.y + (y + 0.5) * crop.height / dst_size.height);
+            worst_y = std::max(worst_y,
+                               std::abs(out.y()[y * out.y_stride() + x] - expected));
+        }
+    }
+    EXPECT_LT(worst_y, 3.0);
+    // Check bottom-right corner and chroma match crop geometry (no black border).
+    const size_t corner = static_cast<size_t>(dst_size.height - 1) * out.y_stride() +
+                          (dst_size.width - 1);
+    EXPECT_NEAR(out.y()[corner], Luma(crop.x + crop.width - 0.5, crop.y + crop.height - 0.5), 3.0);
+    const size_t mid_c = static_cast<size_t>(dst_size.height / 4) * out.uv_stride() +
+                         (dst_size.width / 4);
+    EXPECT_NEAR(out.u()[mid_c], 40 + (src_size.width / 4) * 100 / src_size.width, 3.0);
+    EXPECT_NEAR(out.v()[mid_c], 130 + (src_size.height / 4) * 100 / src_size.height, 3.0);
+}
+
 // A camera that shakes, looking at a vertical edge in the middle.
 TEST_F(GlWarperTest, SteadyVideo) {
     CameraCandidate candidate;

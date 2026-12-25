@@ -71,11 +71,18 @@ struct HighSpeedOutput {
 // of the frame rate.
 class StreamPlanner {
   public:
-    explicit StreamPlanner(const std::vector<FormatDescription>& formats);
+    // When `max_upscale_source_width` is positive, standard sizes above it
+    // (such as 3840x2160) that fit into the largest sensor mode are also
+    // offered if a hardware ISP mode at or below that width can be upscaled to
+    // produce them at up to 30 fps.
+    explicit StreamPlanner(const std::vector<FormatDescription>& formats,
+                           int32_t max_upscale_source_width = 0);
 
     // Largest first.
     const std::vector<OutputSize>& OutputSizes() const { return output_sizes_; }
     bool IsOutputSize(const Size& size) const;
+    bool IsUpscaledSize(const Size& size) const;
+    bool NeedsUpscale(const std::vector<Size>& outputs) const;
     // The largest capture size, i.e. the full field of view.
     Size MaxSize() const { return max_size_; }
     // Frame rates (frames per second) that some capture mode supports,
@@ -94,6 +101,11 @@ class StreamPlanner {
     // format, a format not emulated by the driver.
     std::optional<CaptureMode> Plan(const std::vector<Size>& outputs,
                                     int32_t frame_rate = 30) const;
+    // Like Plan(), but routes upscaled processed outputs through a hardware ISP
+    // mode suitable for GPU upscaling (capped at 30 fps) instead of a larger
+    // software-ISP-only mode.
+    std::optional<CaptureMode> PlanPreview(const std::vector<Size>& outputs,
+                                           int32_t frame_rate = 30) const;
 
     const std::vector<CaptureMode>& Modes() const { return modes_; }
 
@@ -105,8 +117,10 @@ class StreamPlanner {
     std::optional<CaptureMode> PlanHighSpeed(const HighSpeedOutput& output) const;
 
   private:
+    int32_t max_upscale_source_width_ = 0;
     std::vector<CaptureMode> modes_;
     std::vector<CaptureMode> high_speed_modes_;
+    std::vector<Size> upscaled_sizes_;
     std::vector<OutputSize> output_sizes_;
     Size max_size_;
 };

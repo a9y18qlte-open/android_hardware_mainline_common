@@ -14,6 +14,7 @@
 #include <android-base/strings.h>
 
 #include "device/LensSet.h"
+#include "stab/GlWarper.h"
 #include "stab/GyroSource.h"
 #include "utils/Status.h"
 
@@ -123,6 +124,9 @@ bool CameraProvider::Rescan() {
         }
         for (auto& candidate : added) {
             candidate.gyroscope = candidate.internal && GyroSource::HasGyroscope();
+            candidate.gpu_scaling = candidate.internal && candidate.pipeline != nullptr &&
+                                    !candidate.pipeline->isp_paths.empty() &&
+                                    GlWarper::IsAvailable();
             auto flash = candidate.flash_leds.empty() ? nullptr : Flash::Open(candidate.flash_leds);
             auto description = CameraDescription::Create(candidate, flash ? flash->max_level() : 0);
             if (description == nullptr) {

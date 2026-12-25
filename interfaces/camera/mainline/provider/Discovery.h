@@ -55,6 +55,8 @@ struct CameraCandidate {
     std::shared_ptr<const MediaPipeline> pipeline;
     // The device has a gyroscope, which turns with the camera.
     bool gyroscope = false;
+    // The device can upscale hardware ISP images with the GPU (see stab/GlWarper.h).
+    bool gpu_scaling = false;
     // Flash LEDs, as OpenFlashLed() takes them; see AssignFlashLeds().
     std::vector<std::string> flash_leds;
 

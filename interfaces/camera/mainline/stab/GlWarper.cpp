@@ -576,6 +576,29 @@ class Warper : public GlWarper {
 
 }  // namespace
 
+bool GlWarper::IsAvailable() {
+    static const bool available = access(kHeap, R_OK) == 0 && Create() != nullptr;
+    return available;
+}
+
+WarpMesh GlWarper::CropMesh(Size image, const Rect& crop) {
+    WarpMesh mesh;
+    if (image.width <= 0 || image.height <= 0) return mesh;
+    const double x = static_cast<double>(crop.x) / image.width;
+    const double y = static_cast<double>(crop.y) / image.height;
+    const double width = static_cast<double>(crop.width) / image.width;
+    const double height = static_cast<double>(crop.height) / image.height;
+    mesh.points.reserve((WarpMesh::kColumns + 1) * (WarpMesh::kRows + 1));
+    for (int row = 0; row <= WarpMesh::kRows; ++row) {
+        for (int column = 0; column <= WarpMesh::kColumns; ++column) {
+            mesh.points.push_back(
+                    {static_cast<float>(x + width * column / WarpMesh::kColumns),
+                     static_cast<float>(y + height * row / WarpMesh::kRows)});
+        }
+    }
+    return mesh;
+}
+
 std::unique_ptr<GlWarper> GlWarper::Create() {
     auto warper = std::make_unique<Warper>();
     if (!warper->Initialize()) return nullptr;
@@ -583,13 +606,7 @@ std::unique_ptr<GlWarper> GlWarper::Create() {
     I420Image trial;
     trial.Resize(64, 64);
     std::fill_n(trial.y(), 64 * 64 * 3 / 2, 128);
-    WarpMesh mesh;
-    for (int row = 0; row <= WarpMesh::kRows; ++row) {
-        for (int column = 0; column <= WarpMesh::kColumns; ++column) {
-            mesh.points.push_back({static_cast<float>(column) / WarpMesh::kColumns,
-                                   static_cast<float>(row) / WarpMesh::kRows});
-        }
-    }
+    const WarpMesh mesh = CropMesh({64, 64}, {0, 0, 64, 64});
     I420Image result;
     if (!warper->SetImage(trial) || !warper->Draw(mesh, trial.size(), &result)) return nullptr;
     return warper;

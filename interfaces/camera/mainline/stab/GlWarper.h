@@ -20,6 +20,10 @@ class GlWarper {
   public:
     // Returns nullptr when the GPU can not do that.
     static std::unique_ptr<GlWarper> Create();
+    // Whether the GPU can warp and scale DMA-buf images on this device.
+    static bool IsAvailable();
+    // A plain grid covering `crop` within an image of `image` size.
+    static WarpMesh CropMesh(Size image, const Rect& crop);
     virtual ~GlWarper() = default;
 
     // Sets the image to draw from, which is copied.

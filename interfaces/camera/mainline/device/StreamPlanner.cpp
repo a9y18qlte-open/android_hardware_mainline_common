@@ -25,6 +25,13 @@ constexpr Size kStandardSizes[] = {
         {1024, 768},  {800, 600},   {640, 480},   {320, 240},  {176, 144},
 };
 
+// Standard sizes that may be upscaled on the GPU from a smaller hardware ISP
+// mode (at up to 30 fps) when no hardware-ISP-sized or processed mode covers them.
+constexpr Size kUpscaledSizes[] = {{3840, 2160}};
+constexpr Size kMinUpscaleSource = {2560, 1440};
+constexpr int32_t kMaxUpscaleFrameRate = 30;
+constexpr int64_t kMaxUpscaleFrameDurationNs = 33'333'333;
+
 // Raw modes that are always faster than this are for slow motion.
 constexpr int32_t kMaxNormalFrameRate = 60;
 // Sizes and rates of slow motion video: Android has no use for rates below
@@ -48,7 +55,9 @@ int64_t CaptureMode::MinFrameDurationNs() const {
     return intervals.empty() ? 0 : intervals.front().ToNanoseconds();
 }
 
-StreamPlanner::StreamPlanner(const std::vector<FormatDescription>& formats) {
+StreamPlanner::StreamPlanner(const std::vector<FormatDescription>& formats,
+                             int32_t max_upscale_source_width)
+    : max_upscale_source_width_(max_upscale_source_width) {
     for (const auto& format : formats) {
         // Processed formats, and raw ones through the software ISP.
         if (!IsProcessedPixelFormat(format.fourcc) && !IsIspPixelFormat(format.fourcc)) continue;
@@ -97,6 +106,30 @@ StreamPlanner::StreamPlanner(const std::vector<FormatDescription>& formats) {
         if (best == std::numeric_limits<int64_t>::max() || best <= 0) continue;
         output_sizes_.push_back({size, best});
     }
+    if (max_upscale_source_width_ > 0) {
+        for (const auto& upscaled : kUpscaledSizes) {
+            if (!max_size_.Contains(upscaled) || IsOutputSize(upscaled)) continue;
+            const bool native_supported =
+                    std::any_of(modes_.begin(), modes_.end(), [&](const CaptureMode& mode) {
+                        return mode.size.Contains(upscaled) &&
+                               (!IsIspPixelFormat(mode.fourcc) ||
+                                mode.size.width <= max_upscale_source_width_);
+                    });
+            if (native_supported) continue;
+            int64_t best = std::numeric_limits<int64_t>::max();
+            for (const auto& mode : modes_) {
+                if (!IsIspPixelFormat(mode.fourcc) ||
+                    mode.size.width > max_upscale_source_width_ ||
+                    !mode.size.Contains(kMinUpscaleSource)) {
+                    continue;
+                }
+                best = std::min(best, mode.MinFrameDurationNs());
+            }
+            if (best == std::numeric_limits<int64_t>::max() || best <= 0) continue;
+            upscaled_sizes_.push_back(upscaled);
+            output_sizes_.push_back({upscaled, std::max(best, kMaxUpscaleFrameDurationNs)});
+        }
+    }
     std::sort(output_sizes_.begin(), output_sizes_.end(),
               [](const OutputSize& a, const OutputSize& b) {
                   return std::make_tuple(a.size.Area(), a.size.width) >
@@ -107,6 +140,16 @@ StreamPlanner::StreamPlanner(const std::vector<FormatDescription>& formats) {
 bool StreamPlanner::IsOutputSize(const Size& size) const {
     return std::any_of(output_sizes_.begin(), output_sizes_.end(),
                        [&](const OutputSize& output) { return output.size == size; });
+}
+
+bool StreamPlanner::IsUpscaledSize(const Size& size) const {
+    return std::find(upscaled_sizes_.begin(), upscaled_sizes_.end(), size) !=
+           upscaled_sizes_.end();
+}
+
+bool StreamPlanner::NeedsUpscale(const std::vector<Size>& outputs) const {
+    return std::any_of(outputs.begin(), outputs.end(),
+                       [&](const Size& size) { return IsUpscaledSize(size); });
 }
 
 std::vector<int32_t> StreamPlanner::FrameRates() const {
@@ -154,6 +197,34 @@ std::optional<CaptureMode> StreamPlanner::Plan(const std::vector<Size>& outputs,
     }
     if (best == nullptr) return std::nullopt;
     return *best;
+}
+
+std::optional<CaptureMode> StreamPlanner::PlanPreview(const std::vector<Size>& outputs,
+                                                      int32_t frame_rate) const {
+    if (!NeedsUpscale(outputs)) return Plan(outputs, frame_rate);
+    Size needed = kMinUpscaleSource;
+    for (const auto& output : outputs) {
+        if (IsUpscaledSize(output)) continue;
+        needed.width = std::max(needed.width, output.width);
+        needed.height = std::max(needed.height, output.height);
+    }
+    const int32_t target_rate = std::min(frame_rate, kMaxUpscaleFrameRate);
+    auto score = [&](const CaptureMode& mode) {
+        const int32_t rate = std::min(FrameRate(mode.MinFrameDurationNs()), target_rate);
+        const auto missing = std::lround((1.0 - mode.field.Area()) * kFieldSteps);
+        return std::make_tuple(-rate, missing, mode.size.Area(), IsCompressedPixelFormat(mode.fourcc),
+                               mode.emulated, mode.fourcc);
+    };
+    const CaptureMode* best = nullptr;
+    for (const auto& mode : modes_) {
+        if (!IsIspPixelFormat(mode.fourcc) || mode.size.width > max_upscale_source_width_ ||
+            !mode.size.Contains(needed)) {
+            continue;
+        }
+        if (best == nullptr || score(mode) < score(*best)) best = &mode;
+    }
+    if (best != nullptr) return *best;
+    return Plan(outputs, frame_rate);
 }
 
 std::vector<HighSpeedOutput> StreamPlanner::HighSpeedOutputs() const {

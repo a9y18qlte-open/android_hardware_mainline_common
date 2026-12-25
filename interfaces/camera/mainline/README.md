@@ -277,6 +277,14 @@ Everything is derived from what the capture node offers:
   shortest frame duration of the capture modes that contain it. An output is
   produced by center cropping a capture frame to its aspect ratio and scaling
   it down.
+* When a sensor's largest mode contains 3840x2160, no hardware-ISP-sized or
+  processed mode covers it, and the camera has a hardware ISP mode at least
+  2560x1440 wide (up to 4096 px) plus GPU scaling (`GlWarper`), 3840x2160 is
+  also offered at up to 30 fps. Processed/video sessions route it through that
+  hardware ISP mode and upscale on the GPU (using Catmull-Rom on luma, with
+  video stabilisation in the same pass when requested), keeping digital zoom on
+  the hardware ISP instead of falling back to the CPU ISP. Stills larger than
+  that mode still switch to the full sensor mode.
 * Raw Bayer sensors with a tuning file that has a black level, a colour matrix
   and white points also offer `RAW16` output in their largest mode, with what
   `DngCreator` needs: colour matrices for daylight, neutral point, noise

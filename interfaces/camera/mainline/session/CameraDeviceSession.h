@@ -196,10 +196,15 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     bool WaitForBuffer(OutputBuffer& output);
     // Whether video stabilisation works. Starts it when it is needed.
     bool CanStabilize();
+    // Whether GPU upscaling works. Starts it when it is needed.
+    bool CanUpscale();
     // Writes the video and preview outputs stabilised. `region` of the last image
     // is their field of view. Returns those that are done.
     std::set<const OutputBuffer*> WriteStabilized(PendingRequest& request, const Rect& region,
                                                   int64_t timestamp);
+    // Writes video and preview outputs on the GPU without stabilisation, for
+    // frames that have to be upscaled. Returns those that are done.
+    std::set<const OutputBuffer*> WriteUpscaled(PendingRequest& request, const Rect& region);
     // Writes one output; false if the buffer has to be returned with an error.
     bool WriteOutput(OutputBuffer& output, const I420Image& image, const Rect& region,
                      const Metadata& settings);
@@ -277,6 +282,8 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     PriorityFace priority_face_;
     std::unique_ptr<VideoStabilization> stabilization_;
     bool stabilization_failed_ = false;
+    std::unique_ptr<GlWarper> upscaler_;
+    bool upscaler_failed_ = false;
     // Buffers it has drawn to may be gone.
     bool buffers_changed_ = false;
     // For outputs the GPU can not draw to.

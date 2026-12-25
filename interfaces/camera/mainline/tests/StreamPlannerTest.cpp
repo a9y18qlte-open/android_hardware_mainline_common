@@ -215,5 +215,80 @@ TEST(StreamPlannerTest, Empty) {
     EXPECT_TRUE(planner.FrameRates().empty());
 }
 
+TEST(StreamPlannerTest, Upscaled4k) {
+    // Disabled without a hardware-ISP upscale limit.
+    EXPECT_FALSE(StreamPlanner(PhoneSensor()).IsOutputSize({3840, 2160}));
+
+    StreamPlanner planner(PhoneSensor(), /*max_upscale_source_width=*/4096);
+    EXPECT_TRUE(planner.IsOutputSize({3840, 2160}));
+    EXPECT_TRUE(planner.IsUpscaledSize({3840, 2160}));
+    EXPECT_TRUE(planner.NeedsUpscale({{3840, 2160}, {1920, 1080}}));
+    EXPECT_FALSE(planner.NeedsUpscale({{2560, 1440}}));
+
+    // Offered at 30 fps, not 60 fps.
+    const auto& sizes = planner.OutputSizes();
+    const auto uhd = std::find_if(sizes.begin(), sizes.end(),
+                                  [](const OutputSize& o) { return o.size == Size{3840, 2160}; });
+    ASSERT_NE(uhd, sizes.end());
+    EXPECT_EQ(uhd->min_frame_duration_ns, 33'333'333);
+
+    // Preview routes through the binned full-field hardware ISP mode even when 60 fps is asked.
+    auto preview = planner.PlanPreview({{3840, 2160}, {1920, 1080}});
+    ASSERT_TRUE(preview.has_value());
+    EXPECT_EQ(preview->size, (Size{2880, 2154}));
+    auto preview_fast = planner.PlanPreview({{3840, 2160}}, 60);
+    ASSERT_TRUE(preview_fast.has_value());
+    EXPECT_EQ(preview_fast->size, (Size{2880, 2154}));
+
+    // Native Plan() still selects the full sensor mode for stills.
+    auto native = planner.Plan({{3840, 2160}});
+    ASSERT_TRUE(native.has_value());
+    EXPECT_EQ(native->size, (Size{5760, 4312}));
+
+    // Falls back to the 60 fps binned mode when it is the only >=2560x1440 ISP mode,
+    // still capped at 30 fps.
+    StreamPlanner only_fast({Format(V4L2_PIX_FMT_SRGGB10P,
+                                    {Frame(5760, 4312, {{1, 30}}),
+                                     Frame(2880, 1620, {{1, 60}})})},
+                            4096);
+    ASSERT_TRUE(only_fast.IsUpscaledSize({3840, 2160}));
+    const auto fast_uhd = std::find_if(
+            only_fast.OutputSizes().begin(), only_fast.OutputSizes().end(),
+            [](const OutputSize& o) { return o.size == Size{3840, 2160}; });
+    ASSERT_NE(fast_uhd, only_fast.OutputSizes().end());
+    EXPECT_EQ(fast_uhd->min_frame_duration_ns, 33'333'333);
+    auto fast_preview = only_fast.PlanPreview({{3840, 2160}}, 60);
+    ASSERT_TRUE(fast_preview.has_value());
+    EXPECT_EQ(fast_preview->size, (Size{2880, 1620}));
+
+    // Does not invent a faster rate than the source mode supports.
+    StreamPlanner slow({Format(V4L2_PIX_FMT_SRGGB10P,
+                               {Frame(5760, 4312, {{1, 24}}),
+                                Frame(2880, 2154, {{1, 24}})})},
+                       4096);
+    const auto slow_uhd = std::find_if(
+            slow.OutputSizes().begin(), slow.OutputSizes().end(),
+            [](const OutputSize& o) { return o.size == Size{3840, 2160}; });
+    ASSERT_NE(slow_uhd, slow.OutputSizes().end());
+    EXPECT_EQ(slow_uhd->min_frame_duration_ns, 41'666'666);
+
+    // Rejected when sensor is smaller than 4K, when no >=2560x1440 ISP mode exists,
+    // or when a hardware-ISP-sized mode already contains 4K.
+    StreamPlanner small({Format(V4L2_PIX_FMT_SRGGB10P,
+                                {Frame(3672, 2760, {{1, 30}}), Frame(2880, 2154, {{1, 30}})})},
+                        4096);
+    EXPECT_FALSE(small.IsOutputSize({3840, 2160}));
+
+    StreamPlanner no_source({Format(V4L2_PIX_FMT_SRGGB10P,
+                                    {Frame(5760, 4312, {{1, 30}}), Frame(1920, 1080, {{1, 30}})})},
+                            4096);
+    EXPECT_FALSE(no_source.IsOutputSize({3840, 2160}));
+
+    StreamPlanner native_4k({Format(V4L2_PIX_FMT_SRGGB10P,
+                                    {Frame(4096, 3072, {{1, 30}}), Frame(2880, 2154, {{1, 30}})})},
+                            4096);
+    EXPECT_FALSE(native_4k.IsUpscaledSize({3840, 2160}));
+}
+
 }  // namespace
 }  // namespace aidl::android::hardware::camera::mainline

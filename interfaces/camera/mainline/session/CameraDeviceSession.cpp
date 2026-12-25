@@ -7,6 +7,7 @@
 
 #include "session/CameraDeviceSession.h"
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -347,6 +348,7 @@ bool CameraDeviceSession::IsClosed() {
     last_settings_.reset();
     plans_ = std::move(plans);
     stabilization_failed_ = false;
+    upscaler_failed_ = false;
     buffers_changed_ = true;
     standby_.reset();
     standby_after_ns_ = 0;
@@ -402,24 +404,49 @@ SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& descrip
     std::vector<Size> sizes;
     std::vector<Size> preview_sizes;
     std::vector<Size> still_sizes;
+    std::vector<Size> blob_raw_sizes;
     for (const auto& stream : config.streams) {
         const Size size = {std::min(stream.width, largest.width),
                            std::min(stream.height, largest.height)};
         still_sizes.push_back(size);
         // Raw frames are not scaled.
-        if (stream.format == PixelFormat::RAW16) continue;
+        if (stream.format == PixelFormat::RAW16) {
+            blob_raw_sizes.push_back(size);
+            continue;
+        }
         sizes.push_back(size);
-        if (stream.format != PixelFormat::BLOB) preview_sizes.push_back(size);
+        if (stream.format == PixelFormat::BLOB) {
+            blob_raw_sizes.push_back(size);
+        } else {
+            preview_sizes.push_back(size);
+        }
     }
-    // The largest one covers these sizes.
+    const bool needs_upscale =
+            !preview_sizes.empty() && description.planner().NeedsUpscale(preview_sizes);
+    const auto preview_mode = !preview_sizes.empty()
+                                      ? description.planner().PlanPreview(preview_sizes)
+                                      : std::nullopt;
+    const bool blob_needs_larger =
+            needs_upscale && preview_mode.has_value() &&
+            std::any_of(blob_raw_sizes.begin(), blob_raw_sizes.end(),
+                        [&](const Size& size) { return !preview_mode->size.Contains(size); });
+    // The largest one covers these sizes; keep 4K video snapshots in the preview
+    // mode when no BLOB/RAW stream exceeds it.
     const CaptureMode still_mode =
-            mode.has_value() ? *mode : *description.planner().Plan(still_sizes);
-    const CapturePlan still = MakePlan(still_mode, sizes);
+            needs_upscale && preview_mode.has_value() && !blob_needs_larger
+                    ? *preview_mode
+                    : (mode.has_value() && (!needs_upscale || blob_needs_larger)
+                               ? *mode
+                               : *description.planner().Plan(still_sizes));
+    CapturePlan still = MakePlan(still_mode, sizes);
     CapturePlan preview = still;
-    if (!preview_sizes.empty() && preview_sizes.size() < config.streams.size()) {
-        const auto preview_mode = description.planner().Plan(preview_sizes);
+    if (!preview_sizes.empty() && (preview_sizes.size() < config.streams.size() || needs_upscale)) {
         preview = MakePlan(preview_mode.value_or(still_mode), preview_sizes);
     }
+    preview.upscale = std::any_of(preview_sizes.begin(), preview_sizes.end(), [&](const Size& size) {
+        return !preview.mode.size.Contains(size);
+    });
+    if (SamePlan(preview, still)) still.upscale = preview.upscale;
 
     // Frame rates above what that mode reaches may take another one, which a
     // request asks for with its frame rate range.
@@ -435,7 +462,7 @@ SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& descrip
         if (fast_mode.has_value() && fast_mode->size != still_mode.size) {
             fast = MakePlan(*fast_mode, sizes);
         }
-    } else if (!preview_sizes.empty()) {
+    } else if (!preview_sizes.empty() && !needs_upscale) {
         const auto fast_mode = description.planner().Plan(preview_sizes, max_rate);
         if (fast_mode.has_value() &&
             fast_mode->MinFrameDurationNs() * 11 / 10 < preview.mode.MinFrameDurationNs()) {
@@ -660,9 +687,11 @@ void CameraDeviceSession::Run() {
         {
             std::unique_lock<std::mutex> lock(lock_);
             const auto ready = [&] { return stopping_ || !queue_.empty(); };
-            if (stabilization_ != nullptr && !changed_.wait_for(lock, kStabilizationIdle, ready)) {
+            if ((stabilization_ != nullptr || upscaler_ != nullptr) &&
+                !changed_.wait_for(lock, kStabilizationIdle, ready)) {
                 lock.unlock();
                 stabilization_.reset();
+                upscaler_.reset();
                 lock.lock();
             }
             changed_.wait(lock, ready);
@@ -688,6 +717,7 @@ void CameraDeviceSession::Run() {
         changed_.notify_all();
     }
     stabilization_.reset();
+    upscaler_.reset();
 }
 
 void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_depth) {
@@ -706,6 +736,7 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     RequestSettings parsed = LensSettings(*settings, lens_index_);
     parsed.region = Shifted(parsed.region, view_shift_, camera().active_array());
     if (parsed.stabilize) {
+        upscaler_.reset();
         parsed.stabilize = std::any_of(request.outputs.begin(), request.outputs.end(),
                                        [](const OutputBuffer& output) {
                                            return IsVideo(output.stream.format);
@@ -871,7 +902,21 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     if (own_images) add_physical(*lens_, lens_index_, timestamp);
     if (partner_images) add_physical(*partner_, *partner_index_, partner_timestamp);
     std::set<const OutputBuffer*> stabilized;
-    if (parsed.stabilize) stabilized = WriteStabilized(request, region, timestamp);
+    if (parsed.stabilize) {
+        stabilized = WriteStabilized(request, region, timestamp);
+    } else if (!raw_only && !parsed.black &&
+               std::any_of(request.outputs.begin(), request.outputs.end(),
+                           [&](const OutputBuffer& output) {
+                               if (!IsVideo(output.stream.format) || output.stream.lens.has_value()) {
+                                   return false;
+                               }
+                               const Rect crop = CenterCropToAspect(region, output.stream.size);
+                               return output.stream.size.width > crop.width ||
+                                      output.stream.size.height > crop.height;
+                           }) &&
+               CanUpscale()) {
+        stabilized = WriteUpscaled(request, region);
+    }
     const Rect video_region = parsed.stabilize ? VideoStabilization::Shown(region) : region;
     std::vector<NotifyMsg> errors;
     for (auto& output : request.outputs) {
@@ -1337,6 +1382,87 @@ bool CameraDeviceSession::CanStabilize() {
     }
     buffers_changed_ = false;
     return stabilization_ != nullptr;
+}
+
+bool CameraDeviceSession::CanUpscale() {
+    if (upscaler_failed_) return false;
+    if (upscaler_ == nullptr) {
+        upscaler_ = GlWarper::Create();
+        upscaler_failed_ = upscaler_ == nullptr;
+    } else if (buffers_changed_) {
+        upscaler_->ReleaseTargets();
+    }
+    buffers_changed_ = false;
+    return upscaler_ != nullptr;
+}
+
+std::set<const CameraDeviceSession::OutputBuffer*> CameraDeviceSession::WriteUpscaled(
+        PendingRequest& request, const Rect& region) {
+    std::vector<OutputBuffer*> buffers;
+    std::vector<DmaBufYuv> targets;
+    std::vector<Rect> crops;
+    std::vector<size_t> image_slots;
+    stabilized_.resize(request.outputs.size());
+    for (OutputBuffer& buffer : request.outputs) {
+        if (!IsVideo(buffer.stream.format) || buffer.stream.lens.has_value() ||
+            !WaitForBuffer(buffer)) {
+            continue;
+        }
+        const Rect crop = CenterCropToAspect(region, buffer.stream.size);
+        const bool upscaled = buffer.stream.size.width > crop.width ||
+                              buffer.stream.size.height > crop.height;
+        std::optional<DmaBufYuv> target;
+        if (buffer.stream.format == PixelFormat::YCBCR_420_888) {
+            target = buffers_->Describe(buffer.handle, buffer.stream.size);
+        }
+        if (!target.has_value() && !upscaled) continue;
+        buffers.push_back(&buffer);
+        targets.push_back(target.value_or(DmaBufYuv{}));
+        crops.push_back(crop);
+        image_slots.push_back(target.has_value() ? request.outputs.size() : buffers.size() - 1);
+    }
+    std::set<const OutputBuffer*> done;
+    if (buffers.empty()) return done;
+    if (!upscaler_->SetImage(frame_)) {
+        LOG(ERROR) << name_ << ": GPU upscale failed to upload image";
+        upscaler_.reset();
+        upscaler_failed_ = true;
+        return done;
+    }
+    bool drawn = true;
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        const WarpMesh mesh = GlWarper::CropMesh(frame_.size(), crops[i]);
+        const bool ok = image_slots[i] == request.outputs.size()
+                                ? upscaler_->Draw(mesh, targets[i])
+                                : upscaler_->Draw(mesh, buffers[i]->stream.size,
+                                                  &stabilized_[image_slots[i]]);
+        drawn &= ok;
+    }
+    ::android::base::unique_fd fence;
+    if (!upscaler_->Finish(&fence) || !drawn) {
+        LOG(ERROR) << name_ << ": GPU upscale failed to draw";
+        if (fence.get() >= 0) sync_wait(fence.get(), kAcquireFenceTimeoutMs);
+        upscaler_.reset();
+        upscaler_failed_ = true;
+        return done;
+    }
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        if (image_slots[i] == request.outputs.size()) {
+            if (fence.get() >= 0) {
+                buffers[i]->acquire_fence.reset(fcntl(fence.get(), F_DUPFD_CLOEXEC, 0));
+                if (buffers[i]->acquire_fence.get() < 0) {
+                    sync_wait(fence.get(), kAcquireFenceTimeoutMs);
+                }
+            }
+        } else {
+            I420Image& img = stabilized_[image_slots[i]];
+            img.full_range = frame_.full_range;
+            const Rect all = {0, 0, buffers[i]->stream.size.width, buffers[i]->stream.size.height};
+            if (!WriteOutput(*buffers[i], img, all, {})) continue;
+        }
+        done.insert(buffers[i]);
+    }
+    return done;
 }
 
 std::set<const CameraDeviceSession::OutputBuffer*> CameraDeviceSession::WriteStabilized(
