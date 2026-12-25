@@ -328,7 +328,10 @@ void Isp3A::SetAwbMode(AwbMode mode) {
     const bool was_auto = awb_mode_ == AwbMode::kAuto;
     awb_mode_ = mode;
     if (mode == AwbMode::kAuto) {
-        if (!was_auto) awb_started_ = false;
+        if (!was_auto) {
+            awb_started_ = false;
+            awb_measured_ = false;
+        }
         return;
     }
     if (mode == AwbMode::kOff) return;
@@ -424,6 +427,7 @@ void Isp3A::Update(const IspStats& stats) {
     constexpr double kTiny = 1e-4;
     const bool ae_settling = !ae_lock_ && settle_frames_ > 0;
     if (awb_mode_ == AwbMode::kAuto && !awb_lock_ && (!awb_started_ || !ae_settling)) {
+        awb_measured_ = true;
         if (const auto white = EstimateWhite(stats, white_locus_)) {
             const double red =
                     std::clamp(1.0 / white->red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);

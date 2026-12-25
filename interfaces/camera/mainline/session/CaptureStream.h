@@ -45,6 +45,9 @@ struct ExposureState {
     std::optional<int32_t> sensitivity;
     int32_t post_raw_sensitivity_boost = 100;
     bool low_light_boost_active = false;
+    // Auto exposure and white balance are done with the scene.
+    bool ae_settled = false;
+    bool awb_settled = false;
     // Of the sensor.
     double analogue_gain = 1.0;
     // White balance gains, relative to green.

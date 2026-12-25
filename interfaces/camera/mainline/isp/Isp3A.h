@@ -93,6 +93,7 @@ class Isp3A {
 
     const IspParams& params() const { return params_; }
     bool ae_settled() const { return ae_settled_; }
+    bool awb_settled() const { return awb_measured_ && awb_settled_; }
     bool low_light_boost_active() const { return low_light_boost_active_; }
     // Exposure in sensor lines, when the sensor has the control.
     std::optional<int32_t> exposure_lines() const {
@@ -134,6 +135,8 @@ class Isp3A {
     double exposure_compensation_ = 0.0;
     std::optional<MeteringRegion> metering_region_;
     bool awb_started_ = false;
+    // Has seen a frame, whether it told the white or not.
+    bool awb_measured_ = false;
     bool awb_settled_ = true;
     double awb_filter_red_ = 0.0;
     double awb_filter_blue_ = 0.0;

@@ -277,8 +277,9 @@ own thread:
 * AE and AWB locks use `V4L2_CID_3A_LOCK`, or freeze the automatic exposure /
   white balance by switching to manual mode with the current value. Power
   line frequency (antibanding) is set to automatic where the device offers it.
-  AE and AWB report converged (or locked); there is no precapture metering
-  or focus control. Cameras with a flash run a short precapture sequence, see
+  AE and AWB report `SEARCHING` until the software ISP's algorithms are done;
+  other cameras always claim to have converged. A precapture trigger reports
+  `PRECAPTURE` until the exposure settled, 1.5 s at most; with a flash see
   below.
 * The `BLACK` and `SOLID_COLOR` test patterns output black frames, JPEGs
   included (camera privacy mode); `SOLID_COLOR` ignores the requested color.

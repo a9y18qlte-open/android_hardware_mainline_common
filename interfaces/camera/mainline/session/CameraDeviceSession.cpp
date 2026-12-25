@@ -514,9 +514,11 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
 
     const RequestSettings parsed = ParseSettings(*request.settings, *description_);
     const FlashControl::Plan flash = flash_control_.Begin(
-            parsed, std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now().time_since_epoch())
-                            .count());
+            parsed,
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count(),
+            !description_->has_isp() || capture_.exposure().ae_settled);
     LightFlash(flash.lit);
     const auto outputs = [&](PixelFormat format) {
         return std::count_if(
@@ -578,6 +580,10 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     metadata.SetU8(ANDROID_FLASH_STATE, flash.flash_state);
     if (description_->has_isp()) {
         const ExposureState& exp = capture_.exposure();
+        if (parsed.awb_mode == ANDROID_CONTROL_AWB_MODE_AUTO && !parsed.awb_lock &&
+            !exp.awb_settled) {
+            metadata.SetU8(ANDROID_CONTROL_AWB_STATE, ANDROID_CONTROL_AWB_STATE_SEARCHING);
+        }
         metadata.SetU8(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE,
                        exp.low_light_boost_active
                                ? ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE_ACTIVE

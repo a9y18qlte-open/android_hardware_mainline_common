@@ -594,6 +594,8 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         }
         if (raw != nullptr) converted = converted && isp_.Unpack(*format_, *frame, raw);
         if (raw_ && converted) isp_3a_.Update(isp_.stats());
+        exposure.ae_settled = !raw_ || isp_3a_.ae_settled();
+        exposure.awb_settled = !raw_ || isp_3a_.awb_settled();
         if (hardware_isp_.has_value()) hardware_isp_->Apply(isp_3a_.params());
         if (converted && focus && !measured && image != nullptr) {
             af_.Update(FocusMeasure(*image, MapRegionFor(af_region_, roi, image->size())),

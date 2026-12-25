@@ -377,7 +377,7 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
                              : parsed.ae_lock ? ANDROID_CONTROL_AE_STATE_LOCKED
                                               : ANDROID_CONTROL_AE_STATE_CONVERGED;
     result.SetU8(ANDROID_CONTROL_AE_STATE, ae_state);
-    result.SetU8(ANDROID_CONTROL_AWB_STATE, parsed.awb_mode == ANDROID_CONTROL_AWB_MODE_OFF
+    result.SetU8(ANDROID_CONTROL_AWB_STATE, parsed.awb_mode != ANDROID_CONTROL_AWB_MODE_AUTO
                                                     ? ANDROID_CONTROL_AWB_STATE_INACTIVE
                                             : parsed.awb_lock
                                                     ? ANDROID_CONTROL_AWB_STATE_LOCKED

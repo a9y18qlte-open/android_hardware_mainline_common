@@ -21,12 +21,15 @@ namespace aidl::android::hardware::camera::mainline {
 //       lit for still captures, always or when the scene is dark. An AE
 //       precapture trigger lights them ahead (pre-flash) for a while, so
 //       that the camera's auto exposure adapts before the still capture.
+// A precapture sequence without pre-flash takes until the exposure settled.
 class FlashControl {
   public:
     // Pre-flash: time the AE precapture sequence takes, and how long the
     // flash stays lit afterwards waiting for the still capture.
     static constexpr int64_t kPrecaptureNs = 500'000'000;
     static constexpr int64_t kPreflashTimeoutNs = 3'000'000'000;
+    // Longest precapture sequence, when the exposure does not settle.
+    static constexpr int64_t kMaxPrecaptureNs = 1'500'000'000;
     // Time a frame has to start after the flash came on, when it is lit for
     // a capture without pre-flash.
     static constexpr int64_t kSettleNs = 150'000'000;
@@ -52,8 +55,9 @@ class FlashControl {
     // and the states are the ones of a camera without flash.
     explicit FlashControl(bool available) : available_(available) {}
 
-    // Before capturing the frame of a request; `now_ns` is CLOCK_MONOTONIC.
-    Plan Begin(const RequestSettings& settings, int64_t now_ns);
+    // Before capturing the frame of a request; `now_ns` is CLOCK_MONOTONIC,
+    // `ae_settled` whether auto exposure was done with the last frame.
+    Plan Begin(const RequestSettings& settings, int64_t now_ns, bool ae_settled = true);
     // The flash went off after a frame (Plan::keep_lit was false).
     void Unlit() { lit_ = false; }
 
@@ -65,6 +69,9 @@ class FlashControl {
 
   private:
     enum class Precapture { kIdle, kRunning, kDone };
+
+    void UpdatePrecapture(int64_t since_trigger_ns, bool ae_settled);
+    uint8_t AeState(const RequestSettings& settings, bool ae_settled, bool needs_flash) const;
 
     const bool available_;
     Precapture precapture_ = Precapture::kIdle;

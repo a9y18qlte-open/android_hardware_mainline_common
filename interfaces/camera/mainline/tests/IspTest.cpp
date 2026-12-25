@@ -888,6 +888,26 @@ TEST(Isp3AWhiteBalanceTest, PresetModesSelectOrderedGainsAndResumeAuto) {
     EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.572, 0.01);
 }
 
+TEST(Isp3AWhiteBalanceTest, Settled) {
+    const std::vector<WhitePoint> locus = {{0.4703, 0.572}, {0.6002, 0.3619}, {1.2057, 0.2243}};
+    Isp3A isp_3a(nullptr, {}, locus);
+    isp_3a.SetLocks(true, false);
+    EXPECT_FALSE(isp_3a.awb_settled());
+    isp_3a.Update(ZoneStats({{Zone(0.2, 0.6002, 0.3619), 192}}));
+    EXPECT_TRUE(isp_3a.awb_settled());
+
+    const auto daylight = ZoneStats({{Zone(0.2, 0.4703, 0.572), 192}});
+    for (int i = 0; i < 10; ++i) isp_3a.Update(daylight);
+    EXPECT_FALSE(isp_3a.awb_settled());
+    for (int i = 0; i < 300; ++i) isp_3a.Update(daylight);
+    EXPECT_TRUE(isp_3a.awb_settled());
+
+    // A black frame tells nothing, there is nothing to wait for.
+    Isp3A dark(nullptr, {}, locus);
+    dark.Update(ZoneStats({{Zone(0.0, 1.0, 1.0), 192}}));
+    EXPECT_TRUE(dark.awb_settled());
+}
+
 TEST(Isp3AWhiteBalanceTest, ManualGains) {
     Isp3A isp_3a(nullptr, {}, {{0.5, 0.6}, {1.0, 0.3}});
     isp_3a.SetAwbMode(Isp3A::AwbMode::kDaylight);

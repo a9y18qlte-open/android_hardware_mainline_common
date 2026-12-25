@@ -160,6 +160,39 @@ TEST(FlashControlTest, AutoFlash) {
     EXPECT_FALSE(control.WantsBrightness(Settings(mode)));
 }
 
+TEST(FlashControlTest, Searching) {
+    for (const bool flash : {false, true}) {
+        FlashControl control(flash);
+        const uint8_t mode = ANDROID_CONTROL_AE_MODE_ON;
+        EXPECT_EQ(control.Begin(Settings(mode), 0, false).ae_state,
+                  ANDROID_CONTROL_AE_STATE_SEARCHING);
+        EXPECT_EQ(control.Begin(Settings(mode), kFrameNs, true).ae_state,
+                  ANDROID_CONTROL_AE_STATE_CONVERGED);
+    }
+}
+
+TEST(FlashControlTest, PrecaptureWaitsForExposure) {
+    for (const bool flash : {false, true}) {
+        FlashControl control(flash);
+        const uint8_t mode = ANDROID_CONTROL_AE_MODE_ON;
+        const RequestSettings start =
+                Trigger(mode, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_START);
+        // At least the triggering request reports it.
+        EXPECT_EQ(control.Begin(start, 0, true).ae_state, ANDROID_CONTROL_AE_STATE_PRECAPTURE);
+        EXPECT_EQ(control.Begin(Settings(mode), kFrameNs, false).ae_state,
+                  ANDROID_CONTROL_AE_STATE_PRECAPTURE);
+        EXPECT_EQ(control.Begin(Settings(mode), 2 * kFrameNs, true).ae_state,
+                  ANDROID_CONTROL_AE_STATE_CONVERGED);
+
+        // Not forever.
+        const int64_t now = 10 * kFrameNs;
+        EXPECT_EQ(control.Begin(start, now, false).ae_state, ANDROID_CONTROL_AE_STATE_PRECAPTURE);
+        EXPECT_EQ(control.Begin(Settings(mode), now + FlashControl::kMaxPrecaptureNs, false)
+                          .ae_state,
+                  ANDROID_CONTROL_AE_STATE_SEARCHING);
+    }
+}
+
 TEST(FlashControlTest, AeModeOffReportsInactive) {
     FlashControl no_flash(false);
     EXPECT_EQ(no_flash.Begin(Settings(ANDROID_CONTROL_AE_MODE_OFF), 0).ae_state,
