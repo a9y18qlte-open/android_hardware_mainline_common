@@ -514,20 +514,23 @@ std::optional<Isp3A::FlashExposure> Isp3A::MeterFlash(const IspStats& unlit, dou
         };
         const IspZone zone = {light(&IspZone::red), light(&IspZone::green), light(&IspZone::blue),
                               before.saturated};
-        scene.red += zone.red / kZones;
-        scene.green += zone.green / kZones;
-        scene.blue += zone.blue / kZones;
-        if (!clipped) bright.push_back(std::max({zone.red, zone.green, zone.blue}));
         scene.zones.push_back(zone);
+        if (clipped) continue;
+        scene.red += zone.red;
+        scene.green += zone.green;
+        scene.blue += zone.blue;
+        bright.push_back(std::max({zone.red, zone.green, zone.blue}));
     }
+    // What stays clipped anyway does not tell how much light the rest needs.
+    if (bright.empty()) return std::nullopt;
+    scene.red /= bright.size();
+    scene.green /= bright.size();
+    scene.blue /= bright.size();
 
     // The brightest areas the flash can light must not clip.
-    double longest = std::numeric_limits<double>::max();
-    if (!bright.empty()) {
-        const size_t index = static_cast<size_t>((1.0 - kMaxSaturated) * (bright.size() - 1));
-        std::nth_element(bright.begin(), bright.begin() + index, bright.end());
-        longest = kFlashHighlight / std::max(bright[index], kTiny);
-    }
+    const size_t index = static_cast<size_t>((1.0 - kMaxSaturated) * (bright.size() - 1));
+    std::nth_element(bright.begin(), bright.begin() + index, bright.end());
+    double longest = kFlashHighlight / std::max(bright[index], kTiny);
     // Neither must those that nearly did without it.
     if (unlit.saturated > kMaxSaturated / 2) longest = std::min(longest, unlit_exposure);
 
