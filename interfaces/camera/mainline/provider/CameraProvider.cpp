@@ -8,6 +8,7 @@
 #include "provider/CameraProvider.h"
 
 #include <algorithm>
+#include <set>
 
 #include <android-base/logging.h>
 #include <android-base/strings.h>
@@ -23,6 +24,8 @@ using ::aidl::android::hardware::camera::common::Status;
 using ::aidl::android::hardware::camera::common::TorchModeStatus;
 
 constexpr char kDeviceNamePrefix[] = "device@1.1/internal/";
+// What the framework lets the open cameras cost together.
+constexpr int32_t kAllResources = 100;
 
 }  // namespace
 
@@ -128,7 +131,14 @@ bool CameraProvider::Rescan() {
                     NotifyTorch(name, status);
                 });
             }
-            camera.device = ndk::SharedRefBase::make<CameraDevice>(camera.name, description, flash);
+            std::function<CameraDevice::ResourceCost()> cost;
+            if (candidate.pipeline != nullptr) {
+                cost = [this, name = camera.name] { return Cost(name); };
+            }
+            camera.description = description;
+            camera.device = ndk::SharedRefBase::make<CameraDevice>(
+                    camera.name, description, flash, DeviceOpeners(), CreateGrallocBuffers,
+                    pipelines_, std::move(cost));
             camera.candidate = std::move(candidate);
             LOG(INFO) << "camera " << camera.name << " (" << camera.candidate.key << ") added, "
                       << (camera.candidate.internal ? "internal" : "external");
@@ -219,18 +229,87 @@ void CameraProvider::NotifyTorch(const std::string& name, TorchModeStatus status
     return ::ndk::ScopedAStatus::ok();
 }
 
+CameraDevice::ResourceCost CameraProvider::Cost(const std::string& name) {
+    std::lock_guard<std::mutex> lock(lock_);
+    CameraDevice::ResourceCost cost;
+    cost.resourceCost = kAllResources;
+    const auto camera = std::find_if(cameras_.begin(), cameras_.end(),
+                                     [&](const auto& entry) { return entry.second.name == name; });
+    if (camera == cameras_.end()) return cost;
+    // At most two at a time: each takes much of the CPU and memory bandwidth.
+    if (camera->second.candidate.pipeline->alternative != nullptr) {
+        cost.resourceCost = kAllResources / 2;
+    }
+    for (const auto& [key, other] : cameras_) {
+        if (other.name != name && other.candidate.pipeline != nullptr &&
+            !CanStreamTogether(*camera->second.candidate.pipeline, *other.candidate.pipeline)) {
+            cost.conflictingDevices.push_back(other.name);
+        }
+    }
+    return cost;
+}
+
+std::vector<std::array<const CameraProvider::Camera*, 2>> CameraProvider::ConcurrentPairsLocked()
+        const {
+    // Plain capture nodes are left out: whether two of them can stream at once
+    // depends on the bus bandwidth, which is not known up front.
+    std::map<int, const Camera*> cameras;
+    for (const auto& [key, camera] : cameras_) {
+        const auto& pipeline = camera.candidate.pipeline;
+        if (camera.candidate.internal && pipeline != nullptr && pipeline->alternative != nullptr &&
+            camera.description->SupportsConcurrentStreams()) {
+            cameras.emplace(camera.id, &camera);
+        }
+    }
+    std::vector<std::array<const Camera*, 2>> pairs;
+    for (auto first = cameras.begin(); first != cameras.end(); ++first) {
+        for (auto second = std::next(first); second != cameras.end(); ++second) {
+            if (CanStreamTogether(*first->second->candidate.pipeline,
+                                  *second->second->candidate.pipeline)) {
+                pairs.push_back({first->second, second->second});
+            }
+        }
+    }
+    return pairs;
+}
+
 ::ndk::ScopedAStatus CameraProvider::getConcurrentCameraIds(
         std::vector<provider::ConcurrentCameraIdCombination>* combinations) {
-    // Every camera is an independent device, but whether two of them can
-    // stream at the same time depends on the bus bandwidth, which is not
-    // known up front. Claim nothing.
+    std::lock_guard<std::mutex> lock(lock_);
     combinations->clear();
+    for (const auto& [first, second] : ConcurrentPairsLocked()) {
+        combinations->push_back(
+                {.combination = {std::to_string(first->id), std::to_string(second->id)}});
+    }
     return ::ndk::ScopedAStatus::ok();
 }
 
 ::ndk::ScopedAStatus CameraProvider::isConcurrentStreamCombinationSupported(
-        const std::vector<provider::CameraIdAndStreamCombination>& /*configs*/, bool* supported) {
+        const std::vector<provider::CameraIdAndStreamCombination>& configs, bool* supported) {
     *supported = false;
+    std::lock_guard<std::mutex> lock(lock_);
+    std::set<int> ids;
+    for (const auto& config : configs) {
+        const auto camera =
+                std::find_if(cameras_.begin(), cameras_.end(), [&](const auto& entry) {
+                    return std::to_string(entry.second.id) == config.cameraId;
+                });
+        if (camera == cameras_.end()) {
+            LOG(ERROR) << "no camera " << config.cameraId;
+            return ToBinderStatus(Status::ILLEGAL_ARGUMENT);
+        }
+        std::string why;
+        if (!ids.insert(camera->second.id).second) return ::ndk::ScopedAStatus::ok();
+        if (!camera->second.description->PlanConcurrentStreams(config.streamConfiguration, &why)) {
+            LOG(DEBUG) << camera->second.name << ": not next to another camera: " << why;
+            return ::ndk::ScopedAStatus::ok();
+        }
+    }
+    for (const auto& [first, second] : ConcurrentPairsLocked()) {
+        const std::set<int> pair = {first->id, second->id};
+        *supported |= !ids.empty() &&
+                      std::includes(pair.begin(), pair.end(), ids.begin(), ids.end());
+    }
     return ::ndk::ScopedAStatus::ok();
 }
 

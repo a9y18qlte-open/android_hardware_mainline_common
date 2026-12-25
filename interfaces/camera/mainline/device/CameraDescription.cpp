@@ -655,4 +655,31 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
     return mode;
 }
 
+bool CameraDescription::SupportsConcurrentStreams() const {
+    // Apps expect a size when the camera has a larger one.
+    for (const Size& size : {kMaxConcurrentSize, Size{1280, 720}}) {
+        if (active_array().Area() >= size.Area() && !planner_.IsOutputSize(size)) return false;
+    }
+    return true;
+}
+
+bool CameraDescription::PlanConcurrentStreams(const device::StreamConfiguration& config,
+                                              std::string* why) const {
+    int streams = 0;
+    for (const auto& stream : config.streams) {
+        if (stream.format == PixelFormat::BLOB) continue;
+        ++streams;
+        if (Size{stream.width, stream.height}.Area() > kMaxConcurrentSize.Area()) {
+            *why = StringPrintf("stream %d is larger than %dx%d", stream.id,
+                                kMaxConcurrentSize.width, kMaxConcurrentSize.height);
+            return false;
+        }
+    }
+    if (streams > 2) {
+        *why = "more than two processed streams";
+        return false;
+    }
+    return PlanStreams(config, why).has_value();
+}
+
 }  // namespace aidl::android::hardware::camera::mainline

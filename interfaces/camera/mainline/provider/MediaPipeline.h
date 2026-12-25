@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -75,9 +76,22 @@ struct MediaPipeline {
     // V4L2 lens sub-device linked to the sensor (ancillary link), empty if
     // it has a fixed focus.
     std::string lens_subdev;
+    // Another path of the same sensor to capture from while this one is taken by
+    // another camera: it shares none of the stages one of them can do without.
+    // Null if there is none.
+    std::shared_ptr<const MediaPipeline> alternative;
 
     const Format* FindFormat(uint32_t fourcc) const;
+    // Names of the entities a stream on this path may use, the sensor and the
+    // hardware ISP included.
+    std::set<std::string> Entities() const;
 };
+
+// Whether cameras can stream through both paths at once.
+bool Independent(const MediaPipeline& a, const MediaPipeline& b);
+
+// Whether two cameras can be open at once, on their paths or the alternatives.
+bool CanStreamTogether(const MediaPipeline& a, const MediaPipeline& b);
 
 // A camera found behind a media controller: its pipeline, and the formats
 // (with sensor frame sizes and intervals) the pipeline delivers.

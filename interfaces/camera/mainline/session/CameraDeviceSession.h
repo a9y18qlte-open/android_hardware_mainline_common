@@ -24,6 +24,7 @@
 #include "device/CameraDescription.h"
 #include "flash/Flash.h"
 #include "jpeg/JpegOutput.h"
+#include "provider/PipelineAllocator.h"
 #include "session/CaptureStream.h"
 #include "session/FlashControl.h"
 #include "session/GraphicBuffers.h"
@@ -38,13 +39,16 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
   public:
     // Opens the capture device. Returns nullptr (and the reason in `status`)
     // on failure. `flash` is the camera's flash, if it has one; the caller
-    // acquired it, the session releases it when it closes.
+    // acquired it, the session releases it when it closes. `pipelines` finds a
+    // path through the media device next to those of the other open cameras;
+    // without it the camera's first one is used.
     static std::shared_ptr<CameraDeviceSession> Create(
             std::string name, std::shared_ptr<const CameraDescription> description,
             std::shared_ptr<device::ICameraDeviceCallback> callback, const DeviceOpeners& open,
             std::shared_ptr<GraphicBuffers> buffers,
             ::aidl::android::hardware::camera::common::Status* status,
-            std::shared_ptr<Flash> flash = nullptr);
+            std::shared_ptr<Flash> flash = nullptr,
+            std::shared_ptr<PipelineAllocator> pipelines = nullptr);
 
     // Use Create(); public for ndk::SharedRefBase::make() only.
     CameraDeviceSession(std::string name, std::shared_ptr<const CameraDescription> description,
@@ -155,6 +159,8 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     const std::shared_ptr<GraphicBuffers> buffers_;
     // May be null.
     const std::shared_ptr<Flash> flash_;
+    // The path of a camera behind a media device, given back when it closes.
+    std::unique_ptr<PipelineAllocator::Lease> lease_;
     std::unique_ptr<MetadataQueue> request_queue_;
     std::unique_ptr<MetadataQueue> result_queue_;
 

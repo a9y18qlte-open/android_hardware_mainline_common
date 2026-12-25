@@ -120,11 +120,30 @@ into the same sink pads and out of the same stages), and sets the formats from t
 stage: each stage's sink gets what the previous stage sends, its source the
 same (or the converted code). The sensor sets the frame interval and carries
 the camera controls (AE / AWB lock, firmware orientation and rotation).
-Sensors of one media device share its stages, so the framework is told
-(resource cost) that only one of them can be open at a time.
+Sensors of one media device share its stages. [Two of them](#concurrent-cameras)
+can be open at a time when each gets a path of its own.
 
 A sensor wired to a camera interface is built in: such cameras are internal
 unless a property or the firmware orientation says otherwise.
+
+### Concurrent cameras
+
+For every sensor, discovery looks for a second path that shares no stage with the
+first one (nor with its [hardware ISP](#hardware-isp) paths), except stages that
+all paths of the sensor go through, like its CSI receiver. It prefers one that ends
+in another hardware block, and gives all sensors of the media device the same two
+sets of stages. On Qualcomm CAMSS these are a CSID, two ISPIF lines and a VFE
+each, so two cameras can each have raw frames and images of the hardware ISP.
+
+A camera that opens takes the first of its paths that no open camera is in the way
+of; if there is none it fails with `MAX_CAMERAS_IN_USE`. The framework is told
+beforehand: cameras with a second path cost half of what can be open, the others
+all of it, and sensors that can not stream together (two on one CSI receiver)
+are listed as conflicting devices.
+
+`getConcurrentCameraIds()` returns the pairs of cameras that go together, with up
+to two streams up to 1920x1440 each and a JPEG stream of any size. The product
+declares the feature `android.hardware.camera.concurrent` itself.
 
 ### Plain capture nodes
 
@@ -210,8 +229,9 @@ systemd) installs it to `/vendor/etc/hwdb.d/`.
 
 Everything is derived from what the capture node offers:
 
-* Output sizes are the capture sizes of all usable formats, plus 1920x1080,
-  1280x720, 640x480, 320x240 and 176x144 where they fit into the largest one.
+* Output sizes are the capture sizes of all usable formats, plus 1920x1440,
+  1920x1080, 1280x720, 640x480, 320x240 and 176x144 where they fit into the
+  largest one.
   Every output size is offered as `PRIVATE`, `YUV_420_888` and `JPEG`, with the
   shortest frame duration of the capture modes that contain it. An output is
   produced by center cropping a capture frame to its aspect ratio and scaling

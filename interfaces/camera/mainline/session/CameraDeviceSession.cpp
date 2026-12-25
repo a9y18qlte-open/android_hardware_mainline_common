@@ -131,7 +131,8 @@ bool SamePlan(const CapturePlan& a, const CapturePlan& b) {
 std::shared_ptr<CameraDeviceSession> CameraDeviceSession::Create(
         std::string name, std::shared_ptr<const CameraDescription> description,
         std::shared_ptr<device::ICameraDeviceCallback> callback, const DeviceOpeners& open,
-        std::shared_ptr<GraphicBuffers> buffers, Status* status, std::shared_ptr<Flash> flash) {
+        std::shared_ptr<GraphicBuffers> buffers, Status* status, std::shared_ptr<Flash> flash,
+        std::shared_ptr<PipelineAllocator> pipelines) {
     auto failed = [&](const ::android::base::ResultError<>& error) {
         LOG(ERROR) << name << ": " << error.message();
         const int code = error.code().value();
@@ -141,11 +142,25 @@ std::shared_ptr<CameraDeviceSession> CameraDeviceSession::Create(
         return nullptr;
     };
 
-    auto device = open.video(description->candidate().info.path);
+    std::string node = description->candidate().info.path;
+    std::shared_ptr<const MediaPipeline> path = description->candidate().pipeline;
+    std::unique_ptr<PipelineAllocator::Lease> lease;
+    if (path != nullptr && pipelines != nullptr) {
+        lease = pipelines->Acquire(path);
+        if (lease == nullptr) {
+            LOG(ERROR) << name << ": the open cameras use its hardware";
+            *status = Status::MAX_CAMERAS_IN_USE;
+            return nullptr;
+        }
+        path = lease->pipeline();
+        node = path->video_node;
+    }
+
+    auto device = open.video(node);
     if (!device.ok()) return failed(device.error());
     std::unique_ptr<PipelineController> pipeline;
-    if (description->candidate().pipeline != nullptr) {
-        auto controller = PipelineController::Open(description->candidate().pipeline, open);
+    if (path != nullptr) {
+        auto controller = PipelineController::Open(path, open);
         if (!controller.ok()) return failed(controller.error());
         pipeline = std::move(*controller);
     }
@@ -153,6 +168,7 @@ std::shared_ptr<CameraDeviceSession> CameraDeviceSession::Create(
     auto session = ::ndk::SharedRefBase::make<CameraDeviceSession>(
             std::move(name), std::move(description), std::move(callback), std::move(*device),
             std::move(pipeline), std::move(buffers), std::move(flash));
+    session->lease_ = std::move(lease);
     if (session->request_queue_ == nullptr || session->result_queue_ == nullptr) {
         *status = Status::INTERNAL_ERROR;
         return nullptr;
@@ -221,6 +237,7 @@ bool CameraDeviceSession::IsClosed() {
     if (flash_ != nullptr) flash_->Release();
     FreeAllBuffersLocked();
     streams_.clear();
+    lease_.reset();
     closed_ = true;
     LOG(INFO) << name_ << ": session closed";
     return ::ndk::ScopedAStatus::ok();

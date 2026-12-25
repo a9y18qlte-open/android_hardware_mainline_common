@@ -109,6 +109,16 @@ class CameraDescription {
     std::optional<CaptureMode> PlanStreams(const device::StreamConfiguration& config,
                                            std::string* why) const;
 
+    // Next to another camera, apps may count on streams up to 1920x1440, one of
+    // two up to 1280x720 only
+    // (https://source.android.com/docs/core/camera/concurrent-streaming).
+    static constexpr Size kMaxConcurrentSize = {1920, 1440};
+    // Whether the camera has the sizes for that.
+    bool SupportsConcurrentStreams() const;
+    // PlanStreams() for a camera that streams next to another one. JPEGs may
+    // have any size.
+    bool PlanConcurrentStreams(const device::StreamConfiguration& config, std::string* why) const;
+
   private:
     CameraDescription(const CameraCandidate& candidate, int32_t flash_levels);
     void BuildCharacteristics();

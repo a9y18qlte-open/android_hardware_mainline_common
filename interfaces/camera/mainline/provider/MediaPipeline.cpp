@@ -257,10 +257,22 @@ std::vector<FormatDescription> EvaluateFormats(MediaPipeline* pipeline, SubDevic
     return formats;
 }
 
-// The paths to an ISP that branch off `main`, see MediaPipeline::isp_paths.
+size_t CommonPrefix(const std::string& a, const std::string& b) {
+    return std::mismatch(a.begin(), a.end(), b.begin(), b.end()).first - a.begin();
+}
+
+// Whether a path stays clear of the entities in `taken`.
+bool AvoidsAll(const MediaPipeline& pipeline, const std::set<std::string>& taken) {
+    return std::none_of(pipeline.hops.begin(), pipeline.hops.end(),
+                        [&](const auto& hop) { return taken.count(hop.sink_entity) != 0; });
+}
+
+// The paths to an ISP that branch off `main`, see MediaPipeline::isp_paths,
+// without the entities in `taken`.
 std::vector<MediaPipeline::IspPath> FindIspPaths(
         const MediaTopology& topology, const std::vector<std::vector<const Link*>>& paths,
-        const MediaPipeline& main, const DeviceOpeners& open, VideoFormatCache* cache) {
+        const MediaPipeline& main, const DeviceOpeners& open, VideoFormatCache* cache,
+        const std::set<std::string>& taken) {
     std::set<std::string> main_entities;
     for (const auto& hop : main.hops) main_entities.insert(hop.sink_entity);
 
@@ -283,7 +295,17 @@ std::vector<MediaPipeline::IspPath> FindIspPaths(
                candidate.hops[path.shared].link.id == main.hops[path.shared].link.id) {
             ++path.shared;
         }
-        if (path.shared == 0 || found.count(path.shared) != 0) continue;
+        if (path.shared == 0 || !AvoidsAll(candidate, taken)) continue;
+        // Parts of one hardware block have similar names ("msm_vfe0_..."): keep
+        // to the block the raw frames go to, so that another camera gets the
+        // other one.
+        const auto known = found.find(path.shared);
+        if (known != found.end() &&
+            CommonPrefix(candidate.hops.back().sink_entity, main.hops.back().sink_entity) <=
+                    CommonPrefix(known->second.hops.back().sink_entity,
+                                 main.hops.back().sink_entity)) {
+            continue;
+        }
 
         bool separate = true;
         for (size_t i = path.shared; i < candidate.hops.size(); ++i) {
@@ -302,7 +324,7 @@ std::vector<MediaPipeline::IspPath> FindIspPaths(
         }
         path.hops = std::move(candidate.hops);
         path.video_node = std::move(candidate.video_node);
-        found.emplace(path.shared, std::move(path));
+        found.insert_or_assign(path.shared, std::move(path));
     }
     std::vector<MediaPipeline::IspPath> result;
     for (auto& [shared, path] : found) result.push_back(std::move(path));
@@ -322,6 +344,32 @@ const MediaPipeline::Format* MediaPipeline::FindFormat(uint32_t fourcc) const {
         if (format.fourcc == fourcc) return &format;
     }
     return nullptr;
+}
+
+std::set<std::string> MediaPipeline::Entities() const {
+    std::set<std::string> entities = {sensor_entity};
+    for (const auto& hop : hops) entities.insert(hop.sink_entity);
+    for (const auto& path : isp_paths) {
+        for (const auto& hop : path.hops) entities.insert(hop.sink_entity);
+    }
+    return entities;
+}
+
+bool Independent(const MediaPipeline& a, const MediaPipeline& b) {
+    if (a.media_path != b.media_path) return true;
+    const std::set<std::string> used = a.Entities();
+    const std::set<std::string> wanted = b.Entities();
+    return std::none_of(wanted.begin(), wanted.end(),
+                        [&](const std::string& entity) { return used.count(entity) != 0; });
+}
+
+bool CanStreamTogether(const MediaPipeline& a, const MediaPipeline& b) {
+    for (const auto* first = &a; first != nullptr; first = first->alternative.get()) {
+        for (const auto* second = &b; second != nullptr; second = second->alternative.get()) {
+            if (Independent(*first, *second)) return true;
+        }
+    }
+    return false;
 }
 
 std::vector<uint32_t> PixelFormatsForMbusCode(uint32_t code) {
@@ -383,6 +431,10 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
     const MediaTopology& topology = media->Topology();
     std::vector<MediaCamera> cameras;
     VideoFormatCache cache(open);
+    // What the first path and the alternative of the cameras so far use. Those of
+    // the others are chosen alike, so that any first path goes with any
+    // alternative.
+    std::set<std::string> lanes[2];
 
     for (const auto& sensor : topology.entities) {
         if (sensor.function != MEDIA_ENT_F_CAM_SENSOR) continue;
@@ -413,8 +465,12 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
             }
         }
 
-        // The best path delivering processed (or, with `raw`, raw) formats.
-        auto pick = [&](bool raw) {
+        // The best path delivering processed (or, with `raw`, raw) formats. With
+        // `other` set, one next to it, without the entities in `taken`.
+        auto pick = [&](bool raw, std::vector<FormatDescription>* best_formats,
+                        const MediaPipeline* other = nullptr,
+                        const std::set<std::string>& taken = {}) {
+            const auto& lane = lanes[other != nullptr ? 1 : 0];
             std::shared_ptr<MediaPipeline> best;
             size_t usable = 0;
             for (const auto& path : paths) {
@@ -424,6 +480,7 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
                 pipeline->media_model = topology.model;
                 pipeline->sensor_entity = sensor.name;
                 pipeline->sensor_subdev = sensor.devnode;
+                if (!AvoidsAll(*pipeline, taken)) continue;
                 auto formats = EvaluateFormats(pipeline.get(), sensor_device->get(), open, &cache,
                                                raw, mbus_jpeg);
                 LOG(VERBOSE) << what << ": path to " << pipeline->video_node << " with "
@@ -432,29 +489,37 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
                 if (formats.empty()) continue;
                 ++usable;
 
-                // Most formats, then the shortest path, then the one closest
-                // to being set up already.
-                const auto score = [](const MediaPipeline& p, size_t count) {
-                    return std::make_tuple(count, -static_cast<int64_t>(p.hops.size()),
-                                           EnabledLinks(p));
+                // Most formats, then the shortest path, then the one like those
+                // of the cameras before, then the one closest to being set up
+                // already. An alternative rather ends in another hardware block.
+                const auto score = [&](const MediaPipeline& p, size_t count) {
+                    const auto known = std::count_if(
+                            p.hops.begin(), p.hops.end(),
+                            [&](const auto& hop) { return lane.count(hop.sink_entity) != 0; });
+                    const auto alike =
+                            other != nullptr ? CommonPrefix(p.hops.back().sink_entity,
+                                                            other->hops.back().sink_entity)
+                                             : 0;
+                    return std::make_tuple(count, -static_cast<int64_t>(p.hops.size()), known,
+                                           -static_cast<int64_t>(alike), EnabledLinks(p));
                 };
                 if (best == nullptr ||
-                    score(*pipeline, formats.size()) > score(*best, camera.formats.size())) {
+                    score(*pipeline, formats.size()) > score(*best, best_formats->size())) {
                     best = pipeline;
-                    camera.formats = std::move(formats);
+                    *best_formats = std::move(formats);
                 }
             }
             LOG(DEBUG) << what << ": " << usable << " of " << paths.size() << " path(s) deliver "
                        << (raw ? "raw" : "processed") << " formats";
             return best;
         };
-        std::shared_ptr<MediaPipeline> best = pick(/*raw=*/false);
+        std::shared_ptr<MediaPipeline> best = pick(/*raw=*/false, &camera.formats);
         camera.raw_only = best == nullptr && all_bayer && !paths.empty();
         if (camera.raw_only && software_isp) {
-            best = pick(/*raw=*/true);
+            best = pick(/*raw=*/true, &camera.formats);
             if (best != nullptr) {
                 if (hardware_isp) {
-                    best->isp_paths = FindIspPaths(topology, paths, *best, open, &cache);
+                    best->isp_paths = FindIspPaths(topology, paths, *best, open, &cache, {});
                 }
                 LOG(INFO) << what << ": raw Bayer only, using the software ISP"
                           << (best->isp_paths.empty() ? "" : " and the hardware ISP");
@@ -477,6 +542,36 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
             }
             best->lens_subdev = LinkedLens(topology, sensor.id);
             if (!best->lens_subdev.empty()) LOG(INFO) << what << ": lens " << best->lens_subdev;
+
+            // What every path goes through can not be avoided.
+            std::set<std::string> taken = best->Entities();
+            for (const auto& entity : best->Entities()) {
+                const bool needed =
+                        std::all_of(paths.begin(), paths.end(), [&](const auto& path) {
+                            return std::any_of(path.begin(), path.end(), [&](const Link* link) {
+                                const auto* pad = topology.FindPad(link->sink);
+                                return topology.FindEntity(pad->entity)->name == entity;
+                            });
+                        });
+                if (needed) taken.erase(entity);
+            }
+            const bool raw = camera.raw_only;
+            std::vector<FormatDescription> formats;
+            if (auto other = pick(raw, &formats, best.get(), taken);
+                other != nullptr && formats.size() == camera.formats.size()) {
+                if (raw && hardware_isp) {
+                    other->isp_paths = FindIspPaths(topology, paths, *other, open, &cache, taken);
+                }
+                other->lens_subdev = best->lens_subdev;
+                LOG(INFO) << what << ": or from " << other->video_node
+                          << " next to another camera"
+                          << (other->isp_paths.empty() == best->isp_paths.empty()
+                                      ? ""
+                                      : ", without the hardware ISP");
+                lanes[1].merge(other->Entities());
+                best->alternative = std::move(other);
+            }
+            lanes[0].merge(best->Entities());
             camera.pipeline = std::move(best);
         }
         cameras.push_back(std::move(camera));

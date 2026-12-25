@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <map>
@@ -20,6 +21,7 @@
 #include "provider/CameraIdAllocator.h"
 #include "provider/DeviceMonitor.h"
 #include "provider/Discovery.h"
+#include "provider/PipelineAllocator.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -57,10 +59,15 @@ class CameraProvider : public provider::BnCameraProvider {
         int id = -1;
         // "device@1.1/internal/<id>"
         std::string name;
+        std::shared_ptr<const CameraDescription> description;
         // Handed out by getCameraDeviceInterface(), the same object every
         // time, so that it can keep track of its session.
         std::shared_ptr<CameraDevice> device;
     };
+
+    CameraDevice::ResourceCost Cost(const std::string& name);
+    // Pairs of internal cameras that can stream at the same time, by ID.
+    std::vector<std::array<const Camera*, 2>> ConcurrentPairsLocked() const;
 
     // A status change to send to the framework.
     struct StatusChange {
@@ -85,6 +92,7 @@ class CameraProvider : public provider::BnCameraProvider {
     // By CameraCandidate::key.
     std::map<std::string, Camera> cameras_;
     CameraIdAllocator ids_;
+    const std::shared_ptr<PipelineAllocator> pipelines_ = std::make_shared<PipelineAllocator>();
 
     // Serializes calls into the framework, so that status changes arrive in
     // order. lock_ may be taken while holding it, never the other way round.

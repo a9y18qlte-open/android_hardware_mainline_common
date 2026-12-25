@@ -21,21 +21,23 @@ using ::aidl::android::hardware::camera::common::Status;
 
 // Relative cost of a camera for the framework's resource arbitration. A
 // plain capture device is independent of the others, so several of them can
-// be open, bandwidth permitting. Sensors behind a media controller share its
-// pipeline stages, so only one of them can be open at a time.
+// be open, bandwidth permitting.
 constexpr int32_t kResourceCost = 50;
-constexpr int32_t kPipelineResourceCost = 100;
 
 }  // namespace
 
 CameraDevice::CameraDevice(std::string name, std::shared_ptr<const CameraDescription> description,
                            std::shared_ptr<Flash> flash, DeviceOpeners open,
-                           std::function<std::shared_ptr<GraphicBuffers>()> buffers)
+                           std::function<std::shared_ptr<GraphicBuffers>()> buffers,
+                           std::shared_ptr<PipelineAllocator> pipelines,
+                           std::function<ResourceCost()> cost)
     : name_(std::move(name)),
       description_(std::move(description)),
       flash_(std::move(flash)),
       open_(std::move(open)),
-      buffers_(std::move(buffers)) {}
+      buffers_(std::move(buffers)),
+      pipelines_(std::move(pipelines)),
+      cost_(std::move(cost)) {}
 
 void CameraDevice::Disconnect() {
     disconnected_ = true;
@@ -55,11 +57,10 @@ void CameraDevice::Disconnect() {
     return ToBinderStatus(Status::ILLEGAL_ARGUMENT);
 }
 
-::ndk::ScopedAStatus CameraDevice::getResourceCost(
-        ::aidl::android::hardware::camera::common::CameraResourceCost* cost) {
-    cost->resourceCost =
-            description_->candidate().pipeline != nullptr ? kPipelineResourceCost : kResourceCost;
-    cost->conflictingDevices.clear();
+::ndk::ScopedAStatus CameraDevice::getResourceCost(ResourceCost* cost) {
+    *cost = {};
+    cost->resourceCost = kResourceCost;
+    if (cost_ != nullptr) *cost = cost_();
     return ::ndk::ScopedAStatus::ok();
 }
 
@@ -87,7 +88,7 @@ void CameraDevice::Disconnect() {
     if (flash_ != nullptr) flash_->Acquire();
     Status status;
     auto opened = CameraDeviceSession::Create(name_, description_, callback, open_, buffers_(),
-                                              &status, flash_);
+                                              &status, flash_, pipelines_);
     if (opened == nullptr) {
         if (flash_ != nullptr) flash_->Release();
         return ToBinderStatus(status);

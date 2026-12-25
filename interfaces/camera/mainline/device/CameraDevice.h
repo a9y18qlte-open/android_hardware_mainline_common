@@ -15,6 +15,7 @@
 
 #include "device/CameraDescription.h"
 #include "flash/Flash.h"
+#include "provider/PipelineAllocator.h"
 #include "session/CameraDeviceSession.h"
 #include "session/GraphicBuffers.h"
 
@@ -22,10 +23,17 @@ namespace aidl::android::hardware::camera::mainline {
 
 class CameraDevice : public device::BnCameraDevice {
   public:
-    // `flash` is the camera's flash, null if it has none.
+    // The framework's resource arbitration: what the camera costs, of 100 for
+    // all open ones, and which it can not be open together with.
+    using ResourceCost = ::aidl::android::hardware::camera::common::CameraResourceCost;
+
+    // `flash` is the camera's flash, null if it has none. `pipelines` and `cost`
+    // are for cameras behind a media device they share with others.
     CameraDevice(std::string name, std::shared_ptr<const CameraDescription> description,
                  std::shared_ptr<Flash> flash = nullptr, DeviceOpeners open = DeviceOpeners(),
-                 std::function<std::shared_ptr<GraphicBuffers>()> buffers = CreateGrallocBuffers);
+                 std::function<std::shared_ptr<GraphicBuffers>()> buffers = CreateGrallocBuffers,
+                 std::shared_ptr<PipelineAllocator> pipelines = nullptr,
+                 std::function<ResourceCost()> cost = nullptr);
 
     // The device went away. Further calls fail with CAMERA_DISCONNECTED.
     void Disconnect();
@@ -34,8 +42,7 @@ class CameraDevice : public device::BnCameraDevice {
     ::ndk::ScopedAStatus getCameraCharacteristics(device::CameraMetadata* characteristics) override;
     ::ndk::ScopedAStatus getPhysicalCameraCharacteristics(
             const std::string& physical_id, device::CameraMetadata* characteristics) override;
-    ::ndk::ScopedAStatus getResourceCost(
-            ::aidl::android::hardware::camera::common::CameraResourceCost* cost) override;
+    ::ndk::ScopedAStatus getResourceCost(ResourceCost* cost) override;
     ::ndk::ScopedAStatus isStreamCombinationSupported(const device::StreamConfiguration& streams,
                                                       bool* supported) override;
     ::ndk::ScopedAStatus open(const std::shared_ptr<device::ICameraDeviceCallback>& callback,
@@ -61,6 +68,8 @@ class CameraDevice : public device::BnCameraDevice {
     const std::shared_ptr<Flash> flash_;
     const DeviceOpeners open_;
     const std::function<std::shared_ptr<GraphicBuffers>()> buffers_;
+    const std::shared_ptr<PipelineAllocator> pipelines_;
+    const std::function<ResourceCost()> cost_;
     std::atomic<bool> disconnected_ = false;
 
     // The open session, if any: a camera has one session at a time.
