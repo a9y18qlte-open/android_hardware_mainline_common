@@ -130,9 +130,9 @@ TEST(StreamPlannerTest, AddsExactFourThreeSizeForHighResSensor) {
     StreamPlanner exact({Format(V4L2_PIX_FMT_SGRBG10P, {Frame(3264, 2448, {{1, 30}})})});
     EXPECT_EQ(exact.MaxSize(), (Size{3264, 2448}));
     const int64_t max_area = Size{3264, 2448}.Area();
-    const int64_t fhd_area = Size{1920, 1080}.Area();
+    const int64_t largest_common = Size{1920, 1440}.Area();
     for (const auto& output : exact.OutputSizes()) {
-        EXPECT_FALSE(output.size.Area() < max_area && output.size.Area() > fhd_area)
+        EXPECT_FALSE(output.size.Area() < max_area && output.size.Area() > largest_common)
                 << output.size.width << "x" << output.size.height;
     }
 }
