@@ -101,7 +101,7 @@ bool CameraProvider::Rescan() {
                   [](const CameraCandidate& a, const CameraCandidate& b) {
                       if (a.internal != b.internal) return a.internal;
                       if (a.internal && a.facing != b.facing) return a.facing == Facing::kBack;
-                      return a.key < b.key;
+                      return ComesBefore(a, b);
                   });
         const auto first_front = std::find_if(added.begin(), added.end(), [](const CameraCandidate& c) {
             return c.internal && c.facing == Facing::kFront;

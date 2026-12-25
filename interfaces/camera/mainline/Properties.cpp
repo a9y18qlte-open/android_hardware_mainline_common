@@ -60,6 +60,12 @@ std::optional<std::string> ParsePath(const std::string& value) {
     return value;
 }
 
+std::optional<int> ParseOrder(const std::string& value) {
+    int order;
+    if (!::android::base::ParseInt(value, &order)) return std::nullopt;
+    return order;
+}
+
 std::optional<std::vector<std::string>> ParseLedNames(const std::string& value) {
     if (value == "none") return std::vector<std::string>{};
     std::vector<std::string> names;
@@ -139,6 +145,7 @@ Properties::DeviceProperties Properties::LoadDeviceProperties(
         Merge(&merged.enabled, prefix, "enabled", get, ParseOptionalBool);
         Merge(&merged.internal, prefix, "internal", get, ParseOptionalBool);
         Merge(&merged.facing, prefix, "facing", get, ParseFacing);
+        Merge(&merged.order, prefix, "order", get, ParseOrder);
         Merge(&merged.rotation, prefix, "rotation", get, ParseRotation);
         Merge(&merged.prefer_rgb, prefix, "prefer_rgb", get, ParseOptionalBool);
         Merge(&merged.advertise_rgb, prefix, "advertise_rgb", get, ParseOptionalBool);

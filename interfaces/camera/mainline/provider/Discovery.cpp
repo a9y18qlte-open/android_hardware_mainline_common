@@ -401,6 +401,12 @@ std::vector<std::string> MediaSelectors(const MediaPipeline& pipeline) {
     return selectors;
 }
 
+bool ComesBefore(const CameraCandidate& a, const CameraCandidate& b) {
+    const int order_a = a.properties.order.value_or(0);
+    const int order_b = b.properties.order.value_or(0);
+    return order_a != order_b ? order_a < order_b : a.key < b.key;
+}
+
 void AssignFlashLeds(std::vector<CameraCandidate>* cameras,
                      const std::vector<std::string>& led_class) {
     bool configured = false;
@@ -419,7 +425,7 @@ void AssignFlashLeds(std::vector<CameraCandidate>* cameras,
     CameraCandidate* back = nullptr;
     for (auto& camera : *cameras) {
         if (!camera.internal || camera.facing != Facing::kBack) continue;
-        if (back == nullptr || camera.key < back->key) back = &camera;
+        if (back == nullptr || ComesBefore(camera, *back)) back = &camera;
     }
     if (back == nullptr) {
         LOG(DEBUG) << "no internal back camera for flash LED(s) "

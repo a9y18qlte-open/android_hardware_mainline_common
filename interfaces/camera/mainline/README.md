@@ -457,6 +457,7 @@ adb logcat -s MainlineCamera_Discovery
 | `enabled`  | bool | `false` ignores the device, `true` uses it even if it is an infrared camera. |
 | `internal` | bool | Internal (`true`) or external (`false`) camera. |
 | `facing`   | string | `back` (or `rear`) / `front`, for internal cameras. |
+| `order`    | int  | Position among the internal cameras of that facing, which decides the camera ID: lower ones first, 0 when unset, then by sensor name. |
 | `rotation` | int  | `ANDROID_SENSOR_ORIENTATION` of an internal camera: clockwise rotation (0, 90, 180, 270) that makes the image upright on the display in its natural orientation. |
 | `prefer_rgb` | bool | Overrides the global `prefer_rgb`. |
 | `advertise_rgb` | bool | Overrides the global `advertise_rgb`. |

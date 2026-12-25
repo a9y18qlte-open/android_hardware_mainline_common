@@ -61,6 +61,13 @@ TEST_F(DevicePropertiesTest, FlashLed) {
     EXPECT_FALSE(Load({"d"}).flash_led.has_value());
 }
 
+TEST_F(DevicePropertiesTest, Order) {
+    values_["vendor.camera.device.a.order"] = "2";
+    values_["vendor.camera.device.b.order"] = "last";
+    EXPECT_EQ(Load({"a"}).order, 2);
+    EXPECT_FALSE(Load({"b"}).order.has_value());
+}
+
 TEST_F(DevicePropertiesTest, Tuning) {
     values_["vendor.camera.device.a.tuning"] = "/vendor/etc/camera/a.tuning";
     values_["vendor.camera.device.b.tuning"] = "b.tuning";

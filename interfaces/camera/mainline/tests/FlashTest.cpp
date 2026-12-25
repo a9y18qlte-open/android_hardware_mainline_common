@@ -179,6 +179,17 @@ TEST(AssignFlashLedsTest, FirstBackCamera) {
     EXPECT_TRUE(cameras[3].flash_leds.empty());
 }
 
+TEST(AssignFlashLedsTest, FirstBackCameraByOrder) {
+    std::vector<CameraCandidate> cameras = {Camera("a", true, Facing::kBack),
+                                            Camera("b", true, Facing::kBack)};
+    cameras[0].properties.order = 1;
+    EXPECT_TRUE(ComesBefore(cameras[1], cameras[0]));
+    EXPECT_FALSE(ComesBefore(cameras[0], cameras[1]));
+    AssignFlashLeds(&cameras, {"white:flash"});
+    EXPECT_TRUE(cameras[0].flash_leds.empty());
+    EXPECT_EQ(cameras[1].flash_leds, std::vector<std::string>{"white:flash"});
+}
+
 TEST(AssignFlashLedsTest, NoBackCamera) {
     std::vector<CameraCandidate> cameras = {Camera("a", true, Facing::kFront),
                                             Camera("b", false, Facing::kBack)};

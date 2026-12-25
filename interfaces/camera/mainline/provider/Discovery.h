@@ -84,12 +84,16 @@ DiscoveryResult DiscoverCameras(const Properties& properties, const CameraHwdb* 
                                 const std::string& dev_dir = "/dev",
                                 const std::string& leds_dir = kLedClassDir);
 
+// Order of the internal cameras of one facing: by the "order" property, then
+// by key.
+bool ComesBefore(const CameraCandidate& a, const CameraCandidate& b);
+
 // Gives cameras their flash LEDs (CameraCandidate::flash_leds):
 //   - the LED class devices named by the camera's "flash_led" property;
 //   - otherwise the V4L2 flash sub-devices linked to its sensor.
 // When neither applies to any camera, all flash LEDs of `led_class` (see
-// ListFlashLeds()) go to the first internal back facing camera, by key,
-// which is the order IDs are given in.
+// ListFlashLeds()) go to the first internal back facing camera (see
+// ComesBefore()).
 void AssignFlashLeds(std::vector<CameraCandidate>* cameras,
                      const std::vector<std::string>& led_class);
 

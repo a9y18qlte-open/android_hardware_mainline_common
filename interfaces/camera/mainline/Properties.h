@@ -74,6 +74,9 @@ struct Properties {
         std::optional<bool> internal;
         // Facing of an internal camera: "back" (or "rear") / "front".
         std::optional<Facing> facing;
+        // Position among the internal cameras of that facing, which decides
+        // the camera ID: lower ones first, 0 when unset, then by key.
+        std::optional<int> order;
         // Clockwise angle the image has to be rotated by to be upright on
         // the display in its natural orientation (ANDROID_SENSOR_ORIENTATION):
         // 0, 90, 180 or 270.
