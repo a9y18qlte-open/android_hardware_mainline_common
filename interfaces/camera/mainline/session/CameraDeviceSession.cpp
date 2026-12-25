@@ -111,12 +111,26 @@ bool Fits(const Size& size, SoftIsp::Scale scale, const std::vector<Size>& outpu
     return true;
 }
 
+// Size of the frames, scaled down from the capture size to no less than half,
+// that every output can be cut out of without enlarging it.
+Size ImageSize(const Size& capture, const std::vector<Size>& outputs) {
+    double scale = 0.5;
+    for (const auto& output : outputs) {
+        scale = std::max({scale, static_cast<double>(output.width) / capture.width,
+                          static_cast<double>(output.height) / capture.height});
+    }
+    scale = std::min(scale, 1.0);
+    return {static_cast<int32_t>(std::lround(capture.width * scale)),
+            static_cast<int32_t>(std::lround(capture.height * scale))};
+}
+
 CapturePlan MakePlan(const CaptureMode& mode, const std::vector<Size>& outputs) {
     if (!IsIspPixelFormat(mode.fourcc)) return {mode};
+    const Size image = ImageSize(mode.size, outputs);
     for (const SoftIsp::Scale scale : {SoftIsp::kHalf, SoftIsp::Scale{2, 3}}) {
-        if (Fits(mode.size, scale, outputs)) return {mode, scale};
+        if (Fits(mode.size, scale, outputs)) return {mode, scale, image};
     }
-    return {mode};
+    return {mode, SoftIsp::kFull, image};
 }
 
 // Moves a field of view by shares of its size, within the array.
@@ -332,6 +346,13 @@ bool CameraDeviceSession::IsClosed() {
                   << plan.preview.scale.denominator << ", still " << still.mode.size.width << "x"
                   << still.mode.size.height << " at " << still.scale.numerator << "/"
                   << still.scale.denominator;
+        if (plan.fast.has_value()) {
+            LOG(INFO) << name_ << ": capture " << plan.fast->mode.size.width << "x"
+                      << plan.fast->mode.size.height << " above "
+                      << 1'000'000'000LL / std::max<int64_t>(
+                                                   plan.preview.mode.MinFrameDurationNs(), 1)
+                      << " fps";
+        }
     }
     return ::ndk::ScopedAStatus::ok();
 }
@@ -364,8 +385,27 @@ SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& descrip
         const auto preview_mode = description.planner().Plan(preview_sizes);
         preview = MakePlan(preview_mode.value_or(still_mode), preview_sizes);
     }
-    if (SamePlan(preview, still)) return {preview, std::nullopt};
-    return {preview, still};
+
+    // Frame rates above what that mode reaches may take another one, which a
+    // request asks for with its frame rate range.
+    std::optional<CapturePlan> fast;
+    int32_t max_rate = 0;
+    for (const auto& range : description_->fps_ranges()) max_rate = std::max(max_rate, range[1]);
+    if (!preview_sizes.empty()) {
+        const auto fast_mode = description.planner().Plan(preview_sizes, max_rate);
+        if (fast_mode.has_value() &&
+            fast_mode->MinFrameDurationNs() * 11 / 10 < preview.mode.MinFrameDurationNs()) {
+            fast = MakePlan(*fast_mode, preview_sizes);
+        }
+    }
+    const bool raw = still_sizes.size() > sizes.size();
+    const bool fast_stills =
+            !fast.has_value() ||
+            (!raw && std::all_of(sizes.begin(), sizes.end(), [&](const Size& size) {
+                return fast->mode.size.Contains(size);
+            }));
+    if (SamePlan(preview, still) && fast_stills) return {preview, std::nullopt, fast};
+    return {preview, still, fast};
 }
 
 ::ndk::ScopedAStatus CameraDeviceSession::configureStreamsV2(

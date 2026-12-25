@@ -244,6 +244,50 @@ TEST_F(HardwareIspTest, Settings) {
               (std::vector<uint16_t>{256, 128, 128}));
 }
 
+TEST_F(HardwareIspTest, FastPlan) {
+    auto open = Openers();
+    auto controller = PipelineController::Open(Discover(), open);
+    ASSERT_TRUE(controller.ok());
+    CaptureStream stream(std::move(*open.video("/dev/video0")), std::move(*controller),
+                         IspTuning{}, Size{kWidth, kHeight});
+    CapturePlan normal;
+    normal.mode = {V4L2_PIX_FMT_SRGGB10, {kWidth, kHeight}, false, {{1, 30}}};
+    normal.scale = SoftIsp::kHalf;
+    CapturePlan fast = normal;
+    fast.mode.size.height = kHeight - 16;
+    fast.mode.intervals = {{1, 60}};
+    fast.image = {48, 24};
+    stream.Configure(normal, std::nullopt, fast);
+
+    ASSERT_TRUE(stream.Prepare(Settings()).ok());
+    EXPECT_EQ(raw_->format->height, static_cast<uint32_t>(kHeight));
+    EXPECT_EQ(image_->format->width, 32u);
+    RequestSettings settings = Settings();
+    settings.fps_range = {60, 60};
+    ASSERT_TRUE(stream.Prepare(settings).ok());
+    EXPECT_EQ(raw_->format->height, static_cast<uint32_t>(kHeight - 16));
+    EXPECT_EQ(image_->format->width, 48u);
+    ASSERT_TRUE(stream.Prepare(Settings()).ok());
+    EXPECT_EQ(raw_->format->height, static_cast<uint32_t>(kHeight));
+}
+
+TEST(CropShadingTest, Center) {
+    LensShading shading;
+    shading.columns = 5;
+    shading.rows = 5;
+    for (auto& gains : shading.gains) {
+        for (int row = 0; row < 5; ++row) {
+            for (int column = 0; column < 5; ++column) gains.push_back(1.0f + row + column * 0.1f);
+        }
+    }
+    EXPECT_EQ(CropShading(shading, {}).gains, shading.gains);
+    const LensShading cropped = CropShading(shading, {0.25, 0.5, 0.5, 0.5});
+    ASSERT_TRUE(cropped.Valid());
+    EXPECT_FLOAT_EQ(cropped.gains[0][0], 3.1f);
+    EXPECT_FLOAT_EQ(cropped.gains[0][1], 3.15f);
+    EXPECT_FLOAT_EQ(cropped.gains[0][24], 5.3f);
+}
+
 TEST_F(HardwareIspTest, Look) {
     IspTuning tuning;
     LensShading shading;

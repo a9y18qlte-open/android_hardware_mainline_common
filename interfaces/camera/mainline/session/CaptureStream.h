@@ -31,6 +31,8 @@ struct CapturePlan {
     CaptureMode mode;
     // Size of the processed raw Bayer frames (see SoftIsp::SetScale).
     SoftIsp::Scale scale = SoftIsp::kFull;
+    // Size of the images the hardware ISP makes, empty for that of the scale.
+    Size image = {};
 };
 
 // AF state as of a captured frame.
@@ -100,9 +102,11 @@ class CaptureStream {
     ~CaptureStream();
 
     // Sets the capture plans for the next frames: `preview` for most
-    // requests, `still` (when set) for still captures. Stops streaming; the
-    // next Capture() starts again.
-    void Configure(const CapturePlan& preview, std::optional<CapturePlan> still = std::nullopt);
+    // requests, `still` (when set) for still captures, `fast` (when set) for
+    // requests with a frame rate that `preview` does not reach. Stops
+    // streaming; the next Capture() starts again.
+    void Configure(const CapturePlan& preview, std::optional<CapturePlan> still = std::nullopt,
+                   std::optional<CapturePlan> fast = std::nullopt);
 
     // Applies the settings of a request, (re)starting streaming if needed
     // (e.g. the frame interval or the capture mode has to change). The
@@ -191,6 +195,8 @@ class CaptureStream {
     SensorHistory::State SensorState() const;
     void Settle();
     void Discard();
+    // Too many frames for the software ISP.
+    bool IsFast() const;
     // Exposure changes made up to now show in the frames after this time.
     void WaitForExposure(int64_t old_frame_ns);
     double Sensitivity() const;
@@ -209,6 +215,8 @@ class CaptureStream {
     // Images are taken from it (not for still captures).
     bool hardware_images_ = false;
     int hardware_failures_ = 0;
+    // Of the last frame measured, for the images of the hardware ISP.
+    LowBitStats low_bits_;
     Isp3A isp_3a_;
     Autofocus af_;
     const Size active_array_;
@@ -226,7 +234,10 @@ class CaptureStream {
     bool raw_ = false;
     // Differs from the mode's size when a pipeline stage scales.
     Size frame_size_;
+    // The one of the two that the requests use now.
     CapturePlan preview_;
+    CapturePlan normal_;
+    std::optional<CapturePlan> fast_;
     std::optional<CapturePlan> still_;
     CaptureMode mode_;
     // Total exposure (see Isp3A) at 1x sensitivity, to apply when streaming
@@ -236,6 +247,8 @@ class CaptureStream {
     Fraction interval_;
     // Lines of a frame including vertical blanking (0 if unknown).
     int32_t frame_lines_ = 0;
+    // Those of them that the sensor cannot expose for.
+    int32_t exposure_margin_ = 0;
     SensorHistory sensor_history_;
     // Frames up to this time (CLOCK_MONOTONIC) may not show the manual settings.
     int64_t settled_after_ns_ = 0;

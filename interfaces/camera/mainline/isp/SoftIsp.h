@@ -63,6 +63,9 @@ struct LowBitStats {
 // contrast for `contrast` above 0.
 double ToneCurve(double linear, double contrast);
 
+// `lsc` for frames that show only that part of the field of view.
+LensShading CropShading(const LensShading& lsc, const FieldOfView& field);
+
 // Gains on the grid of `lsc`, per BayerColor, that correct the colour shading
 // fully and `luma_share` of the luminance shading.
 std::array<std::vector<double>, 4> ShadingGains(const LensShading& lsc, double luma_share);
@@ -147,6 +150,10 @@ class SoftIsp {
     void SetScale(Scale scale) { scale_ = scale; }
     Scale scale() const { return scale_; }
 
+    // What part of the full field of view the next frames show: the lens
+    // shading of the tuning is that of all of it.
+    void SetField(const FieldOfView& field);
+
     // Processes one frame of `format` (a Bayer format, see IsIspPixelFormat())
     // into `out`, and gathers its statistics. When `roi` is given, demosaics
     // that sensor window at full resolution while keeping full-frame
@@ -190,6 +197,7 @@ class SoftIsp {
                                        const IspParams& params, const Rect& window);
 
     const IspStats& stats() const { return stats_; }
+    // With the lens shading of the current field of view.
     const IspTuning& tuning() const { return tuning_; }
 
   private:
@@ -234,7 +242,9 @@ class SoftIsp {
                           const FrameMerger* merger, const Rect& roi, int y0, int y1);
     void FinishStillBand(int y0, int y1, I420Image* out);
 
-    const IspTuning tuning_;
+    IspTuning tuning_;
+    const std::optional<LensShading> full_shading_;
+    FieldOfView field_;
     std::unique_ptr<ThreadPool> pool_;
     Scale scale_;
     // Per BayerColor: the column of its sample in the 2x2 block of each

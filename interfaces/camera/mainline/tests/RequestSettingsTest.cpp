@@ -314,6 +314,20 @@ TEST(ParseSettingsTest, ManualExposureAndBoost) {
               ANDROID_CONTROL_AE_STATE_INACTIVE);
 }
 
+TEST(ToCaptureCoordinatesTest, FieldOfView) {
+    const FieldOfView field = {0.0, 0.125, 1.0, 0.75};
+    // More than the frame shows.
+    EXPECT_EQ(ToCaptureCoordinates({0, 0, 4000, 3000}, {4000, 3000}, {1600, 900}, field),
+              (Rect{0, 0, 1600, 900}));
+    // The center half of the sensor.
+    EXPECT_EQ(ToCaptureCoordinates({1000, 750, 2000, 1500}, {4000, 3000}, {1600, 900}, field),
+              (Rect{400, 150, 800, 600}));
+    // Above the frame.
+    const Rect outside = ToCaptureCoordinates({0, 0, 100, 100}, {4000, 3000}, {1600, 900}, field);
+    EXPECT_EQ(outside.y, 0);
+    EXPECT_EQ(outside.height, 2);
+}
+
 TEST(ToCaptureCoordinatesTest, Scales) {
     EXPECT_EQ(ToCaptureCoordinates({0, 0, 1920, 1080}, {1920, 1080}, {640, 480}),
               (Rect{0, 0, 640, 480}));

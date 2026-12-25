@@ -179,11 +179,13 @@ void CameraDescription::BuildCharacteristics() {
             std::min<int64_t>(array.Area() * 3 / 2 + kJpegHeaderSize, INT32_MAX));
 
     // Fixed ranges for every frame rate, plus variable ones reaching down to
-    // kMinRangeFrameRate.
+    // kMinRangeFrameRate unless they would narrow the field of view.
     std::set<std::array<int32_t, 2>> ranges;
     for (const int32_t rate : planner_.FrameRates()) {
         ranges.insert({rate, rate});
-        if (rate > kMinRangeFrameRate) ranges.insert({kMinRangeFrameRate, rate});
+        if (rate > kMinRangeFrameRate && planner_.HasFullField(rate)) {
+            ranges.insert({kMinRangeFrameRate, rate});
+        }
     }
     fps_ranges_.assign(ranges.begin(), ranges.end());
     std::sort(fps_ranges_.begin(), fps_ranges_.end(), [](const auto& a, const auto& b) {

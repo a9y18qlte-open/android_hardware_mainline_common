@@ -325,6 +325,32 @@ std::vector<float> SampleToneCurve(const std::function<double(double)>& curve) {
     return points;
 }
 
+LensShading CropShading(const LensShading& lsc, const FieldOfView& field) {
+    LensShading cropped = lsc;
+    const auto locate = [](int cell, int cells, double start, double size) {
+        const double position = (start + size * cell / (cells - 1)) * (cells - 1);
+        const int first = std::clamp(static_cast<int>(position), 0, cells - 2);
+        return std::pair(first, position - first);
+    };
+    if (lsc.columns < 2 || lsc.rows < 2) return cropped;
+    for (int row = 0; row < lsc.rows; ++row) {
+        const auto [top, down] = locate(row, lsc.rows, field.y, field.height);
+        for (int column = 0; column < lsc.columns; ++column) {
+            const auto [left, right] = locate(column, lsc.columns, field.x, field.width);
+            for (int color = 0; color < 4; ++color) {
+                const auto* cell = lsc.gains[color].data() +
+                                   static_cast<size_t>(top) * lsc.columns + left;
+                const double above = cell[0] * (1.0 - right) + cell[1] * right;
+                const double below = cell[lsc.columns] * (1.0 - right) +
+                                     cell[lsc.columns + 1] * right;
+                cropped.gains[color][static_cast<size_t>(row) * lsc.columns + column] =
+                        static_cast<float>(above * (1.0 - down) + below * down);
+            }
+        }
+    }
+    return cropped;
+}
+
 std::array<std::vector<double>, 4> ShadingGains(const LensShading& lsc, double luma_share) {
     const size_t cells = static_cast<size_t>(lsc.columns) * lsc.rows;
     std::array<std::vector<double>, 4> grids;
@@ -372,7 +398,8 @@ struct SoftIsp::Band {
     }
 };
 
-SoftIsp::SoftIsp(IspTuning tuning) : tuning_(std::move(tuning)) {}
+SoftIsp::SoftIsp(IspTuning tuning)
+    : tuning_(std::move(tuning)), full_shading_(tuning_.lens_shading) {}
 
 SoftIsp::SoftIsp(std::optional<int> black_level)
     : SoftIsp([&] {
@@ -382,6 +409,13 @@ SoftIsp::SoftIsp(std::optional<int> black_level)
       }()) {}
 
 SoftIsp::~SoftIsp() = default;
+
+void SoftIsp::SetField(const FieldOfView& field) {
+    if (field == field_) return;
+    field_ = field;
+    params_.reset();
+    if (full_shading_.has_value()) tuning_.lens_shading = CropShading(*full_shading_, field);
+}
 
 void SoftIsp::BuildShading(uint32_t width, bool enabled) {
     for (auto& grid : shading_) grid.clear();

@@ -79,6 +79,7 @@ class V4l2SubDevice : public SubDevice {
             frame.intervals = EnumerateIntervals(pad, code, frame.width, frame.height);
             sizes.push_back(std::move(frame));
         }
+        SetFields(pad, code, &sizes);
         return sizes;
     }
 
@@ -152,6 +153,46 @@ class V4l2SubDevice : public SubDevice {
         }
         std::sort(intervals.begin(), intervals.end(), IntervalLess);
         return intervals;
+    }
+
+    // Fills in what part of the sensor each size reads out, without changing
+    // the active format. They stay as they are if the sensor does not tell.
+    void SetFields(uint32_t pad, uint32_t code, std::vector<FrameSize>* sizes) {
+        std::vector<v4l2_rect> crops;
+        v4l2_rect full = {};
+        for (const auto& size : *sizes) {
+            v4l2_subdev_format format = {};
+            format.pad = pad;
+            format.which = V4L2_SUBDEV_FORMAT_TRY;
+            format.format.code = code;
+            format.format.width = size.width;
+            format.format.height = size.height;
+            format.format.field = V4L2_FIELD_NONE;
+            v4l2_subdev_selection selection = {};
+            selection.which = V4L2_SUBDEV_FORMAT_TRY;
+            selection.pad = pad;
+            selection.target = V4L2_SEL_TGT_CROP;
+            if (Xioctl(fd_.get(), VIDIOC_SUBDEV_S_FMT, &format) != 0 ||
+                format.format.width != size.width || format.format.height != size.height ||
+                Xioctl(fd_.get(), VIDIOC_SUBDEV_G_SELECTION, &selection) != 0 ||
+                selection.r.width == 0 || selection.r.height == 0) {
+                return;
+            }
+            crops.push_back(selection.r);
+            if (static_cast<uint64_t>(selection.r.width) * selection.r.height >
+                static_cast<uint64_t>(full.width) * full.height) {
+                full = selection.r;
+            }
+        }
+        for (size_t i = 0; i < crops.size(); ++i) {
+            const double x0 = std::clamp(
+                    static_cast<double>(crops[i].left - full.left) / full.width, 0.0, 1.0);
+            const double y0 = std::clamp(
+                    static_cast<double>(crops[i].top - full.top) / full.height, 0.0, 1.0);
+            (*sizes)[i].field = {
+                    x0, y0, std::min(static_cast<double>(crops[i].width) / full.width, 1.0 - x0),
+                    std::min(static_cast<double>(crops[i].height) / full.height, 1.0 - y0)};
+        }
     }
 
     unique_fd fd_;

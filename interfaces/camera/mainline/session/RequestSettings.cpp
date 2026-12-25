@@ -352,9 +352,29 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     return parsed;
 }
 
-Rect ToCaptureCoordinates(const Rect& region, Size active_array, Size capture) {
+Rect ToCaptureCoordinates(const Rect& region, Size active_array, Size capture,
+                          const FieldOfView& field) {
     if (active_array.width <= 0 || active_array.height <= 0)
         return {0, 0, capture.width, capture.height};
+    if (!field.IsFull()) {
+        // What of the region the frame shows.
+        const auto map = [](int32_t start, int32_t size, int32_t array, double field_start,
+                            double field_size, int32_t capture_size) {
+            const auto position = [&](int32_t value) {
+                const double shown =
+                        (static_cast<double>(value) / array - field_start) / field_size;
+                return static_cast<int32_t>(
+                        std::lround(std::clamp(shown, 0.0, 1.0) * capture_size));
+            };
+            const int32_t first = std::min(position(start), capture_size - 2);
+            return std::pair(first, std::max(position(start + size) - first, 2));
+        };
+        const auto [x, width] = map(region.x, region.width, active_array.width, field.x,
+                                    field.width, capture.width);
+        const auto [y, height] = map(region.y, region.height, active_array.height, field.y,
+                                     field.height, capture.height);
+        return {x, y, width, height};
+    }
     auto scale = [](int32_t value, int32_t to, int32_t from) {
         return static_cast<int32_t>(static_cast<int64_t>(value) * to / from);
     };

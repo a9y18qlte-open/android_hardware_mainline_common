@@ -21,12 +21,14 @@ namespace {
 // Sizes offered in addition to the capture sizes when they fit into the
 // largest one: the sizes apps and CTS commonly ask for.
 constexpr Size kStandardSizes[] = {
-        {1920, 1440}, {1920, 1080}, {1440, 1080}, {1280, 960}, {1280, 720},
+        {2560, 1440}, {1920, 1440}, {1920, 1080}, {1440, 1080}, {1280, 960}, {1280, 720},
         {1024, 768},  {800, 600},   {640, 480},   {320, 240},  {176, 144},
 };
 
-// Frame rate up to which a higher one is preferred over a smaller size.
-constexpr int64_t kPreferredFrameDurationNs = 1'000'000'000LL / 30;
+// Raw modes that are always faster than this are for slow motion.
+constexpr int32_t kMaxNormalFrameRate = 60;
+// Steps in which a larger field of view is preferred.
+constexpr double kFieldSteps = 20.0;
 
 // Frame rates are rounded to whole numbers; allow a little slack for
 // intervals like 1001/30000.
@@ -54,6 +56,11 @@ StreamPlanner::StreamPlanner(const std::vector<FormatDescription>& formats) {
                          static_cast<int32_t>(frame_size.height)};
             mode.emulated = format.emulated;
             mode.intervals = frame_size.intervals;
+            mode.field = frame_size.field;
+            if (IsIspPixelFormat(mode.fourcc) &&
+                FrameRate(mode.intervals.back().ToNanoseconds()) > kMaxNormalFrameRate) {
+                continue;
+            }
             modes_.push_back(std::move(mode));
         }
     }
@@ -112,7 +119,14 @@ bool StreamPlanner::HasIsp() const {
                        [](const CaptureMode& mode) { return IsIspPixelFormat(mode.fourcc); });
 }
 
-std::optional<CaptureMode> StreamPlanner::Plan(const std::vector<Size>& outputs) const {
+bool StreamPlanner::HasFullField(int32_t frame_rate) const {
+    return std::any_of(modes_.begin(), modes_.end(), [&](const CaptureMode& mode) {
+        return FrameRate(mode.MinFrameDurationNs()) >= frame_rate && mode.field.IsFull();
+    });
+}
+
+std::optional<CaptureMode> StreamPlanner::Plan(const std::vector<Size>& outputs,
+                                               int32_t frame_rate) const {
     Size needed;
     for (const auto& output : outputs) {
         needed.width = std::max(needed.width, output.width);
@@ -120,9 +134,10 @@ std::optional<CaptureMode> StreamPlanner::Plan(const std::vector<Size>& outputs)
     }
 
     // Lower is better.
-    auto score = [](const CaptureMode& mode) {
-        const int64_t duration = std::max(mode.MinFrameDurationNs(), kPreferredFrameDurationNs);
-        return std::make_tuple(duration, mode.size.Area(), IsIspPixelFormat(mode.fourcc),
+    auto score = [&](const CaptureMode& mode) {
+        const int32_t rate = std::min(FrameRate(mode.MinFrameDurationNs()), frame_rate);
+        const auto missing = std::lround((1.0 - mode.field.Area()) * kFieldSteps);
+        return std::make_tuple(-rate, missing, mode.size.Area(), IsIspPixelFormat(mode.fourcc),
                                IsCompressedPixelFormat(mode.fourcc), mode.emulated, mode.fourcc);
     };
 

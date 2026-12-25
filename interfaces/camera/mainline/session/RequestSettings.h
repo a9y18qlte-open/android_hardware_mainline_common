@@ -75,7 +75,8 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
 
 // Maps a rectangle in active array coordinates to a capture frame of
 // `capture`, which covers the full active array.
-Rect ToCaptureCoordinates(const Rect& region, Size active_array, Size capture);
+Rect ToCaptureCoordinates(const Rect& region, Size active_array, Size capture,
+                          const FieldOfView& field = {});
 
 // Picks the frame interval (from `intervals`, shortest first) for a target
 // fps range: the fastest one within `max_fps`, or the slowest if all are

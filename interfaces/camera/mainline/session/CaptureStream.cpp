@@ -39,10 +39,17 @@ constexpr int kMaxStaleFrames = 30;
 // Shortest time to wait for a frame; some devices take a while to deliver the
 // first one after streaming starts.
 constexpr std::chrono::milliseconds kMinFrameTimeout{1500};
-// Lines of a frame sensors cannot expose for (22 for the IMX576).
+// Lines of a frame sensors cannot expose for, unless their controls say more
+// (22 for the IMX576, 64 in its fast modes).
 constexpr int32_t kExposureMarginLines = 32;
 
 constexpr uint32_t kCaptureBuffers = 6;
+// From this frame rate on, a delay may not cost a frame.
+constexpr double kFastFrameRate = 45.0;
+constexpr uint32_t kFastCaptureBuffers = 10;
+constexpr size_t kFastBacklog = 4;
+// Only every so many of those frames are measured.
+constexpr uint32_t kFastMeasureInterval = 2;
 
 // Frames a still capture is the average of, and how much longer that may take.
 constexpr int kBurstFrames = 4;
@@ -144,9 +151,17 @@ void CaptureStream::Discard() {
     prefetched_.reset();
 }
 
-void CaptureStream::Configure(const CapturePlan& preview, std::optional<CapturePlan> still) {
+bool CaptureStream::IsFast() const {
+    const int64_t interval_ns = interval_.ToNanoseconds();
+    return interval_ns > 0 && 1e9 / interval_ns > kFastFrameRate;
+}
+
+void CaptureStream::Configure(const CapturePlan& preview, std::optional<CapturePlan> still,
+                              std::optional<CapturePlan> fast) {
     Stop();
     preview_ = preview;
+    normal_ = preview;
+    fast_ = std::move(fast);
     still_ = std::move(still);
     mode_ = preview.mode;
     frame_size_ = mode_.size;
@@ -168,8 +183,8 @@ Size CaptureStream::ProcessedSize() const {
 
 Rect CaptureStream::MapRegionFor(const Rect& region, const std::optional<Rect>& roi,
                                  Size image) const {
-    if (!roi.has_value()) return ToCaptureCoordinates(region, active_array_, image);
-    const Rect raw = ToCaptureCoordinates(region, active_array_, frame_size_);
+    if (!roi.has_value()) return ToCaptureCoordinates(region, active_array_, image, mode_.field);
+    const Rect raw = ToCaptureCoordinates(region, active_array_, frame_size_, mode_.field);
     Rect mapped;
     mapped.x = std::clamp(raw.x - roi->x, 0, std::max(0, roi->width - 2));
     mapped.y = std::clamp(raw.y - roi->y, 0, std::max(0, roi->height - 2));
@@ -188,15 +203,20 @@ void CaptureStream::ConfigureHardwareIsp() {
         frame_size_.width > HardwareIsp::kMaxWidth) {
         return;
     }
-    const Size output = HardwareIsp::OutputSize(
-            {static_cast<int32_t>(SoftIsp::Scaled(frame_size_.width, preview_.scale)),
-             static_cast<int32_t>(SoftIsp::Scaled(frame_size_.height, preview_.scale))});
+    Size wanted = preview_.image;
+    if (wanted.Area() == 0) {
+        wanted = {static_cast<int32_t>(SoftIsp::Scaled(frame_size_.width, preview_.scale)),
+                  static_cast<int32_t>(SoftIsp::Scaled(frame_size_.height, preview_.scale))};
+    }
+    const Size output = HardwareIsp::OutputSize({std::min(wanted.width, frame_size_.width),
+                                                 std::min(wanted.height, frame_size_.height)});
     auto size = pipeline_->ConfigureIsp(output);
     if (!size.ok()) {
         LOG(WARNING) << "not using the hardware ISP: " << size.error().message();
         return;
     }
     hardware_isp_.emplace(pipeline_->isp_controls(), isp_.tuning());
+    low_bits_ = {};
     LOG(INFO) << pipeline_->isp_device()->Info().name << ": hardware ISP makes " << size->width
               << "x" << size->height << " images";
 }
@@ -210,11 +230,13 @@ void CaptureStream::DropHardwareIsp() {
 
 Result<void> CaptureStream::StartStreaming() {
     // Some sensors do not answer now and then right after power on.
-    const auto start = [](VideoDevice* device) {
-        auto started = device->StartStreaming(kCaptureBuffers);
+    const uint32_t buffers = IsFast() ? kFastCaptureBuffers : kCaptureBuffers;
+    const auto start = [&](VideoDevice* device) {
+        device->SetBacklog(IsFast() ? kFastBacklog : 0);
+        auto started = device->StartStreaming(buffers);
         if (!started.ok() && started.error().code().value() == ETIMEDOUT) {
             LOG(WARNING) << started.error().message() << ", trying again";
-            started = device->StartStreaming(kCaptureBuffers);
+            started = device->StartStreaming(buffers);
         }
         return started;
     };
@@ -232,7 +254,7 @@ Result<void> CaptureStream::StartStreaming() {
     if (!started.ok() && hardware_isp_.has_value() && started.error().code().value() != ENODEV) {
         LOG(WARNING) << "not using the hardware ISP: " << started.error().message();
         DropHardwareIsp();
-        started = device_->StartStreaming(kCaptureBuffers);
+        started = device_->StartStreaming(buffers);
     }
     return started;
 }
@@ -249,7 +271,7 @@ bool CaptureStream::ReadHardwareImage(int64_t frame_ns, I420Image* image) {
     const int64_t interval_ns = FrameNs();
     const auto timeout = std::max(std::chrono::milliseconds(100),
                                   std::chrono::milliseconds(2 * interval_ns / 1'000'000));
-    for (int attempt = 0; attempt < static_cast<int>(kCaptureBuffers); ++attempt) {
+    for (int attempt = 0; attempt < static_cast<int>(kFastCaptureBuffers); ++attempt) {
         auto frame = device->DequeueFrame(timeout);
         if (!frame.ok()) {
             LOG(WARNING) << frame.error().message();
@@ -282,6 +304,13 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     if (still) prefetched_.reset();
     prefetch_ = !still;
     const SoftIsp::Scale scale = isp_.scale();
+    if (!still) {
+        const auto reaches = [&](const CapturePlan& plan) {
+            const int64_t duration = plan.mode.MinFrameDurationNs();
+            return duration > 0 && 1e9 / duration + 0.5 >= settings.fps_range[1];
+        };
+        preview_ = fast_.has_value() && !reaches(normal_) ? *fast_ : normal_;
+    }
     CapturePlan plan = still && still_.has_value() ? *still_ : preview_;
     if (still && !raw && still_.has_value() && raw_ && device_->IsStreaming() &&
         mode_.size == preview_.mode.size && mode_.fourcc == preview_.mode.fourcc) {
@@ -309,6 +338,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
         if (!raw_) carried_exposure_.reset();
     }
     isp_.SetScale(raw_ ? plan.scale : SoftIsp::kFull);
+    if (raw_) isp_.SetField(mode_.field);
     if (isp_.scale() != scale) prefetched_.reset();
     still_quality_ = still && raw_ && settings.still_capture && isp_.scale() == SoftIsp::kFull;
     still_burst_ = still_quality_ && !raw && settings.ae_mode != ANDROID_CONTROL_AE_MODE_OFF;
@@ -358,6 +388,12 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
             if (auto blanking = sensor_->GetControl(V4L2_CID_VBLANK); blanking.has_value()) {
                 frame_lines_ = frame_size_.height + *blanking;
             }
+            exposure_margin_ = kExposureMarginLines;
+            const auto exposure = sensor_->GetControlRange(V4L2_CID_EXPOSURE);
+            if (exposure.has_value() && frame_lines_ > 0 &&
+                exposure->maximum > frame_lines_ / 2) {
+                exposure_margin_ = std::max(exposure_margin_, frame_lines_ - exposure->maximum);
+            }
         }
         if (raw_) {
             isp_3a_.Start();
@@ -385,10 +421,12 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     hardware_images_ = hardware_images;
 
     std::optional<Rect> new_roi;
-    if (raw_ && active_array_.width > 0 && active_array_.height > 0 &&
+    if (raw_ && !(IsFast() && hardware_images_) && active_array_.width > 0 &&
+        active_array_.height > 0 &&
         (settings.region.width < active_array_.width ||
          settings.region.height < active_array_.height)) {
-        const Rect raw_region = ToCaptureCoordinates(settings.region, active_array_, frame_size_);
+        const Rect raw_region =
+                ToCaptureCoordinates(settings.region, active_array_, frame_size_, mode_.field);
         const int32_t max_w = frame_size_.width & ~1;
         const int32_t max_h = frame_size_.height & ~1;
         if (max_w >= 4 && max_h >= 4) {
@@ -497,7 +535,7 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     if (const int64_t line_ns = LineNs(); line_ns > 0) {
         if (settings.fps_range[0] > 0) {
             const int64_t lines = 1'000'000'000LL / settings.fps_range[0] / line_ns;
-            longest = static_cast<int32_t>(lines) - kExposureMarginLines;
+            longest = static_cast<int32_t>(lines) - exposure_margin_;
         }
         if (settings.mains_hz > 0) {
             // Light brightens twice per period of the mains.
@@ -513,7 +551,8 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     isp_3a_.SetShortestFrame(extra_lines);
     isp_3a_.SetFlickerPeriod(flicker_period);
     if (settings.ae_region.has_value() && active_array_.width > 0 && active_array_.height > 0) {
-        const Rect& r = *settings.ae_region;
+        const Rect r = ToCaptureCoordinates(*settings.ae_region, active_array_, active_array_,
+                                            mode_.field);
         const double w = static_cast<double>(active_array_.width);
         const double h = static_cast<double>(active_array_.height);
         isp_3a_.SetMeteringRegion(Isp3A::MeteringRegion{
@@ -687,10 +726,17 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
 
         if (light.exposed) light.exposed();
 
+        // The hardware ISP's images do not need the raw frames.
+        const bool skip_measuring = IsFast() && hardware_images_ && !roi_.has_value() &&
+                                    image != nullptr && raw == nullptr && !light.exposed &&
+                                    !low_bits_.low_bits.empty() &&
+                                    frame->sequence % kFastMeasureInterval != 0;
         const bool focus =
-                af_.available() && af_frames_ && active_array_.width > 0 && !light.exposed;
+                !skip_measuring && af_.available() && af_frames_ && active_array_.width > 0 && !light.exposed;
         const Rect window =
-                focus ? ToCaptureCoordinates(af_region_, active_array_, ProcessedSize()) : Rect{};
+                focus ? ToCaptureCoordinates(af_region_, active_array_, ProcessedSize(),
+                                             mode_.field)
+                      : Rect{};
         bool measured = false;
         if (focus && raw_) {
             // From the raw frame: the lens moves on before the ISP runs.
@@ -732,6 +778,7 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         }
         const std::optional<Rect> roi = roi_;
         bool converted = false;
+        bool measured_frame = false;
         if (hardware_images_ && !roi.has_value() && image != nullptr) {
             converted = ReadHardwareImage(frame->timestamp_ns, image);
             hardware_failures_ = converted ? 0 : hardware_failures_ + 1;
@@ -740,11 +787,13 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                 hardware_images_ = false;
                 DropHardwareIsp();
             }
-            LowBitStats low_bits;
-            converted = converted &&
-                        isp_.Analyze(*format_, *frame, isp_3a_.params(), &low_bits);
+            if (!skip_measuring) {
+                converted = converted &&
+                            isp_.Analyze(*format_, *frame, isp_3a_.params(), &low_bits_);
+                measured_frame = converted;
+            }
             if (converted) {
-                hardware_isp_->CorrectShadows(low_bits, image);
+                hardware_isp_->CorrectShadows(low_bits_, image);
                 // Changes apply from the next frame on.
                 if (const IspParams* params =
                             hardware_isp_->ParamsAt(frame->timestamp_ns - FrameNs())) {
@@ -760,20 +809,23 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         if (image == nullptr) {
             SkipHardwareImages();
             converted = raw_ && isp_.Analyze(*format_, *frame, isp_3a_.params());
+            measured_frame = converted;
         } else if (still_quality_) {
             converted = isp_.Analyze(*format_, *frame, isp_3a_.params());
+            measured_frame = converted;
             given_back = converted && raw == nullptr && !light.exposed &&
                          frame->timestamp_ns > 0;
             converted = converted && ProcessStill(*frame, sensor, !given_back, image, raw);
         } else if (!converted) {
             converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image, roi)
                              : ConvertToI420(*format_, *frame, image);
+            measured_frame = raw_ && converted;
         }
         if (raw != nullptr && !(still_quality_ && image != nullptr)) {
             converted = converted && isp_.Unpack(*format_, *frame, raw);
         }
         std::optional<Measurement> measurement;
-        if (raw_ && converted) {
+        if (measured_frame) {
             if (sensor.exposure_lines.has_value()) {
                 const double exposure =
                         *sensor.exposure_lines * sensor.analogue_gain * Sensitivity();

@@ -29,11 +29,26 @@ struct Fraction {
     int64_t ToNanoseconds() const;
 };
 
+// The part of the sensor's full field of view that a frame shows, as fractions
+// of it.
+struct FieldOfView {
+    double x = 0.0;
+    double y = 0.0;
+    double width = 1.0;
+    double height = 1.0;
+
+    // All of it but for a few rows or columns.
+    bool IsFull() const { return width > 0.98 && height > 0.98; }
+    double Area() const { return width * height; }
+    bool operator==(const FieldOfView&) const = default;
+};
+
 struct FrameSize {
     uint32_t width = 0;
     uint32_t height = 0;
     // Supported frame intervals (1 / frame rate), shortest first.
     std::vector<Fraction> intervals;
+    FieldOfView field;
 
     uint64_t Area() const { return static_cast<uint64_t>(width) * height; }
 };

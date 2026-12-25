@@ -130,11 +130,61 @@ TEST(StreamPlannerTest, AddsExactFourThreeSizeForHighResSensor) {
     StreamPlanner exact({Format(V4L2_PIX_FMT_SGRBG10P, {Frame(3264, 2448, {{1, 30}})})});
     EXPECT_EQ(exact.MaxSize(), (Size{3264, 2448}));
     const int64_t max_area = Size{3264, 2448}.Area();
-    const int64_t largest_common = Size{1920, 1440}.Area();
+    const int64_t qhd_area = Size{2560, 1440}.Area();
     for (const auto& output : exact.OutputSizes()) {
-        EXPECT_FALSE(output.size.Area() < max_area && output.size.Area() > largest_common)
+        EXPECT_FALSE(output.size.Area() < max_area && output.size.Area() > qhd_area)
                 << output.size.width << "x" << output.size.height;
     }
+}
+
+// A phone sensor: slow modes with the full field of view, a 16:9 one at 60 fps
+// and slow motion modes.
+std::vector<FormatDescription> PhoneSensor() {
+    auto cropped = [](FrameSize size, FieldOfView field) {
+        size.field = field;
+        return size;
+    };
+    return {Format(V4L2_PIX_FMT_SRGGB10P,
+                   {Frame(5760, 4312, {{1, 30}}),
+                    cropped(Frame(2880, 2154, {{1, 30}}), {0, 0, 1, 0.999}),
+                    cropped(Frame(2880, 1620, {{1, 60}}), {0.003, 0.12, 0.997, 0.7514}),
+                    cropped(Frame(1920, 1080, {{1, 120}}), {0.17, 0.25, 0.667, 0.5}),
+                    cropped(Frame(1280, 720, {{1, 240}}), {0.28, 0.33, 0.444, 0.334})})};
+}
+
+TEST(StreamPlannerTest, FastModeOnlyWhenAsked) {
+    StreamPlanner planner(PhoneSensor());
+    auto mode = planner.Plan({{1920, 1080}});
+    ASSERT_TRUE(mode.has_value());
+    EXPECT_EQ(mode->size, (Size{2880, 2154}));
+
+    for (const Size size : {Size{1280, 720}, Size{1920, 1080}, Size{2560, 1440}}) {
+        mode = planner.Plan({size}, 60);
+        ASSERT_TRUE(mode.has_value());
+        EXPECT_EQ(mode->size, (Size{2880, 1620}));
+        EXPECT_DOUBLE_EQ(mode->field.height, 0.7514);
+    }
+    // Too large for that mode.
+    mode = planner.Plan({{2880, 2154}}, 60);
+    ASSERT_TRUE(mode.has_value());
+    EXPECT_EQ(mode->size, (Size{2880, 2154}));
+}
+
+TEST(StreamPlannerTest, SlowMotionModesAreNotOffered) {
+    StreamPlanner planner(PhoneSensor());
+    EXPECT_EQ(planner.FrameRates(), (std::vector<int32_t>{30, 60}));
+    EXPECT_TRUE(planner.HasFullField(30));
+    EXPECT_FALSE(planner.HasFullField(60));
+    for (const auto& output : planner.OutputSizes()) {
+        const bool fast = Size{2880, 1620}.Contains(output.size);
+        EXPECT_EQ(output.min_frame_duration_ns, fast ? 16'666'666 : 33'333'333)
+                << output.size.width << "x" << output.size.height;
+    }
+    EXPECT_TRUE(planner.IsOutputSize({2560, 1440}));
+
+    // Other formats need no processing on the way.
+    StreamPlanner webcam({Format(V4L2_PIX_FMT_MJPEG, {Frame(1280, 720, {{1, 120}})})});
+    EXPECT_EQ(webcam.FrameRates(), (std::vector<int32_t>{120}));
 }
 
 TEST(StreamPlannerTest, Empty) {

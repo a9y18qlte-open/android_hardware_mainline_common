@@ -26,6 +26,7 @@ class SessionLens {
     struct Plan {
         CapturePlan preview;
         std::optional<CapturePlan> still;
+        std::optional<CapturePlan> fast;
     };
 
     // Opens the capture device. `pipelines` finds a path through the media
@@ -39,7 +40,7 @@ class SessionLens {
 
     const CameraDescription& description() const { return *description_; }
     CaptureStream& stream() { return stream_; }
-    void Configure(const Plan& plan) { stream_.Configure(plan.preview, plan.still); }
+    void Configure(const Plan& plan) { stream_.Configure(plan.preview, plan.still, plan.fast); }
     // Another camera waits for the path.
     bool Wanted() const { return lease_ != nullptr && lease_->Wanted(); }
 

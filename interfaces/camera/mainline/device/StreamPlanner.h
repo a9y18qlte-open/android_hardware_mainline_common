@@ -37,6 +37,7 @@ struct CaptureMode {
     bool emulated = false;
     // Shortest first.
     std::vector<Fraction> intervals;
+    FieldOfView field = {};
 
     int64_t MinFrameDurationNs() const;
 };
@@ -54,6 +55,9 @@ struct OutputSize {
 // Every output is produced from a single capture stream by center cropping
 // to the output's aspect ratio and scaling down, so an output can be served
 // by any capture size that contains it.
+//
+// Raw Bayer modes that only run faster than 60 fps are left out: they show a
+// small part of the scene, or little detail, for the sake of the frame rate.
 class StreamPlanner {
   public:
     explicit StreamPlanner(const std::vector<FormatDescription>& formats);
@@ -66,16 +70,19 @@ class StreamPlanner {
     // Frame rates (frames per second) that some capture mode supports,
     // ascending.
     std::vector<int32_t> FrameRates() const;
+    // Whether a mode for that frame rate shows the full field of view.
+    bool HasFullField(int32_t frame_rate) const;
     // Whether any capture mode uses a raw Bayer format through the software ISP.
     bool HasIsp() const;
 
     // Picks the capture mode for a set of outputs, or nullopt when there is
     // none that contains all of them.
     //
-    // Preferred are, in order: 30 fps or more (up to 30 fps, a higher frame
-    // rate wins), the smallest size, an uncompressed format, a format not
-    // emulated by the driver.
-    std::optional<CaptureMode> Plan(const std::vector<Size>& outputs) const;
+    // Preferred are, in order: `frame_rate` or more (up to that, a higher one
+    // wins), the largest field of view, the smallest size, an uncompressed
+    // format, a format not emulated by the driver.
+    std::optional<CaptureMode> Plan(const std::vector<Size>& outputs,
+                                    int32_t frame_rate = 30) const;
 
     const std::vector<CaptureMode>& Modes() const { return modes_; }
 

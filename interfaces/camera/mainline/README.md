@@ -282,10 +282,19 @@ Everything is derived from what the capture node offers:
   switches the sensor to that mode.
 * A session has at most three processed (`PRIVATE` / `YUV_420_888`) streams and
   one `JPEG` stream, and a `RAW16` one if offered, all fed from one capture
-  mode. The mode is picked per session: the fastest up to 30 fps, then the smallest that contains every
-  stream, then uncompressed over MJPEG, then native over emulated formats.
+  mode. The mode is picked per session: the fastest up to 30 fps, then the one
+  that shows the most of the sensor's field of view (from the sensor's crop
+  selection), then the smallest that contains every stream, then uncompressed
+  over MJPEG, then native over emulated formats.
+* Requests for more than that mode's frame rate switch to one picked the same
+  way for the highest rate offered, e.g. a 16:9 mode of the sensor at 60 fps.
+  Regions, metering and lens shading follow the part of the scene it shows.
+  From 45 fps on, frames wait in more buffers instead of being dropped, only
+  every other one is measured (AE, AWB, AF), and
+  zoomed images are cut out of those of the hardware ISP. Raw Bayer modes that
+  only run faster than 60 fps are not used yet.
 * AE target fps ranges: a fixed range for every frame rate the device offers,
-  plus a variable one from 15 fps up.
+  plus a variable one from 15 fps up unless that would narrow the field of view.
 * Digital zoom up to 8x, center crop only.
 * Contrast detection autofocus (`AUTO`, `MACRO`, `CONTINUOUS_PICTURE`,
   `CONTINUOUS_VIDEO` and manual focus distance in `OFF`) when the sensor has
@@ -449,7 +458,8 @@ a driver with the controls of `linux/qcom-camss-isp.h`, the sensor's frames go
 two ways: raw to the usual video node, and through the VFE, which scales them
 and writes NV12 to a video node of its own. The raw frames still give the
 timestamps, statistics (AE, AWB) and focus measure; the VFE's images replace
-those of the software ISP in the preview mode. The software ISP keeps making
+those of the software ISP in the preview mode, in a size (from half the capture
+size up) that every output can be cut out of without enlarging it. The software ISP keeps making
 still captures, zoomed images cut out of the sensor's full resolution, and
 any image the VFE misses. When the VFE can not be set up or stops delivering,
 the software ISP takes over.
