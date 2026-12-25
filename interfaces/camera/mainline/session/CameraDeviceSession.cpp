@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 
 #include <aidl/android/hardware/graphics/common/BufferUsage.h>
 #include <android-base/logging.h>
@@ -233,12 +235,14 @@ bool CameraDeviceSession::IsClosed() {
     std::vector<Size> sizes;
     std::vector<Size> preview_sizes;
     for (const auto& stream : config.streams) {
+        // Raw frames are not scaled.
+        if (stream.format == PixelFormat::RAW16) continue;
         sizes.push_back({stream.width, stream.height});
         if (stream.format != PixelFormat::BLOB) preview_sizes.push_back(sizes.back());
     }
     const CapturePlan still = MakePlan(*mode, sizes);
     CapturePlan preview = still;
-    if (!preview_sizes.empty() && preview_sizes.size() < sizes.size()) {
+    if (!preview_sizes.empty() && preview_sizes.size() < config.streams.size()) {
         const auto preview_mode = description_->planner().Plan(preview_sizes);
         preview = MakePlan(preview_mode.value_or(*mode), preview_sizes);
     }
@@ -514,15 +518,21 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
                             std::chrono::steady_clock::now().time_since_epoch())
                             .count());
     LightFlash(flash.lit);
+    const auto outputs = [&](PixelFormat format) {
+        return std::count_if(
+                request.outputs.begin(), request.outputs.end(),
+                [&](const OutputBuffer& output) { return output.stream.format == format; });
+    };
+    const bool raw = outputs(PixelFormat::RAW16) > 0;
+    const bool raw_only =
+            outputs(PixelFormat::RAW16) == static_cast<ptrdiff_t>(request.outputs.size());
     const ::android::base::Result<int64_t> captured = [&]() -> ::android::base::Result<int64_t> {
-        const bool still = std::any_of(request.outputs.begin(), request.outputs.end(),
-                                       [](const OutputBuffer& output) {
-                                           return output.stream.format == PixelFormat::BLOB;
-                                       });
-        if (auto prepared = capture_.Prepare(parsed, still); !prepared.ok()) {
+        const bool still = raw || outputs(PixelFormat::BLOB) > 0;
+        if (auto prepared = capture_.Prepare(parsed, still, raw); !prepared.ok()) {
             return prepared.error();
         }
-        return capture_.Capture(&frame_, flash.not_before_ns);
+        return capture_.Capture(raw_only ? nullptr : &frame_, flash.not_before_ns,
+                                raw ? &raw_frame_ : nullptr);
     }();
     if (flash.lit && !flash.keep_lit) {
         // Fired for this frame only.
@@ -544,7 +554,9 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         return;
     }
     const int64_t timestamp = *captured;
-    if (flash_control_.WantsBrightness(parsed)) flash_control_.SetBrightness(MeanLuma(frame_));
+    if (!raw_only && flash_control_.WantsBrightness(parsed)) {
+        flash_control_.SetBrightness(MeanLuma(frame_));
+    }
 
     NotifyMsg shutter;
     shutter.set<NotifyMsg::Tag::shutter>(ShutterMsg{.frameNumber = request.frame_number,
@@ -553,7 +565,13 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     Notify({shutter});
 
     // Camera privacy: every output of the request is black.
-    if (parsed.black) FillBlack(&frame_);
+    if (parsed.black) {
+        if (!raw_only) FillBlack(&frame_);
+        if (raw) {
+            std::fill(raw_frame_.samples.begin(), raw_frame_.samples.end(),
+                      static_cast<uint16_t>(description_->raw_output()->black_level));
+        }
+    }
 
     Metadata metadata = BuildResult(*request.settings, parsed, timestamp, pipeline_depth);
     metadata.SetU8(ANDROID_CONTROL_AE_STATE, flash.ae_state);
@@ -580,6 +598,7 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
             metadata.SetI32(ANDROID_SENSOR_SENSITIVITY, iso);
         }
     }
+    if (description_->raw_output().has_value()) AddRawMetadata(capture_.exposure(), &metadata);
     if (description_->has_lens()) {
         const FocusState& af = capture_.focus();
         metadata.SetU8(ANDROID_CONTROL_AF_STATE, af.state);
@@ -588,7 +607,7 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         metadata.SetFloat(ANDROID_LENS_FOCUS_DISTANCE, af.distance);
     }
 
-    const Rect region = capture_.MapRegion(parsed.region);
+    const Rect region = raw_only ? Rect{} : capture_.MapRegion(parsed.region);
     CaptureResult result;
     result.frameNumber = request.frame_number;
     result.inputBuffer.streamId = -1;
@@ -608,6 +627,34 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     if (!errors.empty()) Notify(errors);
 
     SendResult(std::move(result), &metadata);
+}
+
+void CameraDeviceSession::AddRawMetadata(const ExposureState& exposure, Metadata* metadata) const {
+    const auto& raw = *description_->raw_output();
+    // The raw colour of what white balance takes for neutral.
+    const auto neutral = [](double gain) {
+        return camera_metadata_rational_t{
+                static_cast<int32_t>(std::lround(10'000 / std::max(gain, 0.01))), 10'000};
+    };
+    metadata->Set(ANDROID_SENSOR_NEUTRAL_COLOR_POINT,
+                  std::vector<camera_metadata_rational_t>{neutral(exposure.red_gain),
+                                                          {10'000, 10'000},
+                                                          neutral(exposure.blue_gain)});
+    metadata->SetFloat(ANDROID_SENSOR_GREEN_SPLIT, 1.0f);
+    const double gain = std::max(exposure.analogue_gain, 1.0);
+    // Rounding to whole numbers adds a twelfth of one.
+    const double range = (1 << raw.format.bits) - 1 - raw.black_level;
+    const double read = raw.noise.read * gain * gain + 1.0 / (12.0 * range * range);
+    std::vector<double> noise;
+    for (int channel = 0; channel < 4; ++channel) {
+        noise.insert(noise.end(), {raw.noise.shot * gain, read});
+    }
+    metadata->Set(ANDROID_SENSOR_NOISE_PROFILE, noise);
+    if (!raw.shading_map.empty() &&
+        metadata->GetU8(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE) ==
+                ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON) {
+        metadata->Set(ANDROID_STATISTICS_LENS_SHADING_MAP, raw.shading_map);
+    }
 }
 
 void CameraDeviceSession::LightFlash(bool lit) {
@@ -654,6 +701,18 @@ bool CameraDeviceSession::WriteOutput(OutputBuffer& output, const I420Image& ima
             }
             break;
         }
+        case PixelFormat::RAW16:
+            if (raw_frame_.size != size) break;
+            if (auto destination = buffers_->Lock(output.handle, size)) {
+                for (int32_t y = 0; y < size.height; ++y) {
+                    memcpy(destination->data + static_cast<ptrdiff_t>(y) * destination->stride_bytes,
+                           raw_frame_.samples.data() + static_cast<size_t>(y) * size.width,
+                           static_cast<size_t>(size.width) * sizeof(uint16_t));
+                }
+                buffers_->Unlock(output.handle);
+                ok = true;
+            }
+            break;
         default:
             LOG(ERROR) << name_ << ": stream " << output.stream_id << ": unsupported format "
                        << toString(output.stream.format);

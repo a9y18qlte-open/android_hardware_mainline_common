@@ -1047,6 +1047,26 @@ bool SoftIsp::Analyze(const CaptureFormat& format, const CapturedFrame& frame,
     return true;
 }
 
+bool SoftIsp::Unpack(const CaptureFormat& format, const CapturedFrame& frame, RawImage* out) {
+    const auto layout = GetLayout(format, frame);
+    if (!layout.has_value()) return false;
+
+    if (pool_ == nullptr) pool_ = std::make_unique<ThreadPool>();
+    out->size = {static_cast<int32_t>(layout->width), static_cast<int32_t>(layout->height)};
+    out->samples.resize(static_cast<size_t>(layout->width) * layout->height);
+    constexpr uint32_t kTasks = 4;
+    pool_->Run(kTasks, [&](int task) {
+        for (uint32_t y = task * layout->height / kTasks; y < (task + 1) * layout->height / kTasks;
+             ++y) {
+            UnpackBayerRow(layout->bayer,
+                           frame.planes[0].data + static_cast<size_t>(y) * layout->stride,
+                           layout->width,
+                           out->samples.data() + static_cast<size_t>(y) * layout->width);
+        }
+    });
+    return true;
+}
+
 bool SoftIsp::Process(const CaptureFormat& format, const CapturedFrame& frame,
                       const IspParams& params, I420Image* out, std::optional<Rect> roi) {
     stats_ = {};

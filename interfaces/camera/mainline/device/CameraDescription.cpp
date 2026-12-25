@@ -23,6 +23,7 @@
 
 #include "isp/Autofocus.h"
 #include "isp/IspTuning.h"
+#include "isp/RawColor.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -58,6 +59,9 @@ constexpr int32_t kMinRangeFrameRate = 15;
 // Longest manual exposure. The capture hardware has to see a frame start at
 // least every 500 ms.
 constexpr int64_t kMaxExposureNs = 400'000'000;
+
+// Switching the sensor to the raw mode and back interrupts the other streams.
+constexpr int64_t kRawStallNs = 300'000'000;
 
 constexpr int32_t kThumbnailSizes[] = {0,   0,   176, 144, 240, 144, 256,
                                        144, 240, 160, 256, 154, 240, 180};
@@ -302,11 +306,14 @@ void CameraDescription::BuildCharacteristics() {
     }
 
     // android.request
-    m.Set(ANDROID_REQUEST_AVAILABLE_CAPABILITIES,
-          std::vector<uint8_t>{ANDROID_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE});
+    if (tuning.has_value()) BuildRawOutput(*tuning);
+    std::vector<uint8_t> capabilities = {ANDROID_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE};
+    if (raw_output_.has_value()) capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_RAW);
+    m.Set(ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
     m.SetI32(ANDROID_REQUEST_MAX_NUM_INPUT_STREAMS, 0);
     m.Set(ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS,
-          std::vector<int32_t>{0, kMaxProcessedStreams, kMaxStallingStreams});
+          std::vector<int32_t>{raw_output_.has_value() ? kMaxRawStreams : 0, kMaxProcessedStreams,
+                               kMaxStallingStreams});
     m.SetI32(ANDROID_REQUEST_PARTIAL_RESULT_COUNT, 1);
     m.SetU8(ANDROID_REQUEST_PIPELINE_MAX_DEPTH, kPipelineMaxDepth);
     std::vector<int32_t> request_keys = kRequestKeys;
@@ -327,6 +334,14 @@ void CameraDescription::BuildCharacteristics() {
     result_keys.insert(result_keys.end(), kResultOnlyKeys.begin(), kResultOnlyKeys.end());
     if (has_isp()) {
         result_keys.push_back(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE);
+    }
+    if (raw_output_.has_value()) {
+        result_keys.insert(result_keys.end(),
+                           {ANDROID_SENSOR_GREEN_SPLIT, ANDROID_SENSOR_NEUTRAL_COLOR_POINT,
+                            ANDROID_SENSOR_NOISE_PROFILE});
+        if (!raw_output_->shading_map.empty()) {
+            result_keys.push_back(ANDROID_STATISTICS_LENS_SHADING_MAP);
+        }
     }
     m.Set(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, result_keys);
 
@@ -352,6 +367,18 @@ void CameraDescription::BuildCharacteristics() {
             stall_durations.insert(stall_durations.end(),
                                    {f, output.size.width, output.size.height, stall});
         }
+    }
+    if (raw_output_.has_value()) {
+        const auto f = static_cast<int32_t>(PixelFormat::RAW16);
+        const Size& size = raw_output_->size;
+        const auto output = std::find_if(planner_.Modes().begin(), planner_.Modes().end(),
+                                         [&](const CaptureMode& mode) { return mode.size == size; });
+        configurations.insert(configurations.end(),
+                              {f, size.width, size.height,
+                               ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT});
+        min_durations.insert(min_durations.end(),
+                             {f, size.width, size.height, output->MinFrameDurationNs()});
+        stall_durations.insert(stall_durations.end(), {f, size.width, size.height, kRawStallNs});
     }
     m.Set(ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS, configurations);
     m.Set(ANDROID_SCALER_AVAILABLE_MIN_FRAME_DURATIONS, min_durations);
@@ -388,7 +415,10 @@ void CameraDescription::BuildCharacteristics() {
     m.Set(ANDROID_STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES,
           std::vector<uint8_t>{ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF});
     m.Set(ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,
-          std::vector<uint8_t>{ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
+          raw_output_.has_value() && !raw_output_->shading_map.empty()
+                  ? std::vector<uint8_t>{ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF,
+                                         ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON}
+                  : std::vector<uint8_t>{ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
     m.SetI32(ANDROID_STATISTICS_INFO_MAX_FACE_COUNT, 0);
 
     // android.sync
@@ -402,6 +432,50 @@ void CameraDescription::BuildCharacteristics() {
     LOG(INFO) << candidate_.key << ": " << planner_.OutputSizes().size()
               << " output size(s), largest " << array.width << "x" << array.height << ", "
               << fps_ranges_.size() << " fps range(s)";
+}
+
+void CameraDescription::BuildRawOutput(const IspTuning& tuning) {
+    const Size size = planner_.MaxSize();
+    std::optional<BayerFormat> format;
+    for (const auto& mode : planner_.Modes()) {
+        if (mode.size != size) continue;
+        // Any other format could be captured in place of the raw one.
+        format = GetBayerFormat(mode.fourcc);
+        if (!format.has_value()) return;
+    }
+    const auto color = BuildRawColor(tuning);
+    const auto black_level = candidate_.properties.black_level.has_value()
+                                     ? candidate_.properties.black_level
+                                     : tuning.black_level;
+    if (!format.has_value() || !color.has_value() || !black_level.has_value() ||
+        size.width % 2 != 0 || size.height % 2 != 0) {
+        return;
+    }
+    raw_output_ = RawOutput{.size = size,
+                            .format = *format,
+                            .black_level = *black_level,
+                            .noise = tuning.noise};
+
+    const auto rationals = [](const std::array<double, 9>& matrix) {
+        std::vector<camera_metadata_rational_t> values;
+        for (const double value : matrix) {
+            values.push_back({static_cast<int32_t>(std::lround(value * 10'000)), 10'000});
+        }
+        return values;
+    };
+    Metadata& m = characteristics_;
+    m.SetU8(ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT, ColorFilterArrangement(*format));
+    m.SetI32(ANDROID_SENSOR_INFO_WHITE_LEVEL, (1 << format->bits) - 1);
+    m.Set(ANDROID_SENSOR_BLACK_LEVEL_PATTERN, std::vector<int32_t>(4, *black_level));
+    m.SetU8(ANDROID_SENSOR_REFERENCE_ILLUMINANT1, ANDROID_SENSOR_REFERENCE_ILLUMINANT1_D65);
+    m.Set(ANDROID_SENSOR_CALIBRATION_TRANSFORM1, rationals({1, 0, 0, 0, 1, 0, 0, 0, 1}));
+    m.Set(ANDROID_SENSOR_COLOR_TRANSFORM1, rationals(color->color_transform));
+    m.Set(ANDROID_SENSOR_FORWARD_MATRIX1, rationals(color->forward_matrix));
+    if (tuning.lens_shading.has_value()) {
+        raw_output_->shading_map = LensShadingMap(*tuning.lens_shading, *format);
+        m.Set(ANDROID_LENS_INFO_SHADING_MAP_SIZE,
+              std::vector<int32_t>{tuning.lens_shading->columns, tuning.lens_shading->rows});
+    }
 }
 
 std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamConfiguration& config,
@@ -423,6 +497,7 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
         return std::nullopt;
     }
 
+    int raw = 0;
     int processed = 0;
     int stalling = 0;
     std::vector<Size> sizes;
@@ -489,6 +564,15 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
                 }
                 ++processed;
                 break;
+            case PixelFormat::RAW16:
+                if (!raw_output_.has_value() ||
+                    raw_output_->size != Size{stream.width, stream.height}) {
+                    *why = what + ": unsupported raw output";
+                    return std::nullopt;
+                }
+                ++raw;
+                sizes.push_back(raw_output_->size);
+                continue;
             default:
                 *why = what + ": unsupported format";
                 return std::nullopt;
@@ -501,8 +585,10 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
         }
         sizes.push_back(size);
     }
-    if (processed > kMaxProcessedStreams || stalling > kMaxStallingStreams) {
-        *why = StringPrintf("too many streams: %d processed, %d stalling", processed, stalling);
+    if (raw > kMaxRawStreams || processed > kMaxProcessedStreams ||
+        stalling > kMaxStallingStreams) {
+        *why = StringPrintf("too many streams: %d raw, %d processed, %d stalling", raw, processed,
+                            stalling);
         return std::nullopt;
     }
 

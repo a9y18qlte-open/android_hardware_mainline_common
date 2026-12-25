@@ -54,6 +54,12 @@ class I420Image {
     std::vector<uint8_t> data_;
 };
 
+// The samples of a raw Bayer frame, without padding.
+struct RawImage {
+    Size size;
+    std::vector<uint16_t> samples;
+};
+
 // Where to write a YUV 4:2:0 output: planar or semi-planar (either chroma
 // order), as described by an android_ycbcr of a locked graphic buffer.
 struct YuvDestination {

@@ -216,9 +216,14 @@ Everything is derived from what the capture node offers:
   shortest frame duration of the capture modes that contain it. An output is
   produced by center cropping a capture frame to its aspect ratio and scaling
   it down.
+* Raw Bayer sensors with a tuning file that has a black level, a colour matrix
+  and white points also offer `RAW16` output in their largest mode, with what
+  `DngCreator` needs: colour matrices for daylight, neutral point, noise
+  profile (`noise`, nominal by default) and lens shading map. Capturing it
+  switches the sensor to that mode.
 * A session has at most three processed (`PRIVATE` / `YUV_420_888`) streams and
-  one `JPEG` stream, all fed from one capture mode. The mode is picked per
-  session: the fastest up to 30 fps, then the smallest that contains every
+  one `JPEG` stream, and a `RAW16` one if offered, all fed from one capture
+  mode. The mode is picked per session: the fastest up to 30 fps, then the smallest that contains every
   stream, then uncompressed over MJPEG, then native over emulated formats.
 * AE target fps ranges: a fixed range for every frame rate the device offers,
   plus a variable one from 15 fps up.

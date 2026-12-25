@@ -15,14 +15,17 @@
 #include <system/camera_metadata.h>
 
 #include "device/StreamPlanner.h"
+#include "isp/BayerFormat.h"
+#include "isp/IspTuning.h"
 #include "provider/Discovery.h"
 #include "utils/Metadata.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
 // Maximum number of output streams per session, by kind
-// (ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS): no RAW, three processed (YUV /
-// PRIVATE) and one stalling (JPEG).
+// (ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS): one RAW (when the camera has raw
+// output), three processed (YUV / PRIVATE) and one stalling (JPEG).
+constexpr int kMaxRawStreams = 1;
 constexpr int kMaxProcessedStreams = 3;
 constexpr int kMaxStallingStreams = 1;
 
@@ -64,6 +67,16 @@ class CameraDescription {
     bool has_manual_exposure() const {
         return exposure_time_range_.has_value() && sensitivity_range_.has_value();
     }
+    // RAW16 output: the frames of the largest raw Bayer mode.
+    struct RawOutput {
+        Size size;
+        BayerFormat format;
+        int32_t black_level = 0;
+        NoiseModel noise;
+        // ANDROID_STATISTICS_LENS_SHADING_MAP, empty if unknown.
+        std::vector<float> shading_map;
+    };
+    const std::optional<RawOutput>& raw_output() const { return raw_output_; }
     // The full field of view: ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE.
     Size active_array() const { return planner_.MaxSize(); }
     float max_zoom() const { return max_zoom_; }
@@ -89,6 +102,8 @@ class CameraDescription {
   private:
     CameraDescription(const CameraCandidate& candidate, int32_t flash_levels);
     void BuildCharacteristics();
+    // The characteristics of the RAW output, if there can be one.
+    void BuildRawOutput(const IspTuning& tuning);
 
     CameraCandidate candidate_;
     const int32_t flash_levels_;
@@ -104,6 +119,7 @@ class CameraDescription {
     int32_t jpeg_max_size_ = 0;
     float focal_length_ = 0.0f;
     float aperture_ = 0.0f;
+    std::optional<RawOutput> raw_output_;
     Metadata characteristics_;
 };
 

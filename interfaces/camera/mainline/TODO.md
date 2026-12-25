@@ -89,7 +89,8 @@ Larger features, deferred on purpose:
 8. Zero-copy capture (DMABUF) instead of MMAP buffers and CPU copies.
 9. FFmpeg for H.264 UVC cameras. Opt-in (it only builds for ARM64); ask the
    maintainer before adding it. libyuv / libjpeg-turbo handle MJPEG.
-10. RAW stream output (`RAW_SENSOR`) for raw sensors.
+10. Binned `RAW16` output, with the full size as the maximum resolution pixel
+    mode.
 11. Concurrent camera combinations (`getConcurrentCameraIds()` claims none).
 12. Manual sensor controls, only if aiming above hardware level `LIMITED`.
 

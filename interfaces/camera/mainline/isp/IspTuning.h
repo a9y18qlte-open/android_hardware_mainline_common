@@ -68,6 +68,13 @@ struct LensOptics {
     float horizontal_fov = 0.0f;
 };
 
+// Noise of the raw samples, as the variance of a sample x (0-1, black level
+// removed): shot * gain * x + read * gain^2, with the gain of the sensor.
+struct NoiseModel {
+    double shot = 1.7e-4;
+    double read = 1e-7;
+};
+
 // Tuning of the software ISP for one camera module. Everything is optional;
 // unset values keep the generic behaviour.
 struct IspTuning {
@@ -103,6 +110,7 @@ struct IspTuning {
     // Gray under the usual light sources, by increasing R/G (from daylight
     // to incandescent): where white balance looks for neutral areas.
     std::vector<WhitePoint> white_locus;
+    NoiseModel noise;
 
     // Sensitivity of the mode of that size, 1 when not listed.
     double Sensitivity(int32_t width, int32_t height) const;
@@ -121,6 +129,7 @@ struct IspTuning {
 //   af_range <infinity> <macro>   (lens positions)
 //   af_settle <milliseconds>
 //   lens <focal_mm> <aperture> <hfov_deg>
+//   noise <shot> <read>
 //   awb_locus <r/g> <b/g> [<r/g> <b/g>...]   (gray under 2+ light sources)
 // Unknown keys and malformed lines are logged and skipped.
 std::optional<IspTuning> LoadIspTuning(const std::string& path);

@@ -127,6 +127,8 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     void LightFlash(bool lit);
     // Returns all buffers of a request with an error.
     void Fail(PendingRequest& request, device::ErrorCode code);
+    // Adds what raw converters need to know about a frame to its result.
+    void AddRawMetadata(const ExposureState& exposure, Metadata* metadata) const;
     // Writes one output; false if the buffer has to be returned with an error.
     bool WriteOutput(OutputBuffer& output, const I420Image& image, const Rect& region,
                      const Metadata& settings);
@@ -162,6 +164,7 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     CaptureStream capture_;
     I420Image frame_;
     I420Image scratch_;
+    RawImage raw_frame_;
     JpegContext jpeg_context_;
     JpegWorkspace jpeg_workspace_;
     bool device_lost_ = false;

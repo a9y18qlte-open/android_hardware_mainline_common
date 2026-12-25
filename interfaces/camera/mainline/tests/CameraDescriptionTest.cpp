@@ -329,6 +329,50 @@ TEST(CameraDescriptionTest, IspAwbPresets) {
                                     ANDROID_CONTROL_AWB_MODE_SHADE}));
 }
 
+TEST(CameraDescriptionTest, RawOutput) {
+    auto plain = CameraDescription::Create(IspCamera());
+    ASSERT_NE(plain, nullptr);
+    EXPECT_FALSE(plain->raw_output().has_value());
+
+    const std::string path = "/tmp/camera_description_raw_test.tuning";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << "black_level 64\nccm 1.5 -0.5 0 0 1 0 0 -0.5 1.5\n"
+            << "awb_locus 0.4703 0.572 1.2057 0.2243\n"
+            << "lsc_grid 2 2\nlsc_r 1 2 1 2\nlsc_gr 1 2 1 2\nlsc_gb 1 2 1 2\nlsc_b 1 2 1 2\n";
+    }
+    CameraCandidate candidate = IspCamera();
+    candidate.properties.tuning = path;
+    auto isp = CameraDescription::Create(candidate);
+    std::remove(path.c_str());
+    ASSERT_NE(isp, nullptr);
+    ASSERT_TRUE(isp->raw_output().has_value());
+    EXPECT_EQ(isp->raw_output()->size, (Size{2880, 2154}));
+    const Metadata& m = isp->characteristics();
+    EXPECT_EQ(U8s(m, ANDROID_REQUEST_AVAILABLE_CAPABILITIES),
+              (std::vector<uint8_t>{ANDROID_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE,
+                                    ANDROID_REQUEST_AVAILABLE_CAPABILITIES_RAW}));
+    EXPECT_EQ(m.GetI32(ANDROID_SENSOR_INFO_WHITE_LEVEL), 1023);
+    EXPECT_EQ(m.GetI32s(ANDROID_SENSOR_BLACK_LEVEL_PATTERN), std::vector<int32_t>(4, 64));
+    EXPECT_EQ(m.GetU8(ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT),
+              ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG);
+    EXPECT_EQ(m.GetI32s(ANDROID_LENS_INFO_SHADING_MAP_SIZE), (std::vector<int32_t>{2, 2}));
+    EXPECT_EQ(m.GetI32s(ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS),
+              (std::vector<int32_t>{1, kMaxProcessedStreams, kMaxStallingStreams}));
+
+    std::string why;
+    EXPECT_TRUE(isp->PlanStreams(Config({MakeStream(0, 2880, 2154, PixelFormat::RAW16),
+                                         MakeStream(1, 640, 480, PixelFormat::YCBCR_420_888)}),
+                                 &why)
+                        .has_value())
+            << why;
+    EXPECT_FALSE(isp->PlanStreams(Config({MakeStream(0, 640, 480, PixelFormat::RAW16)}), &why)
+                         .has_value());
+    EXPECT_FALSE(plain->PlanStreams(Config({MakeStream(0, 2880, 2154, PixelFormat::RAW16)}), &why)
+                         .has_value());
+}
+
 TEST(CameraDescriptionTest, IspManualExposure) {
     CameraCandidate candidate = IspCamera();
     candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{

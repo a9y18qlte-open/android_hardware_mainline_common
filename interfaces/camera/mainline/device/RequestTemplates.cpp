@@ -126,7 +126,13 @@ std::optional<Metadata> BuildRequestTemplate(const CameraDescription& descriptio
 
     m.SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE, ANDROID_STATISTICS_FACE_DETECT_MODE_OFF);
     m.SetU8(ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE, ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF);
-    m.SetU8(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE, ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF);
+    // Raw converters need it.
+    const bool shading_map = type == RequestTemplate::STILL_CAPTURE &&
+                             description.raw_output().has_value() &&
+                             !description.raw_output()->shading_map.empty();
+    m.SetU8(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,
+            shading_map ? ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON
+                        : ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF);
     return m;
 }
 

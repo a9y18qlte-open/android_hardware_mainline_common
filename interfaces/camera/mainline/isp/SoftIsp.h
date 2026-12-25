@@ -127,6 +127,10 @@ class SoftIsp {
     bool Analyze(const CaptureFormat& format, const CapturedFrame& frame, const IspParams& params,
                  LowBitStats* low_bits = nullptr);
 
+    // Copies the samples of a frame into `out`, one per 16 bit word. False if
+    // the frame is unusable.
+    bool Unpack(const CaptureFormat& format, const CapturedFrame& frame, RawImage* out);
+
     // FocusMeasure() of `window` (in pixels of the output) of the image
     // Process() would make, estimated from the frame's samples without
     // processing it. Nullopt at full resolution or when the frame is

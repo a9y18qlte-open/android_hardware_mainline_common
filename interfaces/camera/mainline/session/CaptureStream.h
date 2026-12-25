@@ -45,6 +45,11 @@ struct ExposureState {
     std::optional<int32_t> sensitivity;
     int32_t post_raw_sensitivity_boost = 100;
     bool low_light_boost_active = false;
+    // Of the sensor.
+    double analogue_gain = 1.0;
+    // White balance gains, relative to green.
+    double red_gain = 1.0;
+    double blue_gain = 1.0;
 };
 
 // The capture device of a session: streams in the capture mode of the
@@ -73,8 +78,9 @@ class CaptureStream {
     // exposure carries over a mode change, scaled by the modes' sensitivity.
     // Still captures stay in the preview mode (at full resolution) when it
     // is too dark for the still mode, i.e. it would need more than the
-    // maximum digital gain.
-    ::android::base::Result<void> Prepare(const RequestSettings& settings, bool still = false);
+    // maximum digital gain, unless `raw` asks for the frame itself.
+    ::android::base::Result<void> Prepare(const RequestSettings& settings, bool still = false,
+                                          bool raw = false);
 
     // Waits for the next usable frame and converts it into `image`. Returns
     // its CLOCK_BOOTTIME timestamp. Frames the driver flags as corrupt or
@@ -82,7 +88,10 @@ class CaptureStream {
     // `not_before_ns` (CLOCK_MONOTONIC, e.g. before the flash came on).
     // ENODEV means the device is gone. While the session handles a frame, the
     // next one is converted in the background.
-    ::android::base::Result<int64_t> Capture(I420Image* image, int64_t not_before_ns = 0);
+    // When `raw` is set, it gets the samples of the frame. `image` may be null
+    // then.
+    ::android::base::Result<int64_t> Capture(I420Image* image, int64_t not_before_ns = 0,
+                                             RawImage* raw = nullptr);
 
     void Stop();
     void ParkLens() { af_.Park(); }
@@ -105,7 +114,8 @@ class CaptureStream {
         Size size;
     };
 
-    ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns);
+    ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns,
+                                                RawImage* raw = nullptr);
     Rect MapRegionFor(const Rect& region, const std::optional<Rect>& roi, Size image) const;
     // Size of the images of the software ISP, or of the frames of a mode that
     // needs none.

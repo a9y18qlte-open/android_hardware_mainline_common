@@ -256,13 +256,13 @@ bool CaptureStream::ReadHardwareImage(int64_t frame_ns, I420Image* image) {
     return false;
 }
 
-Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still) {
+Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still, bool raw) {
     Settle();
     if (still) prefetched_.reset();
     prefetch_ = !still;
     const SoftIsp::Scale scale = isp_.scale();
     CapturePlan plan = still && still_.has_value() ? *still_ : preview_;
-    if (still && still_.has_value() && raw_ && device_->IsStreaming() &&
+    if (still && !raw && still_.has_value() && raw_ && device_->IsStreaming() &&
         mode_.size == preview_.mode.size && mode_.fourcc == preview_.mode.fourcc) {
         // Too dark for the still mode: AE already uses digital gain, which
         // the still mode would need more of than there is.
@@ -487,7 +487,7 @@ std::optional<int64_t> CaptureStream::WindowExposed(int64_t frame_ns,
 }
 
 Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
-                                                        int64_t not_before_ns) {
+                                                        int64_t not_before_ns, RawImage* raw) {
     if (!format_.has_value() || !device_->IsStreaming()) {
         return Error(EINVAL) << device_->Info().name << ": not streaming";
     }
@@ -548,10 +548,13 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                     static_cast<int32_t>(std::lround(100.0 * isp_3a_.params().digital_gain)), 100,
                     800);
             exposure.low_light_boost_active = isp_3a_.low_light_boost_active();
+            exposure.analogue_gain = isp_3a_.params().analogue_gain;
+            exposure.red_gain = isp_3a_.params().red_gain;
+            exposure.blue_gain = isp_3a_.params().blue_gain;
         }
         const std::optional<Rect> roi = roi_;
         bool converted = false;
-        if (hardware_images_ && !roi.has_value()) {
+        if (hardware_images_ && !roi.has_value() && image != nullptr) {
             converted = ReadHardwareImage(frame->timestamp_ns, image);
             hardware_failures_ = converted ? 0 : hardware_failures_ + 1;
             if (hardware_failures_ >= kMaxHardwareFailures) {
@@ -564,13 +567,16 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                         isp_.Analyze(*format_, *frame, isp_3a_.params(), &low_bits);
             if (converted) hardware_isp_->CorrectShadows(low_bits, image);
         }
-        if (!converted) {
+        if (image == nullptr) {
+            converted = raw_ && isp_.Analyze(*format_, *frame, isp_3a_.params());
+        } else if (!converted) {
             converted = raw_ ? isp_.Process(*format_, *frame, isp_3a_.params(), image, roi)
                              : ConvertToI420(*format_, *frame, image);
         }
+        if (raw != nullptr) converted = converted && isp_.Unpack(*format_, *frame, raw);
         if (raw_ && converted) isp_3a_.Update(isp_.stats());
         if (hardware_isp_.has_value()) hardware_isp_->Apply(isp_3a_.params());
-        if (converted && focus && !measured) {
+        if (converted && focus && !measured && image != nullptr) {
             af_.Update(FocusMeasure(*image, MapRegionFor(af_region_, roi, image->size())),
                        frame->timestamp_ns, FrameNs(), Now(CLOCK_MONOTONIC));
         }
@@ -585,14 +591,19 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             LOG(WARNING) << queued.error().message();
         }
         if (converted) {
-            return Frame{timestamp, frame->timestamp_ns, exposure, roi, image->size()};
+            return Frame{timestamp, frame->timestamp_ns, exposure, roi,
+                         image != nullptr ? image->size() : Size{}};
         }
     }
     return Error(EIO) << device_->Info().name << ": no usable frame";
 }
 
-Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) {
-    Settle();
+Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns, RawImage* raw) {
+    if (raw != nullptr) {
+        Discard();
+    } else {
+        Settle();
+    }
     std::optional<Result<Frame>> ready = std::exchange(prefetched_, std::nullopt);
     if (ready.has_value() && ready->ok()) {
         const int64_t age = Now(CLOCK_MONOTONIC) - (*ready)->monotonic_ns;
@@ -603,7 +614,7 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns) 
             std::swap(*image, next_);
         }
     }
-    if (!ready.has_value()) ready = CaptureFrame(image, not_before_ns);
+    if (!ready.has_value()) ready = CaptureFrame(image, not_before_ns, raw);
     if (!ready->ok()) return ready->error();
 
     focus_ = {.state = af_.state(), .moving = af_.moving(), .distance = af_.distance()};

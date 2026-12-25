@@ -268,6 +268,35 @@ TEST_F(SoftIspTest, ShortFrame) {
     EXPECT_FALSE(isp_.Process(format, frame, {}, &image_));
 }
 
+TEST(SoftIspUnpackTest, Samples) {
+    // Rows of 6 samples with 4 bytes of padding.
+    constexpr uint32_t kWidth = 6;
+    constexpr uint32_t kHeight = 4;
+    constexpr uint32_t kStride = 2 * kWidth + 4;
+    std::vector<uint8_t> data(kStride * kHeight, 0xff);
+    std::vector<uint16_t> expected;
+    for (uint32_t y = 0; y < kHeight; ++y) {
+        for (uint32_t x = 0; x < kWidth; ++x) {
+            const uint16_t sample = 100 * y + x;
+            data[y * kStride + 2 * x] = sample & 0xff;
+            data[y * kStride + 2 * x + 1] = sample >> 8;
+            expected.push_back(sample);
+        }
+    }
+    CaptureFormat format;
+    format.fourcc = V4L2_PIX_FMT_SRGGB10;
+    format.width = kWidth;
+    format.height = kHeight;
+    format.planes = {{kStride, kStride * kHeight}};
+    CapturedFrame frame;
+    frame.planes = {{data.data(), data.size()}};
+    SoftIsp isp;
+    RawImage raw;
+    ASSERT_TRUE(isp.Unpack(format, frame, &raw));
+    EXPECT_EQ(raw.size, (Size{kWidth, kHeight}));
+    EXPECT_EQ(raw.samples, expected);
+}
+
 TEST_F(SoftIspTest, HalfResolution) {
     isp_.SetScale(SoftIsp::kHalf);
     Run(128, 128, 128);
