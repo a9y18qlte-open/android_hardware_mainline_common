@@ -1,0 +1,10 @@
+name: "neven"
+description: "Face detector: the parts of AOSP's external/neven that finding faces takes."
+third_party {
+  url {
+    type: GIT
+    value: "https://android.googlesource.com/platform/external/neven"
+  }
+  version: "09a3bc2b0b971b159074707c36669520a47b684f"
+  license_type: NOTICE
+}

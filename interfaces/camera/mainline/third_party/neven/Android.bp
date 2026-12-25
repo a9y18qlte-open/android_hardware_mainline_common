@@ -1,0 +1,96 @@
+//
+// SPDX-FileCopyrightText: The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// The C core of external/neven, which itself only builds a library of the
+// system partition with the JNI part of android.media.FaceDetector.
+
+package {
+    default_applicable_licenses: ["camera_mainline_neven_license"],
+}
+
+license {
+    name: "camera_mainline_neven_license",
+    visibility: [":__subpackages__"],
+    license_kinds: ["SPDX-license-identifier-Apache-2.0"],
+    license_text: ["NOTICE"],
+}
+
+cc_library_static {
+    name: "libcamera_mainline_neven",
+    vendor: true,
+    srcs: [
+        "Embedded/common/src/b_APIEm/DCR.c",
+        "Embedded/common/src/b_APIEm/BFFaceFinder.c",
+        "Embedded/common/src/b_APIEm/FaceFinder.c",
+        "Embedded/common/src/b_APIEm/FaceFinderRef.c",
+        "Embedded/common/src/b_APIEm/Functions.c",
+        "Embedded/common/src/b_BasicEm/Context.c",
+        "Embedded/common/src/b_BasicEm/DynMemManager.c",
+        "Embedded/common/src/b_BasicEm/Functions.c",
+        "Embedded/common/src/b_BasicEm/Int16Arr.c",
+        "Embedded/common/src/b_BasicEm/Int32Arr.c",
+        "Embedded/common/src/b_BasicEm/Math.c",
+        "Embedded/common/src/b_BasicEm/MemSeg.c",
+        "Embedded/common/src/b_BasicEm/MemTbl.c",
+        "Embedded/common/src/b_BasicEm/Memory.c",
+        "Embedded/common/src/b_BasicEm/Phase.c",
+        "Embedded/common/src/b_BasicEm/String.c",
+        "Embedded/common/src/b_BasicEm/UInt16Arr.c",
+        "Embedded/common/src/b_BasicEm/UInt32Arr.c",
+        "Embedded/common/src/b_BitFeatureEm/BitParam.c",
+        "Embedded/common/src/b_BitFeatureEm/Feature.c",
+        "Embedded/common/src/b_BitFeatureEm/Functions.c",
+        "Embedded/common/src/b_BitFeatureEm/I04Dns2x2Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/I04Dns2x4Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/I04Tld2x4Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L01Dns2x4Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L01Tld1x1Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L01Tld2x4Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L04Dns2x2Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L04Dns2x4Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L04Dns3x3Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L04Tld2x4Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L06Dns3x3Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L06Dns4x4Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/L06DnsNx4x4Ftr.c",
+        "Embedded/common/src/b_BitFeatureEm/ScanDetector.c",
+        "Embedded/common/src/b_BitFeatureEm/Scanner.c",
+        "Embedded/common/src/b_BitFeatureEm/Sequence.c",
+        "Embedded/common/src/b_ImageEm/UInt32Image.c",
+        "Embedded/common/src/b_TensorEm/Cluster2D.c",
+        "Embedded/common/src/b_TensorEm/Flt16Alt2D.c",
+        "Embedded/common/src/b_TensorEm/Flt16Mat2D.c",
+        "Embedded/common/src/b_TensorEm/Flt16Vec2D.c",
+        "Embedded/common/src/b_TensorEm/Functions.c",
+        "Embedded/common/src/b_TensorEm/IdCluster2D.c",
+        "Embedded/common/src/b_TensorEm/Int16Rect.c",
+        "Embedded/common/src/b_TensorEm/Int16Vec2D.c",
+        "Embedded/common/src/b_TensorEm/Int32Mat.c",
+        "Embedded/common/src/b_TensorEm/RBFMap2D.c",
+        "FaceRecEm/common/src/b_FDSDK/DCR.c",
+        "FaceRecEm/common/src/b_FDSDK/FaceFinder.c",
+        "FaceRecEm/common/src/b_FDSDK/SDK.c",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wno-enum-conversion",
+        "-Wno-implicit-fallthrough",
+        "-Wno-unused-parameter",
+        "-Depl_LINUX",
+    ],
+    local_include_dirs: [
+        "Embedded/common/conf",
+        "Embedded/common/src",
+        "FaceRecEm/common/src",
+        "FaceRecEm/common/src/b_FDSDK",
+    ],
+    // For the model and the public headers.
+    export_include_dirs: [
+        ".",
+        "FaceRecEm/common/src/b_FDSDK",
+    ],
+    visibility: ["//hardware/mainline/common/interfaces/camera/mainline:__subpackages__"],
+}
