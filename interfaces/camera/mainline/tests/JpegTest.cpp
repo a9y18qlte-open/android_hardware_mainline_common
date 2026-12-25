@@ -118,6 +118,65 @@ TEST(JpegEncoderTest, SmoothGradientHasNoVerticalStripes) {
     }
 }
 
+TEST(JpegEncoderTest, StripsGiveTheSameImage) {
+    I420Image image;
+    // The last strip is not a multiple of the MCU, and there are more of them than
+    // there are restart markers.
+    image.Resize(130, 256 * 10 + 22);
+    uint32_t random = 1;
+    const auto noise = [&](uint8_t* data, size_t size) {
+        for (size_t i = 0; i < size; ++i) {
+            random = random * 1103515245 + 12345;
+            data[i] = static_cast<uint8_t>(64 + i / 97 % 100 + (random >> 28));
+        }
+    };
+    noise(image.y(), static_cast<size_t>(image.y_stride()) * image.height());
+    noise(image.u(), static_cast<size_t>(image.uv_stride()) * image.height() / 2);
+    noise(image.v(), static_cast<size_t>(image.uv_stride()) * image.height() / 2);
+    image.full_range = true;
+    const std::vector<uint8_t> app1 = {'E', 'x', 'i', 'f', 0, 0, 0xff, 0xda, 0xff, 0xc0};
+
+    ThreadPool pool(3);
+    I420Image decoded[2];
+    size_t sizes[2];
+    for (int i = 0; i < 2; ++i) {
+        std::vector<uint8_t> jpeg(4 << 20);
+        sizes[i] = EncodeJpeg(image, 90, app1, jpeg.data(), jpeg.size(), i == 0 ? nullptr : &pool);
+        ASSERT_GT(sizes[i], 0u);
+        // Exactly what it needs has to be enough, and less has to fail.
+        std::vector<uint8_t> tight(sizes[i]);
+        EXPECT_EQ(EncodeJpeg(image, 90, app1, tight.data(), tight.size() - 1,
+                             i == 0 ? nullptr : &pool),
+                  0u);
+        decoded[i].Resize(image.width(), image.height());
+        ASSERT_EQ(libyuv::MJPGToI420(jpeg.data(), sizes[i], decoded[i].y(), decoded[i].y_stride(),
+                                     decoded[i].u(), decoded[i].uv_stride(), decoded[i].v(),
+                                     decoded[i].uv_stride(), image.width(), image.height(),
+                                     image.width(), image.height()),
+                  0);
+    }
+    EXPECT_NEAR(static_cast<double>(sizes[1]), sizes[0], sizes[0] * 0.01);
+    const size_t luma = static_cast<size_t>(image.y_stride()) * image.height();
+    const size_t chroma = static_cast<size_t>(image.uv_stride()) * image.height() / 2;
+    EXPECT_EQ(memcmp(decoded[0].y(), decoded[1].y(), luma), 0);
+    EXPECT_EQ(memcmp(decoded[0].u(), decoded[1].u(), chroma), 0);
+    EXPECT_EQ(memcmp(decoded[0].v(), decoded[1].v(), chroma), 0);
+}
+
+TEST(JpegEncoderTest, ToFullRangeInParallel) {
+    I420Image image;
+    image.Resize(64, 600);
+    const size_t size = 64 * 600 + 2 * 32 * 300;
+    for (size_t i = 0; i < size; ++i) image.y()[i] = static_cast<uint8_t>(i * 7);
+    ThreadPool pool(3);
+    I420Image other;
+    ToFullRange(image, &other, &pool);
+    EXPECT_TRUE(other.full_range);
+    EXPECT_FALSE(image.full_range);
+    ToFullRange(&image);
+    EXPECT_EQ(memcmp(image.y(), other.y(), size), 0);
+}
+
 TEST(JpegEncoderTest, ToFullRange) {
     I420Image image = Uniform(4, 4, 16, 128, 240, false);
     ToFullRange(&image);

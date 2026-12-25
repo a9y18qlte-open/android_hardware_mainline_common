@@ -32,12 +32,21 @@ constexpr size_t kMaxApp1Size = 65533;
 
 constexpr uint8_t kDefaultQuality = 95;
 
+// Images from this many pixels on are encoded by all cores.
+constexpr int64_t kParallelArea = 4'000'000;
+
 // Scales the `region` of `source` to `size` into `destination`, full range.
-void Prepare(const I420Image& source, const Rect& region, Size size, I420Image* destination) {
+void Prepare(const I420Image& source, const Rect& region, Size size, I420Image* destination,
+             ThreadPool* pool = nullptr) {
+    const Rect crop = CenterCropToAspect(region, size);
+    if (size == source.size() && crop == Rect{0, 0, size.width, size.height}) {
+        ToFullRange(source, destination, pool);
+        return;
+    }
     destination->Resize(size.width, size.height);
     destination->full_range = source.full_range;
-    ScaleToI420(source, CenterCropToAspect(region, size), destination);
-    ToFullRange(destination);
+    ScaleToI420(source, crop, destination);
+    ToFullRange(*destination, destination, pool);
 }
 
 // Builds the APP1 (EXIF) segment into `app1`, with the thumbnail if one is
@@ -108,9 +117,13 @@ bool WriteJpeg(const I420Image& source, const Rect& region, Size size, const Met
         workspace->app1.clear();
     }
 
-    Prepare(source, region, size, &workspace->image);
+    if (size.Area() >= kParallelArea && workspace->pool == nullptr) {
+        workspace->pool = std::make_unique<ThreadPool>();
+    }
+    ThreadPool* const pool = size.Area() >= kParallelArea ? workspace->pool.get() : nullptr;
+    Prepare(source, region, size, &workspace->image, pool);
     const size_t encoded = EncodeJpeg(workspace->image, quality, workspace->app1, buffer,
-                                      buffer_size - sizeof(CameraBlob));
+                                      buffer_size - sizeof(CameraBlob), pool);
     if (encoded == 0) return false;
 
     // The framework finds the JPEG size in a trailer at the very end.

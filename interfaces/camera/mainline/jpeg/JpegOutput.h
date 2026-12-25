@@ -7,10 +7,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "convert/Image.h"
+#include "isp/ThreadPool.h"
 #include "utils/Metadata.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -21,6 +23,8 @@ struct JpegWorkspace {
     I420Image thumbnail;
     std::vector<uint8_t> thumbnail_jpeg;
     std::vector<uint8_t> app1;
+    // For large images, once there was one.
+    std::unique_ptr<ThreadPool> pool;
 };
 
 // What goes into the EXIF data besides the request settings.
