@@ -90,6 +90,26 @@ class Isp3A {
                            std::optional<double> analogue_factor = std::nullopt,
                            std::optional<double> digital_gain = std::nullopt);
 
+    // What a frame lit by the flash needs. `exposure` is in exposure lines x
+    // analogue gain factor x digital gain.
+    struct FlashExposure {
+        double exposure = 0.0;
+        double red_gain = 1.0;
+        double blue_gain = 1.0;
+    };
+    // Predicts it from the statistics of a frame without flash and of one lit
+    // at torch brightness, `ratio` times weaker than the flash, and the
+    // exposures (without digital gain) of these. The white balance stays when
+    // it is not automatic.
+    std::optional<FlashExposure> MeterFlash(const IspStats& unlit, double unlit_exposure,
+                                            const IspStats& lit, double lit_exposure,
+                                            double ratio) const;
+    // Exposes for a frame lit by the flash, or as it is now, and ignores the
+    // statistics of the frames until EndFlash() brings the old white balance
+    // back, and the exposure to `exposure`.
+    void BeginFlash(const std::optional<FlashExposure>& flash);
+    void EndFlash(std::optional<double> exposure);
+
     // Feeds the statistics of a frame.
     void Update(const IspStats& stats);
 
@@ -104,7 +124,7 @@ class Isp3A {
 
     // Lines the frames are longer than when streaming started.
     int32_t extra_lines() const { return extra_lines_; }
-    // Counts the manual exposure changes.
+    // Counts the exposure changes AE did not make.
     int manual_changes() const { return manual_changes_; }
 
     // Exposure lines x analogue gain factor x digital gain.
@@ -114,6 +134,13 @@ class Isp3A {
     void SetTotalExposure(double total);
 
   private:
+    // Luminance (without digital gain) and share of clipped samples of a
+    // frame, with the weight of the metering region.
+    struct Metered {
+        double luminance;
+        double saturated;
+    };
+    Metered Meter(const IspStats& stats, double red_gain, double blue_gain) const;
     // Applies a new total exposure (exposure lines x analogue gain factor x
     // digital gain, relative to the current one).
     bool Expose(double ratio);
@@ -156,6 +183,9 @@ class Isp3A {
     int32_t shortest_frame_ = 0;
     double flicker_period_ = 0.0;
     int manual_changes_ = 0;
+    bool in_flash_ = false;
+    // White balance gains EndFlash() goes back to.
+    std::optional<WhitePoint> before_flash_;
     uint32_t gain_id_ = 0;
     std::optional<ControlRange> gain_range_;
     int32_t gain_ = 0;

@@ -54,6 +54,18 @@ constexpr size_t kMetadataQueueSize = 1 << 20;
 // Longest time to wait for the consumer to release an output buffer.
 constexpr int kAcquireFenceTimeoutMs = 1000;
 
+// Longest strobe of the flash; it goes off as soon as its frame is there.
+constexpr std::chrono::milliseconds kStrobeLimit{1000};
+// Longest time to measure the light before a strobe.
+constexpr int64_t kMaxMeterNs = 1'500'000'000;
+
+// CLOCK_MONOTONIC.
+int64_t NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+}
+
 bool IsEmpty(const NativeHandle& handle) {
     return handle.fds.empty() && handle.ints.empty();
 }
@@ -514,11 +526,13 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
 
     const RequestSettings parsed = ParseSettings(*request.settings, *description_);
     const FlashControl::Plan flash = flash_control_.Begin(
-            parsed,
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch())
-                    .count(),
+            parsed, NowNs(),
             !description_->has_isp() || capture_.exposure().ae_settled);
+    const bool strobe =
+            flash.lit && !flash.keep_lit && description_->has_isp() && flash_->CanStrobe();
+    if (strobe && !unlit_.has_value() && parsed.ae_mode != ANDROID_CONTROL_AE_MODE_OFF) {
+        unlit_ = MeterLight(parsed, 0);
+    }
     LightFlash(flash.lit);
     const auto outputs = [&](PixelFormat format) {
         return std::count_if(
@@ -528,14 +542,9 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
     const bool raw = outputs(PixelFormat::RAW16) > 0;
     const bool raw_only =
             outputs(PixelFormat::RAW16) == static_cast<ptrdiff_t>(request.outputs.size());
-    const ::android::base::Result<int64_t> captured = [&]() -> ::android::base::Result<int64_t> {
-        const bool still = raw || outputs(PixelFormat::BLOB) > 0;
-        if (auto prepared = capture_.Prepare(parsed, still, raw); !prepared.ok()) {
-            return prepared.error();
-        }
-        return capture_.Capture(raw_only ? nullptr : &frame_, flash.not_before_ns,
-                                raw ? &raw_frame_ : nullptr);
-    }();
+    const bool still = raw || outputs(PixelFormat::BLOB) > 0;
+    const ::android::base::Result<int64_t> captured =
+            CaptureImage(parsed, strobe, still, raw, raw_only, flash.not_before_ns);
     if (flash.lit && !flash.keep_lit) {
         // Fired for this frame only.
         LightFlash(false);
@@ -556,6 +565,7 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         return;
     }
     const int64_t timestamp = *captured;
+    if (!strobe && HasCurrentLight()) (flash_lit_ ? lit_ : unlit_) = capture_.measurement();
     if (!raw_only && flash_control_.WantsBrightness(parsed)) {
         flash_control_.SetBrightness(MeanLuma(frame_));
     }
@@ -697,6 +707,71 @@ void CameraDeviceSession::LightFlash(bool lit) {
     if (flash_ == nullptr || lit == flash_lit_) return;
     flash_->SetLit(lit);
     flash_lit_ = lit;
+    flash_changed_ns_ = NowNs();
+    if (lit) lit_.reset();
+}
+
+bool CameraDeviceSession::HasCurrentLight() const {
+    const auto& measurement = capture_.measurement();
+    return measurement.has_value() && measurement->exposed_ns > flash_changed_ns_;
+}
+
+std::optional<Measurement> CameraDeviceSession::MeterLight(const RequestSettings& settings,
+                                                           int64_t until_ns) {
+    RequestSettings metering = settings;
+    metering.high_quality_still = false;
+    const int64_t start_ns = NowNs();
+    std::optional<Measurement> measurement;
+    while (NowNs() - start_ns < kMaxMeterNs) {
+        if (auto prepared = capture_.Prepare(metering); !prepared.ok()) break;
+        if (!capture_.Capture(&frame_).ok()) break;
+        if (!HasCurrentLight()) continue;
+        measurement = capture_.measurement();
+        if (capture_.exposure().ae_settled && NowNs() >= until_ns) break;
+    }
+    return measurement;
+}
+
+::android::base::Result<int64_t> CameraDeviceSession::CaptureImage(const RequestSettings& settings,
+                                                                   bool strobe, bool still,
+                                                                   bool raw, bool raw_only,
+                                                                   int64_t not_before_ns) {
+    I420Image* const image = raw_only ? nullptr : &frame_;
+    RawImage* const raw_image = raw ? &raw_frame_ : nullptr;
+    if (!strobe) {
+        if (auto prepared = capture_.Prepare(settings, still, raw); !prepared.ok()) {
+            return prepared.error();
+        }
+        return capture_.Capture(image, {.not_before_ns = not_before_ns}, raw_image);
+    }
+
+    if (settings.ae_mode == ANDROID_CONTROL_AE_MODE_OFF) {
+        capture_.BeginFlash(std::nullopt, std::nullopt);
+    } else {
+        // The pre-flash may have done this already.
+        if (!lit_.has_value() || !capture_.exposure().ae_settled || NowNs() < not_before_ns) {
+            lit_ = MeterLight(settings, not_before_ns);
+        }
+        capture_.BeginFlash(unlit_, lit_);
+    }
+    ::android::base::Result<int64_t> captured = [&]() -> ::android::base::Result<int64_t> {
+        if (auto prepared = capture_.Prepare(settings, still, raw); !prepared.ok()) {
+            return prepared.error();
+        }
+        FrameLight light;
+        if (flash_->Strobe(kStrobeLimit)) {
+            light.exposed_after_ns = NowNs();
+        } else {
+            flash_->SetLit(true);
+            light.not_before_ns = NowNs() + FlashControl::kSettleNs;
+        }
+        // The frame takes time to process.
+        light.exposed = [this] { LightFlash(false); };
+        return capture_.Capture(image, light, raw_image);
+    }();
+    LightFlash(false);
+    capture_.EndFlash();
+    return captured;
 }
 
 bool CameraDeviceSession::WriteOutput(OutputBuffer& output, const I420Image& image,

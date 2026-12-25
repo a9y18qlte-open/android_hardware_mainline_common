@@ -32,6 +32,8 @@ constexpr double kAeDamping = 0.7;
 constexpr double kMaxAeStep = 4.0;
 // More clipped samples than this means overexposed, whatever the mean.
 constexpr double kMaxSaturated = 0.05;
+// Level the flash may bring the brightest areas to (linear).
+constexpr double kFlashHighlight = 0.7;
 
 // AWB, in log(R/G), log(B/G): zones further than kNeutralDistance from the
 // white locus are coloured, clipping and darkness taper smoothly across
@@ -429,8 +431,144 @@ void Isp3A::UpdateLowLightBoostState() {
     }
 }
 
+Isp3A::Metered Isp3A::Meter(const IspStats& stats, double red_gain, double blue_gain) const {
+    // Luminance (BT.601 weights) after white balance.
+    auto luminance_of = [&](double red, double green, double blue) {
+        return 0.299 * red * red_gain + 0.587 * green + 0.114 * blue * blue_gain;
+    };
+    double luminance = luminance_of(stats.red, stats.green, stats.blue);
+    double saturated = stats.saturated;
+    constexpr size_t kExpectedZones = IspStats::kZoneColumns * IspStats::kZoneRows;
+    if (metering_region_.has_value() && stats.zones.size() == kExpectedZones) {
+        const int cols = IspStats::kZoneColumns;
+        const int rows = IspStats::kZoneRows;
+        const int col0 = std::clamp(static_cast<int>(std::floor(metering_region_->x0 * cols)), 0,
+                                    cols - 1);
+        const int col1 = std::clamp(static_cast<int>(std::ceil(metering_region_->x1 * cols)),
+                                    col0 + 1, cols);
+        const int row0 = std::clamp(static_cast<int>(std::floor(metering_region_->y0 * rows)), 0,
+                                    rows - 1);
+        const int row1 = std::clamp(static_cast<int>(std::ceil(metering_region_->y1 * rows)),
+                                    row0 + 1, rows);
+        double red = 0.0, green = 0.0, blue = 0.0, sat = 0.0;
+        int count = 0;
+        for (int r = row0; r < row1; ++r) {
+            for (int c = col0; c < col1; ++c) {
+                const IspZone& zone = stats.zones[r * cols + c];
+                red += zone.red;
+                green += zone.green;
+                blue += zone.blue;
+                sat += zone.saturated;
+                ++count;
+            }
+        }
+        if (count > 0) {
+            const double region_lum = luminance_of(red / count, green / count, blue / count);
+            const double region_sat = sat / count;
+            luminance = 0.75 * region_lum + 0.25 * luminance;
+            saturated = 0.75 * region_sat + 0.25 * saturated;
+        }
+    }
+    return {luminance, saturated};
+}
+
+std::optional<Isp3A::FlashExposure> Isp3A::MeterFlash(const IspStats& unlit, double unlit_exposure,
+                                                      const IspStats& lit, double lit_exposure,
+                                                      double ratio) const {
+    constexpr size_t kZones = IspStats::kZoneColumns * IspStats::kZoneRows;
+    constexpr double kTiny = 1e-9;
+    if (!unlit.valid || !lit.valid || unlit.zones.size() != kZones || lit.zones.size() != kZones ||
+        unlit_exposure <= 0.0 || lit_exposure <= 0.0) {
+        return std::nullopt;
+    }
+    // The scene with the flash, by a unit of exposure.
+    IspStats scene;
+    scene.valid = true;
+    scene.saturated = unlit.saturated;
+    std::vector<double> bright;
+    for (size_t i = 0; i < kZones; ++i) {
+        const IspZone& before = unlit.zones[i];
+        const IspZone& after = lit.zones[i];
+        // Clipped without the flash: too far away for it, and the difference
+        // is one of the exposures only.
+        const bool clipped = before.saturated > kClippedEnd;
+        const auto light = [&](double IspZone::*color) {
+            const double ambient = before.*color / unlit_exposure;
+            const double torch = after.*color / lit_exposure - ambient;
+            return ambient + (clipped ? 0.0 : ratio * std::max(torch, 0.0));
+        };
+        const IspZone zone = {light(&IspZone::red), light(&IspZone::green), light(&IspZone::blue),
+                              before.saturated};
+        scene.red += zone.red / kZones;
+        scene.green += zone.green / kZones;
+        scene.blue += zone.blue / kZones;
+        if (!clipped) bright.push_back(std::max({zone.red, zone.green, zone.blue}));
+        scene.zones.push_back(zone);
+    }
+
+    // The brightest areas the flash can light must not clip.
+    double longest = std::numeric_limits<double>::max();
+    if (!bright.empty()) {
+        const size_t index = static_cast<size_t>((1.0 - kMaxSaturated) * (bright.size() - 1));
+        std::nth_element(bright.begin(), bright.begin() + index, bright.end());
+        longest = kFlashHighlight / std::max(bright[index], kTiny);
+    }
+    // Neither must those that nearly did without it.
+    if (unlit.saturated > kMaxSaturated / 2) longest = std::min(longest, unlit_exposure);
+
+    const double target =
+            std::clamp(kTargetLuminance * std::pow(2.0, exposure_compensation_), 0.01, 0.85);
+    FlashExposure flash = {0.0, params_.red_gain, params_.blue_gain};
+    const auto expose = [&] {
+        const double luminance = Meter(scene, flash.red_gain, flash.blue_gain).luminance;
+        flash.exposure = std::min(target / std::max(luminance, kTiny), longest);
+    };
+    expose();
+    if (awb_mode_ == AwbMode::kAuto && !awb_lock_) {
+        IspStats exposed = scene;
+        const auto scale = [&](auto& stats) {
+            stats.red *= flash.exposure;
+            stats.green *= flash.exposure;
+            stats.blue *= flash.exposure;
+        };
+        scale(exposed);
+        for (IspZone& zone : exposed.zones) scale(zone);
+        if (const auto white = EstimateWhite(exposed, white_locus_)) {
+            flash.red_gain =
+                    std::clamp(1.0 / white->red, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+            flash.blue_gain =
+                    std::clamp(1.0 / white->blue, kMinWhiteBalanceGain, kMaxWhiteBalanceGain);
+            expose();
+        }
+    }
+    return flash;
+}
+
+void Isp3A::BeginFlash(const std::optional<FlashExposure>& flash) {
+    in_flash_ = true;
+    if (!flash.has_value()) return;
+    before_flash_ = {params_.red_gain, params_.blue_gain};
+    SetTotalExposure(flash->exposure);
+    params_.red_gain = flash->red_gain;
+    params_.blue_gain = flash->blue_gain;
+    ++manual_changes_;
+}
+
+void Isp3A::EndFlash(std::optional<double> exposure) {
+    in_flash_ = false;
+    if (before_flash_.has_value()) {
+        params_.red_gain = before_flash_->red;
+        params_.blue_gain = before_flash_->blue;
+        before_flash_.reset();
+    }
+    if (exposure.has_value()) {
+        SetTotalExposure(*exposure);
+        settle_frames_ = kSettleFrames;
+    }
+}
+
 void Isp3A::Update(const IspStats& stats) {
-    if (!stats.valid) return;
+    if (!stats.valid || in_flash_) return;
 
     constexpr double kTiny = 1e-4;
     const bool ae_settling = !ae_lock_ && settle_frames_ > 0;
@@ -483,45 +621,9 @@ void Isp3A::Update(const IspStats& stats) {
         --settle_frames_;
         return;
     }
-    // Luminance (BT.601 weights) after white balance and digital gain.
-    auto luminance_of = [&](double red, double green, double blue) {
-        return (0.299 * red * params_.red_gain + 0.587 * green +
-                0.114 * blue * params_.blue_gain) *
-               params_.digital_gain;
-    };
-    double luminance = luminance_of(stats.red, stats.green, stats.blue);
-    double saturated = stats.saturated;
-    constexpr size_t kExpectedZones = IspStats::kZoneColumns * IspStats::kZoneRows;
-    if (metering_region_.has_value() && stats.zones.size() == kExpectedZones) {
-        const int cols = IspStats::kZoneColumns;
-        const int rows = IspStats::kZoneRows;
-        const int col0 = std::clamp(static_cast<int>(std::floor(metering_region_->x0 * cols)), 0,
-                                    cols - 1);
-        const int col1 = std::clamp(static_cast<int>(std::ceil(metering_region_->x1 * cols)),
-                                    col0 + 1, cols);
-        const int row0 = std::clamp(static_cast<int>(std::floor(metering_region_->y0 * rows)), 0,
-                                    rows - 1);
-        const int row1 = std::clamp(static_cast<int>(std::ceil(metering_region_->y1 * rows)),
-                                    row0 + 1, rows);
-        double red = 0.0, green = 0.0, blue = 0.0, sat = 0.0;
-        int count = 0;
-        for (int r = row0; r < row1; ++r) {
-            for (int c = col0; c < col1; ++c) {
-                const IspZone& zone = stats.zones[r * cols + c];
-                red += zone.red;
-                green += zone.green;
-                blue += zone.blue;
-                sat += zone.saturated;
-                ++count;
-            }
-        }
-        if (count > 0) {
-            const double region_lum = luminance_of(red / count, green / count, blue / count);
-            const double region_sat = sat / count;
-            luminance = 0.75 * region_lum + 0.25 * luminance;
-            saturated = 0.75 * region_sat + 0.25 * saturated;
-        }
-    }
+    const Metered metered = Meter(stats, params_.red_gain, params_.blue_gain);
+    const double luminance = metered.luminance * params_.digital_gain;
+    const double saturated = metered.saturated;
     const double ev_scale = std::pow(2.0, exposure_compensation_);
     const double target = std::clamp(kTargetLuminance * ev_scale, 0.01, 0.85);
     const double max_saturated =

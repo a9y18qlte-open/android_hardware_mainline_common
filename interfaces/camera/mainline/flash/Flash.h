@@ -5,10 +5,12 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,14 +61,23 @@ class Flash {
     void Release();
 
     // For the session that acquired it: lights the LEDs at full torch
-    // brightness, or turns them off.
+    // brightness, or turns them off. Ends a strobe.
     void SetLit(bool lit);
+
+    // Time the LEDs get to cool down after a strobe.
+    static constexpr std::chrono::milliseconds kStrobeRest{1000};
+    // Whether Strobe() would work now.
+    bool CanStrobe();
+    // For the session that acquired it: lights the LEDs that can at their flash
+    // current, for `duration` at most. The others light as with SetLit().
+    bool Strobe(std::chrono::microseconds duration);
 
     // The camera went away: turns the LEDs off and stops reporting.
     void Detach();
 
   private:
     void ApplyLocked(int32_t level);
+    bool CanStrobeLocked() const;
     void NotifyLocked(::aidl::android::hardware::camera::common::TorchModeStatus status);
 
     const std::vector<std::unique_ptr<FlashLed>> leds_;
@@ -77,6 +88,8 @@ class Flash {
     bool acquired_ = false;
     bool torch_on_ = false;
     int32_t torch_level_;
+    bool strobing_ = false;
+    std::optional<std::chrono::steady_clock::time_point> strobe_end_;
 };
 
 }  // namespace aidl::android::hardware::camera::mainline

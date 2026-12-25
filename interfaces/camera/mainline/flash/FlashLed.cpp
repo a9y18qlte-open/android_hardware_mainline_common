@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <optional>
+#include <utility>
 
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
@@ -36,8 +37,15 @@ using ::android::base::unique_fd;
 
 class SysfsFlashLed : public FlashLed {
   public:
-    SysfsFlashLed(std::string name, std::string dir, int32_t max_level)
-        : name_(std::move(name)), dir_(std::move(dir)), max_level_(max_level) {}
+    // `flash_brightness`, `flash_timeout_us`: the longest strobe at the largest
+    // current, 0 without strobe.
+    SysfsFlashLed(std::string name, std::string dir, int32_t max_level, int64_t flash_brightness,
+                  int64_t flash_timeout_us)
+        : name_(std::move(name)),
+          dir_(std::move(dir)),
+          max_level_(max_level),
+          flash_brightness_(flash_brightness),
+          flash_timeout_us_(flash_timeout_us) {}
 
     ~SysfsFlashLed() override { SetLevel(0); }
 
@@ -45,20 +53,45 @@ class SysfsFlashLed : public FlashLed {
     int32_t MaxLevel() const override { return max_level_; }
 
     Result<void> SetLevel(int32_t level) override {
-        const std::string path = dir_ + "/brightness";
+        auto set = Write("brightness", std::clamp(level, 0, max_level_));
+        if (std::exchange(strobing_, false)) {
+            // After the brightness, which is what the LED returns to.
+            if (auto off = Write("flash_strobe", 0); !off.ok()) return off;
+        }
+        return set;
+    }
+
+    bool CanStrobe() const override { return flash_brightness_ > 0 && flash_timeout_us_ > 0; }
+
+    Result<void> Strobe(int64_t duration_us) override {
+        if (!CanStrobe()) return Error(ENOTSUP) << name_ << ": no strobe";
+        if (auto set = Write("flash_brightness", flash_brightness_); !set.ok()) return set;
+        if (auto set = Write("flash_timeout", std::min(duration_us, flash_timeout_us_));
+            !set.ok()) {
+            return set;
+        }
+        strobing_ = true;
+        return Write("flash_strobe", 1);
+    }
+
+  private:
+    Result<void> Write(const std::string& attribute, int64_t number) {
+        const std::string path = dir_ + "/" + attribute;
         unique_fd fd(TEMP_FAILURE_RETRY(open(path.c_str(), O_WRONLY | O_TRUNC | O_CLOEXEC)));
         if (fd.get() < 0) return ErrnoError() << "failed to open " << path;
-        const std::string value = std::to_string(std::clamp(level, 0, max_level_));
+        const std::string value = std::to_string(number);
         if (TEMP_FAILURE_RETRY(write(fd.get(), value.data(), value.size())) < 0) {
             return ErrnoError() << "failed to write " << value << " to " << path;
         }
         return {};
     }
 
-  private:
     const std::string name_;
     const std::string dir_;
     const int32_t max_level_;
+    const int64_t flash_brightness_;
+    const int64_t flash_timeout_us_;
+    bool strobing_ = false;
 };
 
 class V4l2FlashLed : public FlashLed {
@@ -124,7 +157,23 @@ Result<std::unique_ptr<FlashLed>> OpenSysfsFlashLed(const std::string& name,
     if (!::android::base::ParseInt(*max, &max_level, 1)) {
         return Error(EINVAL) << dir << ": invalid max_brightness \"" << *max << "\"";
     }
-    return std::make_unique<SysfsFlashLed>(name, dir, max_level);
+    int64_t flash_brightness = 0;
+    int64_t flash_timeout_us = 0;
+    if (access((dir + "/flash_strobe").c_str(), W_OK) == 0 &&
+        access((dir + "/flash_brightness").c_str(), W_OK) == 0 &&
+        access((dir + "/flash_timeout").c_str(), W_OK) == 0) {
+        const auto read = [&](const char* attribute, int64_t* value) {
+            const auto text = ReadSysfsString(dir + "/" + attribute);
+            return text.has_value() && ::android::base::ParseInt(*text, value, int64_t{0});
+        };
+        if (!read("max_flash_brightness", &flash_brightness) ||
+            !read("max_flash_timeout", &flash_timeout_us)) {
+            LOG(WARNING) << dir << ": no limits of the flash, not using it";
+            flash_brightness = 0;
+        }
+    }
+    return std::make_unique<SysfsFlashLed>(name, dir, max_level, flash_brightness,
+                                           flash_timeout_us);
 }
 
 Result<std::unique_ptr<FlashLed>> OpenV4l2FlashLed(const std::string& devnode) {

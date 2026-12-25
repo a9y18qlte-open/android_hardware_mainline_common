@@ -20,7 +20,7 @@ Verification status, known issues and what is left: `TODO.md`.
 | Capture sessions, YUV and RGBA outputs    | done |
 | JPEG outputs with EXIF and thumbnail      | done |
 | Sensors behind a media controller pipeline (Qualcomm CAMSS, vimc, ...) delivering processed images | done |
-| Flash and torch (LED class devices, V4L2 flash sub-devices) | done, at torch brightness |
+| Flash and torch (LED class devices, V4L2 flash sub-devices) | done; full flash current with LED flash class devices |
 | Raw Bayer sensors (software ISP)          | done (CPU, tuning files) |
 
 ## Packaging
@@ -241,8 +241,8 @@ Everything is derived from what the capture node offers:
   The effects `MONO`, `NEGATIVE`, `SOLARIZE`, `SEPIA`, `POSTERIZE` and `AQUA`
   come with it.
 * With a flash (see [Flash and torch](#flash-and-torch)): `FLASH_INFO_AVAILABLE`,
-  the AE modes `ON_AUTO_FLASH` and `ON_ALWAYS_FLASH`, and torch strength
-  levels when the LEDs have more than one.
+  the AE modes `ON_AUTO_FLASH` and `ON_ALWAYS_FLASH`, and
+  torch strength levels when the LEDs have more than one.
 * V4L2 does not describe optics. By default, focal length, aperture and
   physical sensor size are nominal values of a typical webcam (3.6 mm wide
   sensor, 70 degree horizontal field of view, f/2.0); tuning files can
@@ -322,6 +322,7 @@ module, one `key values...` line each, `#` comments:
 | `chroma_denoise` | radius | Chroma box filter radius in chroma samples. |
 | `af_range` | infinity macro | Lens positions (`V4L2_CID_FOCUS_ABSOLUTE`) of focus at infinity and the closest focus. |
 | `af_settle` | milliseconds | Time the lens takes to settle after a move (default 15). |
+| `flash_ratio` | factor | Light of the flash at its flash current, relative to that at torch brightness (default 4). |
 | `lens` | focal_mm aperture hfov_deg | Physical focal length (mm), f-number, and horizontal field of view (degrees) for camera characteristics. |
 | `sensitivity` | width height factor | Sensitivity of the sensor mode of that size relative to the others, e.g. of a binned mode that sums pixels. |
 
@@ -404,17 +405,28 @@ disables the LED's sysfs interface.
 * The torch (`setTorchMode()`, strength levels) works while the camera is
   closed, and becomes unavailable (and off) while it is open. Status changes
   are reported to the framework.
-* There is no strobe synchronized with the sensor. Firing the flash lights
-  the LEDs at full torch brightness and captures a frame that started at
-  least 150 ms after they came on:
-  * `FLASH_MODE_TORCH` lights them while requested, `FLASH_MODE_SINGLE` for
-    the request's frame.
-  * With `AE_MODE_ON_ALWAYS_FLASH` / `ON_AUTO_FLASH`, still captures fire the
-    flash (always, or when the preview is dark: mean luma below 60 of 255);
-    `AE_STATE` is `FLASH_REQUIRED` while it is dark. A precapture trigger
-    lights the LEDs ahead (pre-flash, `AE_STATE_PRECAPTURE` for 500 ms), so
-    that the camera's auto exposure adapts; they stay lit up to 3 s waiting
-    for the still capture.
+* `FLASH_MODE_TORCH` lights the LEDs at full torch brightness while requested,
+  `FLASH_MODE_SINGLE` fires the flash for the request's frame. With
+  `AE_MODE_ON_ALWAYS_FLASH` and `ON_AUTO_FLASH` still captures fire it: always,
+  or when the preview is dark (mean luma below 60 of 255). `AE_STATE` is
+  `FLASH_REQUIRED` while it is.
+* A precapture trigger lights the LEDs ahead at torch brightness (pre-flash,
+  `AE_STATE_PRECAPTURE` for 500 ms), so that auto exposure
+  adapts; they stay lit up to 3 s waiting for the still capture.
+* LED flash class devices with a writable `flash_brightness`, `flash_timeout`
+  and `flash_strobe` fire at their full flash current when the camera has a raw
+  Bayer sensor:
+  * What the flash adds to each zone of the frame is the difference between a
+    frame without flash and one of the pre-flash (the HAL makes a short one if
+    the app did not), times `flash_ratio` of the tuning file. This gives exposure
+    and white balance of the capture, unless the app sets them.
+  * The LEDs strobe from when the sensor is set up until the first frame
+    that was exposed under them all the time is read out, 1 s at most. The
+    preview goes on with the exposure from before the pre-flash.
+  * They rest for 1 s after a strobe; captures in that time are lit like the
+    ones below.
+* Otherwise firing the flash lights the LEDs at full torch brightness and
+  captures a frame that was read out at least 150 ms after they came on.
 * Device side: the LEDs' sysfs attributes have to be writable by the HAL's
   user (`ueventd.rc`) and labelled for it (SELinux). The `device/mainline/common`
   tree does both for LEDs named `*:flash*` / `*:torch*`.

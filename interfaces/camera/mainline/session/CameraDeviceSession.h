@@ -125,6 +125,17 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     void Process(PendingRequest& request, uint8_t pipeline_depth);
     // Lights the flash or turns it off.
     void LightFlash(bool lit);
+    // Whether the last frame was exposed as the flash is now.
+    bool HasCurrentLight() const;
+    // Captures frames, with the flash as it is, until one tells the exposure and
+    // `until_ns` (CLOCK_MONOTONIC) is over.
+    std::optional<Measurement> MeterLight(const RequestSettings& settings, int64_t until_ns);
+    // Captures the frame of a request into frame_ and raw_frame_ (see
+    // CaptureStream::Capture()). With `strobe` the flash, already lit, strobes
+    // for it.
+    ::android::base::Result<int64_t> CaptureImage(const RequestSettings& settings, bool strobe,
+                                                  bool still, bool raw, bool raw_only,
+                                                  int64_t not_before_ns);
     // Returns all buffers of a request with an error.
     void Fail(PendingRequest& request, device::ErrorCode code);
     // Adds what raw converters need to know about a frame to its result.
@@ -172,6 +183,11 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     bool device_lost_ = false;
     FlashControl flash_control_;
     bool flash_lit_ = false;
+    // When it was lit or turned off (CLOCK_MONOTONIC).
+    int64_t flash_changed_ns_ = 0;
+    // The scene without the flash and at torch brightness, for the strobe.
+    std::optional<Measurement> unlit_;
+    std::optional<Measurement> lit_;
 
     // Serializes results written to result_queue_ and sent to the framework.
     std::mutex result_lock_;

@@ -8,6 +8,7 @@
 #include "flash/Flash.h"
 
 #include <algorithm>
+#include <utility>
 
 #include <android-base/logging.h>
 
@@ -106,6 +107,37 @@ void Flash::SetLit(bool lit) {
     ApplyLocked(lit ? max_level_ : 0);
 }
 
+bool Flash::CanStrobeLocked() const {
+    return acquired_ &&
+           (!strobe_end_.has_value() ||
+            std::chrono::steady_clock::now() - *strobe_end_ >= kStrobeRest) &&
+           std::any_of(leds_.begin(), leds_.end(),
+                       [](const auto& led) { return led->CanStrobe(); });
+}
+
+bool Flash::CanStrobe() {
+    std::lock_guard<std::mutex> lock(lock_);
+    return CanStrobeLocked();
+}
+
+bool Flash::Strobe(std::chrono::microseconds duration) {
+    std::lock_guard<std::mutex> lock(lock_);
+    if (strobing_ || !CanStrobeLocked()) return false;
+    strobing_ = true;
+    bool lit = false;
+    for (const auto& led : leds_) {
+        auto result = led->CanStrobe() ? led->Strobe(duration.count())
+                                       : led->SetLevel(led->MaxLevel());
+        if (!result.ok()) {
+            LOG(ERROR) << "flash LED " << led->Name() << ": " << result.error().message();
+        } else if (led->CanStrobe()) {
+            lit = true;
+        }
+    }
+    if (!lit) ApplyLocked(0);
+    return lit;
+}
+
 void Flash::Detach() {
     std::lock_guard<std::mutex> lock(lock_);
     listener_ = nullptr;
@@ -115,6 +147,7 @@ void Flash::Detach() {
 }
 
 void Flash::ApplyLocked(int32_t level) {
+    if (std::exchange(strobing_, false)) strobe_end_ = std::chrono::steady_clock::now();
     for (const auto& led : leds_) {
         // Scale to the LED's own levels, rounding up so that it stays on.
         const int32_t led_level =

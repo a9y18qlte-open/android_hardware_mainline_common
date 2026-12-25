@@ -160,6 +160,10 @@ std::optional<IspTuning> ParseIspTuning(const std::string& text, const std::stri
             ok = static_cast<bool>(in >> noise.shot >> noise.read) && noise.shot > 0.0 &&
                  noise.read >= 0.0;
             if (ok) tuning.noise = noise;
+        } else if (key == "flash_ratio") {
+            double ratio = 0.0;
+            ok = static_cast<bool>(in >> ratio) && ratio >= 1.0;
+            if (ok) tuning.flash_ratio = ratio;
         } else if (key == "awb_locus") {
             std::vector<WhitePoint> locus;
             WhitePoint point;

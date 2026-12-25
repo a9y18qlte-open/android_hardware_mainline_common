@@ -568,6 +568,7 @@ TEST(IspTuningTest, Parse) {
             "lens 3.93 1.7 64.8\n"
             "awb_locus 0.86 0.30 0.47 0.57 0.60 0.36\n"
             "luma_denoise 3.5\n"
+            "flash_ratio 4.7\n"
             "unknown 1\n",
             "test");
     ASSERT_TRUE(tuning.has_value());
@@ -594,6 +595,7 @@ TEST(IspTuningTest, Parse) {
     EXPECT_FLOAT_EQ(tuning->lens->aperture, 1.7f);
     EXPECT_FLOAT_EQ(tuning->lens->horizontal_fov, 64.8f);
     EXPECT_FLOAT_EQ(tuning->luma_denoise, 3.5f);
+    EXPECT_DOUBLE_EQ(tuning->flash_ratio, 4.7);
     ASSERT_EQ(tuning->white_locus.size(), 3u);
     EXPECT_DOUBLE_EQ(tuning->white_locus[0].red, 0.47);
     EXPECT_DOUBLE_EQ(tuning->white_locus[2].blue, 0.30);
@@ -886,6 +888,109 @@ TEST(Isp3AWhiteBalanceTest, PresetModesSelectOrderedGainsAndResumeAuto) {
     isp_3a.Update(ZoneStats({{Zone(0.2, 0.4703, 0.572), 192}}));
     EXPECT_NEAR(isp_3a.params().red_gain, 1.0 / 0.4703, 0.01);
     EXPECT_NEAR(isp_3a.params().blue_gain, 1.0 / 0.572, 0.01);
+}
+
+// What a scene of zones with the light `ambient` + `torch` (per unit of
+// exposure) looks like.
+IspStats Exposed(const std::vector<IspZone>& ambient, const std::vector<IspZone>& torch,
+                 double torch_factor, double exposure) {
+    IspStats stats;
+    stats.valid = true;
+    for (size_t i = 0; i < ambient.size(); ++i) {
+        const auto level = [&](double IspZone::*color) {
+            return (ambient[i].*color + torch_factor * torch[i].*color) * exposure;
+        };
+        IspZone zone = {level(&IspZone::red), level(&IspZone::green), level(&IspZone::blue)};
+        if (std::max({zone.red, zone.green, zone.blue}) > 1.0) zone.saturated = 1.0;
+        zone.red = std::min(zone.red, 1.0);
+        zone.green = std::min(zone.green, 1.0);
+        zone.blue = std::min(zone.blue, 1.0);
+        stats.red += zone.red / ambient.size();
+        stats.green += zone.green / ambient.size();
+        stats.blue += zone.blue / ambient.size();
+        stats.saturated += zone.saturated / ambient.size();
+        stats.zones.push_back(zone);
+    }
+    return stats;
+}
+
+constexpr size_t kZones = IspStats::kZoneColumns * IspStats::kZoneRows;
+
+TEST(Isp3AFlashTest, MetersTheFlash) {
+    const std::vector<IspZone> ambient(kZones, {1e-6, 1e-6, 1e-6});
+    const std::vector<IspZone> torch(kZones, {2e-6, 4e-6, 2e-6});
+    Isp3A isp_3a(nullptr);
+    // Measured at whatever exposure, the result is the same.
+    for (const double lit_exposure : {10'000.0, 40'000.0}) {
+        const auto flash = isp_3a.MeterFlash(Exposed(ambient, torch, 0, 100'000), 100'000,
+                                             Exposed(ambient, torch, 1, lit_exposure),
+                                             lit_exposure, 5.0);
+        ASSERT_TRUE(flash.has_value());
+        // Gray at the target, in the light of the scene with the flash.
+        EXPECT_NEAR(flash->exposure * (1e-6 + 5 * 4e-6), Isp3A::kTargetLuminance, 1e-3);
+        EXPECT_NEAR(flash->red_gain, 21.0 / 11.0, 0.01);
+        EXPECT_NEAR(flash->blue_gain, 21.0 / 11.0, 0.01);
+    }
+
+    isp_3a.SetLocks(false, true);
+    const auto locked = isp_3a.MeterFlash(Exposed(ambient, torch, 0, 100'000), 100'000,
+                                          Exposed(ambient, torch, 1, 10'000), 10'000, 5.0);
+    ASSERT_TRUE(locked.has_value());
+    EXPECT_DOUBLE_EQ(locked->red_gain, isp_3a.params().red_gain);
+
+    EXPECT_FALSE(isp_3a.MeterFlash({}, 1, Exposed(ambient, torch, 1, 1), 1, 5.0).has_value());
+}
+
+TEST(Isp3AFlashTest, FlashOutOfReach) {
+    const std::vector<IspZone> ambient(kZones, {2e-6, 2e-6, 2e-6});
+    const std::vector<IspZone> none(kZones);
+    Isp3A isp_3a(nullptr);
+    const auto stats = Exposed(ambient, none, 0, 90'000);
+    const auto flash = isp_3a.MeterFlash(stats, 90'000, stats, 90'000, 5.0);
+    ASSERT_TRUE(flash.has_value());
+    EXPECT_NEAR(flash->exposure, 90'000, 100);
+}
+
+TEST(Isp3AFlashTest, NearSubjectDoesNotClip) {
+    // A tenth of the frame is close to the flash, the rest far away.
+    const std::vector<IspZone> ambient(kZones, {1e-7, 1e-7, 1e-7});
+    std::vector<IspZone> torch(kZones);
+    std::fill(torch.begin(), torch.begin() + kZones / 10, IspZone{1e-5, 1e-5, 1e-5});
+    Isp3A isp_3a(nullptr);
+    const auto flash = isp_3a.MeterFlash(Exposed(ambient, torch, 0, 500'000), 500'000,
+                                         Exposed(ambient, torch, 1, 20'000), 20'000, 5.0);
+    ASSERT_TRUE(flash.has_value());
+    EXPECT_NEAR(flash->exposure * 5e-5, 0.7, 0.01);
+}
+
+TEST(Isp3AFlashTest, ClippedWindowIsNotTheFlash) {
+    // A window that clips in both frames, in a dim room the flash lights.
+    std::vector<IspZone> ambient(kZones, {1e-6, 1e-6, 1e-6});
+    std::fill(ambient.begin(), ambient.begin() + kZones / 5, IspZone{1e-3, 1e-3, 1e-3});
+    std::vector<IspZone> torch(kZones, {1e-6, 1e-6, 1e-6});
+    Isp3A isp_3a(nullptr);
+    const auto flash = isp_3a.MeterFlash(Exposed(ambient, torch, 0, 50'000), 50'000,
+                                         Exposed(ambient, torch, 1, 5'000), 5'000, 5.0);
+    ASSERT_TRUE(flash.has_value());
+    // The window gets no worse, and the room gets the light of the flash.
+    EXPECT_LE(flash->exposure, 50'000);
+    EXPECT_GT(flash->exposure, 25'000);
+}
+
+TEST_F(Isp3ATest, Flash) {
+    isp_3a_.SetTotalExposure(800);
+    const double red = isp_3a_.params().red_gain;
+    isp_3a_.BeginFlash(Isp3A::FlashExposure{200, 1.5, 1.7});
+    EXPECT_EQ(exposure(), 200);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().red_gain, 1.5);
+    // Its frames do not count.
+    for (int i = 0; i < 5; ++i) Step(Stats(0.9, 0.5));
+    EXPECT_EQ(exposure(), 200);
+    isp_3a_.EndFlash(800);
+    EXPECT_EQ(exposure(), 800);
+    EXPECT_DOUBLE_EQ(isp_3a_.params().red_gain, red);
+    Step(Stats(0.9));
+    EXPECT_LT(exposure(), 800);
 }
 
 TEST(Isp3AWhiteBalanceTest, Settled) {

@@ -408,11 +408,48 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     Apply3ASettings(settings);
     if (raw_) sensor_history_.Set(SensorState(), Now(CLOCK_MONOTONIC));
     if (hardware_isp_.has_value()) hardware_isp_->Apply(isp_3a_.params());
-    if (still && isp_3a_.manual_changes() != changes) {
-        // The sensor finishes the current frame and the one it already exposes.
-        settled_after_ns_ = Now(CLOCK_MONOTONIC) + old_frame_ns + FrameNs();
-    }
+    if (still && isp_3a_.manual_changes() != changes) WaitForExposure(old_frame_ns);
     return {};
+}
+
+void CaptureStream::WaitForExposure(int64_t old_frame_ns) {
+    // The sensor finishes the current frame and the one it already exposes.
+    settled_after_ns_ = Now(CLOCK_MONOTONIC) + old_frame_ns + FrameNs();
+}
+
+double CaptureStream::Sensitivity() const {
+    return isp_.tuning().Sensitivity(mode_.size.width, mode_.size.height);
+}
+
+void CaptureStream::BeginFlash(const std::optional<Measurement>& unlit,
+                               const std::optional<Measurement>& lit) {
+    Discard();
+    std::optional<Isp3A::FlashExposure> flash;
+    if (raw_ && unlit.has_value() && lit.has_value()) {
+        flash = isp_3a_.MeterFlash(unlit->stats, unlit->exposure, lit->stats, lit->exposure,
+                                   isp_.tuning().flash_ratio);
+    }
+    const int64_t old_frame_ns = FrameNs();
+    if (flash.has_value()) {
+        LOG(INFO) << "flash: exposure " << flash->exposure << " (" << unlit->exposure
+                  << " without, " << lit->exposure << " at torch brightness), white balance "
+                  << flash->red_gain << "/" << flash->blue_gain;
+        flash->exposure /= Sensitivity();
+        unlit_exposure_ = unlit->total_exposure;
+    }
+    isp_3a_.BeginFlash(flash);
+    if (!flash.has_value() || !device_->IsStreaming()) return;
+    sensor_history_.Set(SensorState(), Now(CLOCK_MONOTONIC));
+    WaitForExposure(old_frame_ns);
+}
+
+void CaptureStream::EndFlash() {
+    Discard();
+    if (unlit_exposure_.has_value()) *unlit_exposure_ /= Sensitivity();
+    isp_3a_.EndFlash(std::exchange(unlit_exposure_, std::nullopt));
+    if (raw_ && device_->IsStreaming()) {
+        sensor_history_.Set(SensorState(), Now(CLOCK_MONOTONIC));
+    }
 }
 
 int64_t CaptureStream::LineNs() const {
@@ -510,7 +547,7 @@ std::optional<int64_t> CaptureStream::WindowExposed(int64_t frame_ns,
 }
 
 Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
-                                                        int64_t not_before_ns, RawImage* raw) {
+                                                         const FrameLight& light, RawImage* raw) {
     if (!format_.has_value() || !device_->IsStreaming()) {
         return Error(EINVAL) << device_->Info().name << ": not streaming";
     }
@@ -529,8 +566,14 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                                                 frame_size_.height * line_ns)
                         : SensorState();
 
-        if (frame->timestamp_ns > 0 && frame->timestamp_ns < not_before_ns &&
-            stale++ < kMaxStaleFrames) {
+        const int64_t exposed_ns =
+                sensor.exposure_lines.has_value() && line_ns > 0 && frame->timestamp_ns > 0
+                        ? frame->timestamp_ns -
+                                  (frame_size_.height + *sensor.exposure_lines) * line_ns
+                        : 0;
+        const bool unlit = frame->timestamp_ns < light.not_before_ns ||
+                           (exposed_ns > 0 && exposed_ns < light.exposed_after_ns);
+        if (frame->timestamp_ns > 0 && unlit && stale++ < kMaxStaleFrames) {
             if (auto queued = device_->QueueFrame(frame->index); !queued.ok()) {
                 if (queued.error().code().value() == ENODEV) return queued.error();
                 LOG(WARNING) << queued.error().message();
@@ -548,7 +591,10 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             continue;
         }
 
-        const bool focus = af_.available() && af_frames_ && active_array_.width > 0;
+        if (light.exposed) light.exposed();
+
+        const bool focus =
+                af_.available() && af_frames_ && active_array_.width > 0 && !light.exposed;
         const Rect window =
                 focus ? ToCaptureCoordinates(af_region_, active_array_, ProcessedSize()) : Rect{};
         bool measured = false;
@@ -616,7 +662,14 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                              : ConvertToI420(*format_, *frame, image);
         }
         if (raw != nullptr) converted = converted && isp_.Unpack(*format_, *frame, raw);
+        std::optional<Measurement> measurement;
         if (raw_ && converted) {
+            if (sensor.exposure_lines.has_value()) {
+                const double exposure =
+                        *sensor.exposure_lines * sensor.analogue_gain * Sensitivity();
+                measurement = {isp_.stats(), exposure,
+                               exposure * isp_3a_.params().digital_gain, exposed_ns};
+            }
             isp_3a_.Update(isp_.stats());
             sensor_history_.Set(SensorState(), Now(CLOCK_MONOTONIC));
         }
@@ -638,15 +691,15 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             LOG(WARNING) << queued.error().message();
         }
         if (converted) {
-            return Frame{timestamp, frame->timestamp_ns, exposure, roi,
+            return Frame{timestamp, frame->timestamp_ns, exposure, std::move(measurement), roi,
                          image != nullptr ? image->size() : Size{}};
         }
     }
     return Error(EIO) << device_->Info().name << ": no usable frame";
 }
 
-Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns, RawImage* raw) {
-    if (raw != nullptr) {
+Result<int64_t> CaptureStream::Capture(I420Image* image, const FrameLight& light, RawImage* raw) {
+    if (raw != nullptr || light.exposed) {
         Discard();
     } else {
         Settle();
@@ -654,22 +707,23 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, int64_t not_before_ns, 
     std::optional<Result<Frame>> ready = std::exchange(prefetched_, std::nullopt);
     if (ready.has_value() && ready->ok()) {
         const int64_t age = Now(CLOCK_MONOTONIC) - (*ready)->monotonic_ns;
-        if ((*ready)->monotonic_ns <= 0 || (*ready)->monotonic_ns < not_before_ns ||
+        if ((*ready)->monotonic_ns <= 0 || (*ready)->monotonic_ns < light.not_before_ns ||
             age > 3 * FrameNs() || (*ready)->roi != roi_) {
             ready.reset();
         } else {
             std::swap(*image, next_);
         }
     }
-    if (!ready.has_value()) ready = CaptureFrame(image, not_before_ns, raw);
+    if (!ready.has_value()) ready = CaptureFrame(image, light, raw);
     if (!ready->ok()) return ready->error();
 
     focus_ = {.state = af_.state(), .moving = af_.moving(), .distance = af_.distance()};
     exposure_ = (*ready)->exposure;
+    measurement_ = std::move((*ready)->measurement);
     frame_roi_ = (*ready)->roi;
     image_size_ = (*ready)->size;
     if (prefetch_ && af_frames_) {
-        pending_ = std::async(std::launch::async, [this] { return CaptureFrame(&next_, 0); });
+        pending_ = std::async(std::launch::async, [this] { return CaptureFrame(&next_, {}); });
     }
     return (*ready)->timestamp_ns;
 }

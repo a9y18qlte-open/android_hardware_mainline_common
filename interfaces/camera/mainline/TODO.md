@@ -77,10 +77,7 @@ Quality, mostly for the phones (CAMSS + software ISP):
    focus measure) is implemented and verified on rear `imx576`.
 5. Exposure compensation (`AE_COMPENSATION_RANGE` is 0 now), through the
    ISP's AE target or V4L2 exposure controls.
-6. Flash: real flash current through the LED flash class strobe
-   (`flash_brightness`, `flash_timeout`, `flash_strobe`) timed to the
-   capture frame; auto flash decided from the ISP's exposure and gain rather
-   than preview brightness.
+6. Flash: strobe V4L2 flash sub-devices.
 7. Media pipelines: use scaling stages instead of passing sizes through
    (only the hardware ISP scales).
 

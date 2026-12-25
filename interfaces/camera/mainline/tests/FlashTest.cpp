@@ -52,6 +52,46 @@ TEST_F(LedClassTest, SysfsLed) {
     EXPECT_EQ(Brightness("white:flash"), "0");
 }
 
+TEST_F(LedClassTest, SysfsStrobe) {
+    AddLed("white:flash", "22\n");
+    const std::string dir = std::string(dir_.path) + "/white:flash/";
+    const auto write = [&](const char* name, const char* value) {
+        ASSERT_TRUE(::android::base::WriteStringToFile(value, dir + name));
+    };
+    const auto read = [&](const char* name) {
+        std::string value;
+        ::android::base::ReadFileToString(dir + name, &value);
+        return value;
+    };
+    // Not an LED flash class device.
+    auto torch = OpenSysfsFlashLed("white:flash", dir_.path);
+    ASSERT_TRUE(torch.ok());
+    EXPECT_FALSE((*torch)->CanStrobe());
+    EXPECT_FALSE((*torch)->Strobe(1000).ok());
+
+    write("max_flash_brightness", "1500000\n");
+    write("max_flash_timeout", "1600000\n");
+    write("flash_brightness", "300000\n");
+    write("flash_timeout", "100000\n");
+    write("flash_strobe", "0\n");
+    auto led = OpenSysfsFlashLed("white:flash", dir_.path);
+    ASSERT_TRUE(led.ok());
+    ASSERT_TRUE((*led)->CanStrobe());
+    ASSERT_TRUE((*led)->SetLevel(22).ok());
+    ASSERT_TRUE((*led)->Strobe(500'000).ok());
+    EXPECT_EQ(read("flash_brightness"), "1500000");
+    EXPECT_EQ(read("flash_timeout"), "500000");
+    EXPECT_EQ(read("flash_strobe"), "1");
+    ASSERT_TRUE((*led)->SetLevel(0).ok());
+    EXPECT_EQ(read("flash_strobe"), "0");
+    EXPECT_EQ(Brightness("white:flash"), "0");
+    // Within the limit of the LED.
+    ASSERT_TRUE((*led)->Strobe(5'000'000).ok());
+    EXPECT_EQ(read("flash_timeout"), "1600000");
+    led->reset();
+    EXPECT_EQ(read("flash_strobe"), "0");
+}
+
 TEST_F(LedClassTest, SysfsLedErrors) {
     AddLed("zero:flash", "0\n");
     EXPECT_FALSE(OpenSysfsFlashLed("zero:flash", dir_.path).ok());
@@ -143,6 +183,33 @@ TEST_F(FlashTest, UnavailableWhileAcquired) {
     EXPECT_EQ(statuses_, (std::vector<TorchModeStatus>{TorchModeStatus::AVAILABLE_ON,
                                                        TorchModeStatus::NOT_AVAILABLE,
                                                        TorchModeStatus::AVAILABLE_OFF}));
+}
+
+TEST_F(FlashTest, Strobe) {
+    // Neither LED can.
+    flash_->Acquire();
+    EXPECT_FALSE(flash_->CanStrobe());
+    EXPECT_FALSE(flash_->Strobe(std::chrono::seconds(1)));
+
+    std::vector<std::unique_ptr<FlashLed>> leds;
+    leds.push_back(std::make_unique<FakeFlashLed>("white", 100, white_, true));
+    leds.push_back(std::make_unique<FakeFlashLed>("yellow", 10, yellow_));
+    Flash flash(std::move(leds));
+    // Only for a session.
+    EXPECT_FALSE(flash.CanStrobe());
+    flash.Acquire();
+    EXPECT_TRUE(flash.CanStrobe());
+    ASSERT_TRUE(flash.Strobe(std::chrono::seconds(1)));
+    EXPECT_EQ(white_->load(), FakeFlashLed::kStrobe);
+    EXPECT_EQ(yellow_->load(), 10);
+    EXPECT_FALSE(flash.Strobe(std::chrono::seconds(1)));
+    flash.SetLit(false);
+    EXPECT_EQ(white_->load(), 0);
+    EXPECT_EQ(yellow_->load(), 0);
+    // The LEDs have to cool down.
+    EXPECT_FALSE(flash.CanStrobe());
+    EXPECT_FALSE(flash.Strobe(std::chrono::seconds(1)));
+    EXPECT_EQ(white_->load(), 0);
 }
 
 TEST_F(FlashTest, Detach) {

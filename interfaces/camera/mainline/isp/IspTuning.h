@@ -111,6 +111,8 @@ struct IspTuning {
     // to incandescent): where white balance looks for neutral areas.
     std::vector<WhitePoint> white_locus;
     NoiseModel noise;
+    // Light of the flash at its flash current, relative to torch brightness.
+    double flash_ratio = 4.0;
 
     // Sensitivity of the mode of that size, 1 when not listed.
     double Sensitivity(int32_t width, int32_t height) const;
@@ -130,6 +132,7 @@ struct IspTuning {
 //   af_settle <milliseconds>
 //   lens <focal_mm> <aperture> <hfov_deg>
 //   noise <shot> <read>
+//   flash_ratio <factor>   (light of the flash over that of the torch)
 //   awb_locus <r/g> <b/g> [<r/g> <b/g>...]   (gray under 2+ light sources)
 // Unknown keys and malformed lines are logged and skipped.
 std::optional<IspTuning> LoadIspTuning(const std::string& path);

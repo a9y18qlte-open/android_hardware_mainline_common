@@ -14,8 +14,8 @@
 
 namespace aidl::android::hardware::camera::mainline {
 
-// One flash LED, driven at torch (continuous) brightness. Abstract for the
-// unit tests.
+// One flash LED, driven at torch (continuous) brightness, or for a moment at
+// its flash current. Abstract for the unit tests.
 class FlashLed {
   public:
     virtual ~FlashLed() = default;
@@ -23,15 +23,24 @@ class FlashLed {
     virtual const std::string& Name() const = 0;
     // Brightness levels above off; at least 1.
     virtual int32_t MaxLevel() const = 0;
-    // Sets the brightness, 0 turns the LED off.
+    // Sets the brightness, 0 turns the LED off. Ends a strobe.
     virtual ::android::base::Result<void> SetLevel(int32_t level) = 0;
+
+    // Whether the LED has a flash current.
+    virtual bool CanStrobe() const { return false; }
+    // Lights the LED at its flash current, for `duration_us` at most (the
+    // hardware turns it off).
+    virtual ::android::base::Result<void> Strobe(int64_t /*duration_us*/) {
+        return ::android::base::Error() << Name() << ": no strobe";
+    }
 };
 
 // The directory LED class devices are listed in.
 constexpr char kLedClassDir[] = "/sys/class/leds";
 
 // An LED class device, `<leds_dir>/<name>`: `brightness` from 0 to
-// `max_brightness`.
+// `max_brightness`. LED flash class devices have `flash_brightness`,
+// `flash_timeout` and `flash_strobe` as well; writable ones make it strobe.
 ::android::base::Result<std::unique_ptr<FlashLed>> OpenSysfsFlashLed(
         const std::string& name, const std::string& leds_dir = kLedClassDir);
 

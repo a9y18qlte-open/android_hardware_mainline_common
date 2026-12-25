@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -58,6 +59,28 @@ struct ExposureState {
     IspLook look;
 };
 
+// What a frame measured, and how it was exposed.
+struct Measurement {
+    IspStats stats;
+    // Exposure lines x analogue gain factor, at 1x mode sensitivity.
+    double exposure = 0.0;
+    // The same with the digital gain that AE wanted.
+    double total_exposure = 0.0;
+    // When its first row started to expose (CLOCK_MONOTONIC), 0 if unknown.
+    int64_t exposed_ns = 0;
+};
+
+// Light a frame has to be taken with.
+struct FrameLight {
+    // The frame was read out after this time (CLOCK_MONOTONIC), e.g. some time
+    // after the flash came on; 0 for any frame.
+    int64_t not_before_ns = 0;
+    // All of it was exposed after this time.
+    int64_t exposed_after_ns = 0;
+    // Called as soon as the frame is there, before it is processed.
+    std::function<void()> exposed;
+};
+
 // The capture device of a session: streams in the capture mode of the
 // current stream configuration and turns frames into I420 images.
 class CaptureStream {
@@ -90,14 +113,20 @@ class CaptureStream {
 
     // Waits for the next usable frame and converts it into `image`. Returns
     // its CLOCK_BOOTTIME timestamp. Frames the driver flags as corrupt or
-    // that fail to decode are skipped, and so are frames that started before
-    // `not_before_ns` (CLOCK_MONOTONIC, e.g. before the flash came on).
+    // that fail to decode are skipped, and so are frames without the `light`.
     // ENODEV means the device is gone. While the session handles a frame, the
     // next one is converted in the background.
     // When `raw` is set, it gets the samples of the frame. `image` may be null
     // then.
-    ::android::base::Result<int64_t> Capture(I420Image* image, int64_t not_before_ns = 0,
+    ::android::base::Result<int64_t> Capture(I420Image* image, const FrameLight& light = {},
                                              RawImage* raw = nullptr);
+
+    // Exposes the next frames for the flash, from what was measured without it
+    // and with the flash at torch brightness. Without these the exposure stays.
+    // EndFlash() goes back to the exposure for `unlit`.
+    void BeginFlash(const std::optional<Measurement>& unlit,
+                    const std::optional<Measurement>& lit);
+    void EndFlash();
 
     void Stop();
     void ParkLens() { af_.Park(); }
@@ -110,17 +139,20 @@ class CaptureStream {
     const FocusState& focus() const { return focus_; }
     // Exposure state as of the last frame Capture() returned.
     const ExposureState& exposure() const { return exposure_; }
+    // What that frame measured (raw Bayer capture modes only).
+    const std::optional<Measurement>& measurement() const { return measurement_; }
 
   private:
     struct Frame {
         int64_t timestamp_ns;
         int64_t monotonic_ns;
         ExposureState exposure;
+        std::optional<Measurement> measurement;
         std::optional<Rect> roi;
         Size size;
     };
 
-    ::android::base::Result<Frame> CaptureFrame(I420Image* image, int64_t not_before_ns,
+    ::android::base::Result<Frame> CaptureFrame(I420Image* image, const FrameLight& light,
                                                 RawImage* raw = nullptr);
     Rect MapRegionFor(const Rect& region, const std::optional<Rect>& roi, Size image) const;
     // Size of the images of the software ISP, or of the frames of a mode that
@@ -141,6 +173,9 @@ class CaptureStream {
     SensorHistory::State SensorState() const;
     void Settle();
     void Discard();
+    // Exposure changes made up to now show in the frames after this time.
+    void WaitForExposure(int64_t old_frame_ns);
+    double Sensitivity() const;
     // When the first row of `window` (in pixels of the image) of a frame
     // read out by `frame_ns` started its exposure, if known.
     std::optional<int64_t> WindowExposed(int64_t frame_ns, const Rect& window) const;
@@ -185,6 +220,9 @@ class CaptureStream {
     int64_t settled_after_ns_ = 0;
     FocusState focus_;
     ExposureState exposure_;
+    std::optional<Measurement> measurement_;
+    // Total exposure at 1x sensitivity to go back to after the flash.
+    std::optional<double> unlit_exposure_;
     I420Image next_;
     std::future<::android::base::Result<Frame>> pending_;
     std::optional<::android::base::Result<Frame>> prefetched_;
