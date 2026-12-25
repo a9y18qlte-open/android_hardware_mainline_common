@@ -13,7 +13,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <future>
+#include <memory>
 #include <utility>
+#include <vector>
 
 #include <android-base/logging.h>
 
@@ -44,6 +47,8 @@ constexpr std::chrono::milliseconds kMinFrameTimeout{1500};
 constexpr int32_t kExposureMarginLines = 32;
 
 constexpr uint32_t kCaptureBuffers = 6;
+// Of the large frames of a still, which take long to allocate.
+constexpr uint32_t kStillBuffers = 4;
 // From this frame rate on, a delay may not cost a frame.
 constexpr double kFastFrameRate = 45.0;
 // How long frames may wait then, as a rate.
@@ -238,7 +243,10 @@ void CaptureStream::DropHardwareIsp() {
 
 Result<void> CaptureStream::StartStreaming() {
     // Some sensors do not answer now and then right after power on.
-    const uint32_t buffers = kCaptureBuffers + static_cast<uint32_t>(Backlog());
+    const uint32_t buffers =
+            still_quality_ && !hardware_isp_.has_value()
+                    ? kStillBuffers
+                    : kCaptureBuffers + static_cast<uint32_t>(Backlog());
     const auto start = [&](VideoDevice* device) {
         device->SetBacklog(Backlog());
         auto started = device->StartStreaming(buffers);
@@ -649,15 +657,15 @@ bool CaptureStream::ProcessStill(const CapturedFrame& frame, const SensorHistory
     bool more = give_back(frame);
     if (!unpacked) return false;
 
+    // Frames are only taken in as long as they come: while large ones do, everything
+    // else is slow.
     const int64_t start = Now(CLOCK_MONOTONIC);
-    const auto merger = WantsBurst()
-                                ? isp_.StartMerger(*format_, reference, params.analogue_gain)
-                                : nullptr;
-    int merged = 1;
-    if (merger != nullptr) {
+    std::vector<RawImage> others;
+    std::unique_ptr<FrameMerger> merger;
+    if (WantsBurst()) {
+        merger = isp_.StartMerger(*format_, reference, params.analogue_gain);
         const auto frames = std::min<int64_t>(
                 kBurstFrames, 1 + kMaxBurstNs / std::max<int64_t>(FrameNs(), 1));
-        RawImage next;
         for (int i = 1; i < frames && more; ++i) {
             auto captured = device_->DequeueFrame(kMinFrameTimeout);
             if (!captured.ok()) {
@@ -666,28 +674,39 @@ bool CaptureStream::ProcessStill(const CapturedFrame& frame, const SensorHistory
             }
             const SensorHistory::State state = sensor_history_.Frame(
                     captured->sequence, captured->timestamp_ns, frame_size_.height * LineNs());
-            const bool usable = state.exposure_lines == sensor.exposure_lines &&
-                                state.analogue_gain == sensor.analogue_gain &&
-                                isp_.Unpack(*format_, *captured, &next);
+            RawImage other;
+            if (state.exposure_lines == sensor.exposure_lines &&
+                state.analogue_gain == sensor.analogue_gain &&
+                isp_.Unpack(*format_, *captured, &other)) {
+                others.push_back(std::move(other));
+            }
             more = give_back(*captured);
-            if (!usable) continue;
-            merger->Add(next);
-            ++merged;
         }
-        if (merged > 1) merger->Finish(&reference);
     }
+    const int64_t taken = Now(CLOCK_MONOTONIC);
+    std::future<void> stopped;
     if (mode_.size != preview_.mode.size || mode_.fourcc != preview_.mode.fourcc) {
         // The next request most likely needs the other mode. Until then these large
         // frames only keep the memory busy.
         carried_exposure_ = isp_3a_.TotalExposure() * Sensitivity();
-        StopStreaming();
+        stopped = std::async(std::launch::async, [this] { StopStreaming(); });
     }
+    const size_t merged = merger != nullptr ? 1 + others.size() : 1;
+    if (merged > 1) {
+        for (RawImage& other : others) {
+            merger->Add(other);
+            other = {};
+        }
+        merger->Finish(&reference);
+    }
+    if (stopped.valid()) stopped.get();
     const int64_t averaged = Now(CLOCK_MONOTONIC);
     const bool processed =
             merged > 1 ? isp_.ProcessStill(*format_, reference, *merger, params, image, roi_)
                        : isp_.ProcessStill(*format_, reference, params, image, roi_);
-    LOG(DEBUG) << "still capture: " << merged << " frames in " << (averaged - start) / 1'000'000
-               << " ms, processed in " << (Now(CLOCK_MONOTONIC) - averaged) / 1'000'000 << " ms";
+    LOG(DEBUG) << "still capture: " << merged << " frames in " << (taken - start) / 1'000'000
+               << " ms, averaged in " << (averaged - taken) / 1'000'000 << " ms, processed in "
+               << (Now(CLOCK_MONOTONIC) - averaged) / 1'000'000 << " ms";
     return processed;
 }
 
