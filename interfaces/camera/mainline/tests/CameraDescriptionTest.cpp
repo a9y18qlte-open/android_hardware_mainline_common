@@ -12,6 +12,7 @@
 #include <set>
 #include <tuple>
 
+#include <aidl/android/hardware/camera/metadata/RequestAvailableDynamicRangeProfilesMap.h>
 #include <aidl/android/hardware/graphics/common/Dataspace.h>
 #include <aidl/android/hardware/graphics/common/PixelFormat.h>
 #include <gtest/gtest.h>
@@ -30,6 +31,7 @@ using device::StreamConfiguration;
 using device::StreamConfigurationMode;
 using device::StreamRotation;
 using device::StreamType;
+using metadata::RequestAvailableDynamicRangeProfilesMap;
 
 CameraCandidate Webcam(bool internal = false, Facing facing = Facing::kBack, int rotation = 0) {
     CameraCandidate candidate;
@@ -78,6 +80,8 @@ Stream MakeStream(int id, int width, int height, PixelFormat format,
     stream.dataSpace = dataspace;
     stream.rotation = StreamRotation::ROTATION_0;
     stream.groupId = -1;
+    stream.dynamicRangeProfile = RequestAvailableDynamicRangeProfilesMap::
+            ANDROID_REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES_MAP_STANDARD;
     stream.colorSpace = -1;
     return stream;
 }
@@ -392,7 +396,7 @@ TEST(PlanStreamsTest, Rejected) {
                    MakeStream(2, 640, 480, PixelFormat::IMPLEMENTATION_DEFINED)}));
     reject(Config({MakeStream(0, 640, 480, PixelFormat::BLOB),
                    MakeStream(1, 640, 480, PixelFormat::BLOB)}));
-    reject(Config({MakeStream(0, 800, 600, PixelFormat::YCBCR_420_888)}));
+    reject(Config({MakeStream(0, 700, 500, PixelFormat::YCBCR_420_888)}));
     reject(Config({MakeStream(0, 640, 480, PixelFormat::RGBA_8888)}));
     reject(Config({MakeStream(0, 640, 480, PixelFormat::BLOB, Dataspace::DEPTH)}));
     reject(Config({MakeStream(0, 640, 480, PixelFormat::BLOB, Dataspace::HEIF)}));

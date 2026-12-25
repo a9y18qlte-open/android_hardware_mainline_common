@@ -104,7 +104,7 @@ TEST(StreamPlannerTest, PlanAvoidsEmulatedFormats) {
 
 TEST(StreamPlannerTest, IgnoresUnusableFormats) {
     StreamPlanner planner({
-            Format(V4L2_PIX_FMT_SGRBG10, {Frame(2592, 1944, {{1, 30}})}),
+            Format(V4L2_PIX_FMT_H264, {Frame(2592, 1944, {{1, 30}})}),
             Format(V4L2_PIX_FMT_YUYV,
                    {Frame(640, 480, {}), Frame(0, 0, {{1, 30}}), Frame(320, 240, {{1, 30}})}),
     });

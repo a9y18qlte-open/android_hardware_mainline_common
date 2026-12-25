@@ -16,6 +16,7 @@
 #include <aidl/android/hardware/camera/device/BnCameraDeviceCallback.h>
 #include <aidl/android/hardware/camera/device/CameraBlob.h>
 #include <aidl/android/hardware/camera/device/CameraBlobId.h>
+#include <aidl/android/hardware/camera/metadata/RequestAvailableDynamicRangeProfilesMap.h>
 #include <aidl/android/hardware/graphics/common/BufferUsage.h>
 #include <fmq/AidlMessageQueue.h>
 #include <gtest/gtest.h>
@@ -50,6 +51,7 @@ using device::Stream;
 using device::StreamBuffer;
 using device::StreamBufferRet;
 using device::StreamConfiguration;
+using metadata::RequestAvailableDynamicRangeProfilesMap;
 
 constexpr int kWidth = 640;
 constexpr int kHeight = 480;
@@ -175,6 +177,8 @@ Stream MakeStream(int id, int width, int height, PixelFormat format,
     stream.dataSpace = Dataspace::UNKNOWN;
     stream.rotation = device::StreamRotation::ROTATION_0;
     stream.groupId = -1;
+    stream.dynamicRangeProfile = RequestAvailableDynamicRangeProfilesMap::
+            ANDROID_REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES_MAP_STANDARD;
     stream.colorSpace = -1;
     return stream;
 }
