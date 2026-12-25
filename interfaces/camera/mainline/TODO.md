@@ -15,7 +15,8 @@ Everything `INITIAL_IMPLEMENTATION.md` asks for is implemented.
 | Media controller sensors, software ISP, facing / rotation from firmware | `msm8953-xiaomi-vince` (`mi8953_a` device tree; ov5675 behind CAMSS): preview, still capture, video |
 | Media controller sensor format discovery (active Bayer order selected; other Bayer orders filtered) | Tested live on nabu; verified running |
 | `mbus_jpeg=false` (`i9100_mainline`, rear sensor behind FIMC) | not verified: written after Aperture photo mode got no frames from the JPEG still capture mode; needs a rebuild and a retest |
-| 60 fps and 1440p of an IMX576 through the hardware ISP | `a9y18qlte`: 1080p and 1440p streams at 60 fps without a missing frame; Aperture's 1080p60 recordings come out at 39 fps, as the encoder driver goes by the 30 fps the app sets it up for |
+| 60 fps and 1440p of an IMX576 through the hardware ISP | `a9y18qlte`: 1080p and 1440p streams at 60 fps without a missing frame; Aperture's 1080p60 recordings come out at 39 fps, as the V4L2 Codec2 service holds H.264 to the 30 fps of the level that the app's settings give |
+| High speed sessions of an IMX576 | `a9y18qlte`: 1080p at 120 fps and 720p at 240 fps for preview and video streams without a missing frame (Camera2 test client); CTS not run |
 | Flash and torch | unit tests only; no test device has a flash LED yet |
 | Camera hwdb (`70-cameras.hwdb`, installed by the device tree) | not verified: tests pushed only the APEX. It covers few devices, mostly x86 laptops, so it is low priority |
 | Discovery format cache (one lookup per video node and code per scan) | not built yet |

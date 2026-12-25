@@ -290,9 +290,16 @@ Everything is derived from what the capture node offers:
   way for the highest rate offered, e.g. a 16:9 mode of the sensor at 60 fps.
   Regions, metering and lens shading follow the part of the scene it shows.
   From 45 fps on, frames wait in more buffers instead of being dropped, only
-  every other one is measured (AE, AWB, AF), and
-  zoomed images are cut out of those of the hardware ISP. Raw Bayer modes that
-  only run faster than 60 fps are not used yet.
+  about 30 per second are measured (AE, AWB, AF), and zoomed images are cut out
+  of those of the hardware ISP.
+* Raw Bayer modes that only run faster than 60 fps are for constrained high
+  speed sessions (slow motion), which need a hardware ISP: 3840x2160, 1920x1080
+  and 1280x720 at every rate from 120 fps, in steps of 30, that a mode
+  containing the size has. Each comes as a fixed range for the video and one
+  from 30 fps for the preview, which gets 30 frames per second of the same
+  sensor mode with the same exposure limit. The batch size is the rate divided
+  by 30. Sessions have one or two `PRIVATE` streams of the same size; 3A is
+  automatic and post-processing `FAST` whatever the request says.
 * AE target fps ranges: a fixed range for every frame rate the device offers,
   plus a variable one from 15 fps up unless that would narrow the field of view.
 * Digital zoom up to 8x, center crop only.
