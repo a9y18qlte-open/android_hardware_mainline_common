@@ -54,6 +54,9 @@ struct Properties {
     // Let a hardware ISP make the preview and video images of such sensors.
     bool hardware_isp = true;
 
+    // Mains frequency (50 or 60 Hz) the AUTO antibanding mode assumes.
+    int mains_hz = 50;
+
     // False: leave JPEG_1X8 out of the formats of media controller sensors,
     // for those whose JPEG mode is a still capture that cannot stream.
     bool mbus_jpeg = true;

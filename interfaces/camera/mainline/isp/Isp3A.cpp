@@ -279,6 +279,11 @@ int32_t Isp3A::LongestAeExposure() const {
     return longest;
 }
 
+int32_t Isp3A::AvoidFlicker(int32_t lines) const {
+    if (flicker_period_ <= 1.0 || lines < flicker_period_) return lines;
+    return static_cast<int32_t>(std::lround(std::floor(lines / flicker_period_) * flicker_period_));
+}
+
 bool Isp3A::SetExposureLines(int32_t lines) {
     int32_t extra = 0;
     if (blanking_range_.has_value()) {
@@ -550,7 +555,7 @@ bool Isp3A::Expose(double ratio) {
             }
             wanted = std::max(wanted, std::min<double>(target / gain, longest));
         }
-        new_exposure = std::max(static_cast<int32_t>(std::lround(wanted)), minimum);
+        new_exposure = std::max(AvoidFlicker(static_cast<int32_t>(std::lround(wanted))), minimum);
         target /= new_exposure;
     }
     int32_t new_gain = gain_;

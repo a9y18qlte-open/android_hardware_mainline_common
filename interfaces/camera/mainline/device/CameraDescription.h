@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <aidl/android/hardware/camera/device/StreamConfiguration.h>
+#include <system/camera_metadata.h>
 
 #include "device/StreamPlanner.h"
 #include "provider/Discovery.h"
@@ -51,6 +52,15 @@ class CameraDescription {
         return candidate_.pipeline != nullptr && !candidate_.pipeline->lens_subdev.empty();
     }
     bool has_isp() const { return planner_.HasIsp(); }
+    // ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES
+    std::vector<uint8_t> antibanding_modes() const {
+        if (!has_isp() || !candidate_.sensor_exposure.has_value()) {
+            return {ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO};
+        }
+        return {ANDROID_CONTROL_AE_ANTIBANDING_MODE_OFF, ANDROID_CONTROL_AE_ANTIBANDING_MODE_50HZ,
+                ANDROID_CONTROL_AE_ANTIBANDING_MODE_60HZ,
+                ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO};
+    }
     bool has_manual_exposure() const {
         return exposure_time_range_.has_value() && sensitivity_range_.has_value();
     }

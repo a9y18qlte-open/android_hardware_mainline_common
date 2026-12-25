@@ -72,6 +72,9 @@ class Isp3A {
     // Longest exposure AE may use, in lines; longer frames make room for it.
     // 0: what fits the frames as they are.
     void SetLongestExposure(int32_t lines) { longest_exposure_ = lines; }
+    // Exposures AE makes that are longer than this many lines are multiples
+    // of it, so that mains powered light does not flicker. 0: any exposure.
+    void SetFlickerPeriod(double lines) { flicker_period_ = lines; }
     void SetExposureCompensation(double stops);
     void SetMeteringRegion(std::optional<MeteringRegion> region);
     void SetLowLightBoost(bool enabled);
@@ -109,6 +112,7 @@ class Isp3A {
     void UpdateLowLightBoostState();
     // Longest exposure AE may use now, in lines.
     int32_t LongestAeExposure() const;
+    int32_t AvoidFlicker(int32_t lines) const;
     // Sets the exposure, with frames just long enough for it.
     bool SetExposureLines(int32_t lines);
 
@@ -139,6 +143,7 @@ class Isp3A {
     int32_t blanking_ = 0;
     int32_t extra_lines_ = 0;
     int32_t longest_exposure_ = 0;
+    double flicker_period_ = 0.0;
     int manual_changes_ = 0;
     uint32_t gain_id_ = 0;
     std::optional<ControlRange> gain_range_;

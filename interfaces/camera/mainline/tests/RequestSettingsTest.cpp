@@ -60,6 +60,26 @@ TEST(ParseSettingsTest, FpsRange) {
     EXPECT_EQ(ParseSettings(settings, *description).fps_range, (std::array<int32_t, 2>{15, 30}));
 }
 
+TEST(ParseSettingsTest, Antibanding) {
+    Metadata settings;
+    settings.SetU8(ANDROID_CONTROL_AE_ANTIBANDING_MODE, ANDROID_CONTROL_AE_ANTIBANDING_MODE_60HZ);
+    // Only with control over the exposure.
+    EXPECT_EQ(ParseSettings(settings, *IspCamera()).mains_hz, 50);
+
+    CameraCandidate candidate = IspCamera()->candidate();
+    candidate.sensor_exposure = CameraCandidate::SensorExposureInfo{
+            .exposure = {4, 3000, 1, 100},
+            .gain = {32, 512, 1, 32},
+            .line_ns = 10'000,
+    };
+    auto description = CameraDescription::Create(candidate);
+    ASSERT_NE(description, nullptr);
+    EXPECT_EQ(ParseSettings(settings, *description).mains_hz, 60);
+    settings.SetU8(ANDROID_CONTROL_AE_ANTIBANDING_MODE, ANDROID_CONTROL_AE_ANTIBANDING_MODE_OFF);
+    EXPECT_EQ(ParseSettings(settings, *description).mains_hz, 0);
+    EXPECT_EQ(ParseSettings(Metadata(), *description).mains_hz, 50);
+}
+
 TEST(ParseSettingsTest, ZoomRatio) {
     auto description = Webcam();
     ASSERT_NE(description, nullptr);

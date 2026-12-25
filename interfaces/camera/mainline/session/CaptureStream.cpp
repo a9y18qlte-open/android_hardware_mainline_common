@@ -421,13 +421,19 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     isp_3a_.SetLocks(settings.ae_lock, settings.awb_lock);
     isp_3a_.SetExposureCompensation(settings.ae_compensation * 0.5);
     int32_t longest = 0;
+    double flicker_period = 0.0;
     if (const int64_t line_ns = LineNs(); line_ns > 0) {
         if (settings.fps_range[0] > 0) {
             const int64_t lines = 1'000'000'000LL / settings.fps_range[0] / line_ns;
             longest = static_cast<int32_t>(lines) - kExposureMarginLines;
         }
+        if (settings.mains_hz > 0) {
+            // Light brightens twice per period of the mains.
+            flicker_period = 1e9 / (2.0 * settings.mains_hz) / line_ns;
+        }
     }
     isp_3a_.SetLongestExposure(longest);
+    isp_3a_.SetFlickerPeriod(flicker_period);
     if (settings.ae_region.has_value() && active_array_.width > 0 && active_array_.height > 0) {
         const Rect& r = *settings.ae_region;
         const double w = static_cast<double>(active_array_.width);

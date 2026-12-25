@@ -67,7 +67,7 @@ Quality, mostly for the phones (CAMSS + software ISP):
 
 3. Software ISP: NEON (full resolution, e.g. 24 MP, still takes about
    300 ms on 8 Cortex-A73/A53 cores); colour correction matrix by colour
-   temperature (one fixed matrix now); flicker (50 / 60 Hz) aware exposure;
+   temperature (one fixed matrix now);
    advertise longer minimum frame durations for raw modes where processing
    is slower than the sensor. Hardware ISP (CAMSS): noise reduction and
    sharpening, still captures.

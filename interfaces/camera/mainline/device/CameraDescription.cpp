@@ -178,7 +178,7 @@ void CameraDescription::BuildCharacteristics() {
 
     // android.control
     m.Set(ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
-          std::vector<uint8_t>{ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO});
+          antibanding_modes());
     ae_modes_ = {ANDROID_CONTROL_AE_MODE_ON};
     if (has_flash()) {
         ae_modes_.push_back(ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH);

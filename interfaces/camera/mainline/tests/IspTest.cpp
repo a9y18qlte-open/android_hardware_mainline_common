@@ -950,6 +950,18 @@ TEST_F(Isp3ATest, LongManualExposure) {
     EXPECT_EQ(isp_3a_.extra_lines(), 0);
 }
 
+TEST_F(Isp3ATest, AvoidsFlicker) {
+    isp_3a_.SetFlickerPeriod(300.0);
+    isp_3a_.SetTotalExposure(1000.0);
+    EXPECT_EQ(exposure(), 900);
+    EXPECT_NEAR(isp_3a_.TotalExposure(), 1000.0, 10.0);
+    isp_3a_.SetTotalExposure(500.0);
+    EXPECT_EQ(exposure(), 300);
+    // Bright: no way around it.
+    isp_3a_.SetTotalExposure(200.0);
+    EXPECT_EQ(exposure(), 200);
+}
+
 TEST(Isp3AWithoutSensorTest, DigitalGainOnly) {
     Isp3A isp_3a(nullptr);
     isp_3a.Start();

@@ -323,7 +323,9 @@ Statistics of every frame (mean per colour, clipped samples) drive:
   gain model up to 8x, then longer frames (`V4L2_CID_VBLANK`) as far as the
   requested frame rate range allows, then the rest of the gain and up to 4x
   digital gain. It waits two frames after each change for it to show.
-  Without such controls, only digital gain is used.
+  Without such controls, only digital gain is used;
+* antibanding: exposure times are multiples of half the mains period (50 Hz,
+  60 Hz, or `mains_hz` for AUTO) unless the scene is too bright for that.
 
 Manual exposures longer than a frame lengthen the frames too, up to 400 ms.
 
@@ -419,6 +421,7 @@ per-device keys when the device is discovered.
 | `advertise_rgb`        | bool | `false` | Also offer RGBA 8888 output streams. Not a format camera apps expect; some CTS tests fail with it. |
 | `software_isp`         | bool | `true`  | Use raw Bayer only cameras through the software ISP; `false` skips them. |
 | `hardware_isp`         | bool | `true`  | Let a [hardware ISP](#hardware-isp) make the preview and video images of such cameras. |
+| `mains_hz`             | int  | `50`    | Mains frequency (50 or 60) the AUTO antibanding mode assumes. |
 | `mbus_jpeg`            | bool | `true`  | Offer the JPEG media bus code of media controller sensors as a capture format; `false` when it is a still capture that cannot stream. |
 | `log.verbose`          | bool | `false` | VERBOSE instead of DEBUG logging. |
 

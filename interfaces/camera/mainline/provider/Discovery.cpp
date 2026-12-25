@@ -276,6 +276,7 @@ std::optional<CameraCandidate> ProbeCaptureNode(const Properties& properties,
     ResolvePlacement(properties, device, /*sensor=*/false, &candidate);
     candidate.prefer_rgb = candidate.properties.prefer_rgb.value_or(properties.prefer_rgb);
     candidate.advertise_rgb = candidate.properties.advertise_rgb.value_or(properties.advertise_rgb);
+    candidate.mains_hz = properties.mains_hz;
 
     LOG(INFO) << what << ": camera " << candidate.key << ", "
               << (candidate.internal ? "internal" : "external") << " (" << candidate.internal_source
@@ -373,6 +374,7 @@ std::vector<CameraCandidate> ProbeMediaDevice(const Properties& properties, Medi
         candidate.prefer_rgb = candidate.properties.prefer_rgb.value_or(properties.prefer_rgb);
         candidate.advertise_rgb =
                 candidate.properties.advertise_rgb.value_or(properties.advertise_rgb);
+        candidate.mains_hz = properties.mains_hz;
 
         LOG(INFO) << what << ": camera " << candidate.key << ", "
                   << (candidate.internal ? "internal" : "external") << " ("

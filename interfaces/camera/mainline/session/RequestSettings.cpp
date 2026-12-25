@@ -87,6 +87,27 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
                 settings.GetI32(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST).value_or(100),
                 boost_range[0], boost_range[1]);
     }
+    const auto antibanding_modes = description.antibanding_modes();
+    parsed.antibanding_mode = settings.GetU8(ANDROID_CONTROL_AE_ANTIBANDING_MODE)
+                                      .value_or(ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO);
+    if (std::find(antibanding_modes.begin(), antibanding_modes.end(), parsed.antibanding_mode) ==
+        antibanding_modes.end()) {
+        parsed.antibanding_mode = ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO;
+    }
+    switch (parsed.antibanding_mode) {
+        case ANDROID_CONTROL_AE_ANTIBANDING_MODE_OFF:
+            parsed.mains_hz = 0;
+            break;
+        case ANDROID_CONTROL_AE_ANTIBANDING_MODE_50HZ:
+            parsed.mains_hz = 50;
+            break;
+        case ANDROID_CONTROL_AE_ANTIBANDING_MODE_60HZ:
+            parsed.mains_hz = 60;
+            break;
+        default:
+            parsed.mains_hz = description.candidate().mains_hz;
+            break;
+    }
     parsed.ae_lock = settings.GetU8(ANDROID_CONTROL_AE_LOCK) == ANDROID_CONTROL_AE_LOCK_ON;
     parsed.awb_lock = settings.GetU8(ANDROID_CONTROL_AWB_LOCK) == ANDROID_CONTROL_AWB_LOCK_ON;
     const uint8_t requested_awb =
@@ -191,6 +212,7 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
     result.SetFloat(ANDROID_CONTROL_ZOOM_RATIO, parsed.result_zoom_ratio);
     result.SetU8(ANDROID_CONTROL_AE_MODE, parsed.ae_mode);
     result.SetU8(ANDROID_CONTROL_AWB_MODE, parsed.awb_mode);
+    result.SetU8(ANDROID_CONTROL_AE_ANTIBANDING_MODE, parsed.antibanding_mode);
     result.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
                std::vector<int32_t>{parsed.fps_range[0], parsed.fps_range[1]});
     result.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, parsed.ae_compensation);

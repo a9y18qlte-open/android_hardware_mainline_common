@@ -24,6 +24,9 @@ struct RequestSettings {
     std::optional<int64_t> exposure_time_ns;
     std::optional<int32_t> sensitivity;
     int32_t post_raw_sensitivity_boost = 100;
+    // Mains frequency exposures have to suit, 0 for any.
+    int32_t mains_hz = 0;
+    uint8_t antibanding_mode = 0;
     bool ae_lock = false;
     bool awb_lock = false;
     uint8_t awb_mode = 0;
