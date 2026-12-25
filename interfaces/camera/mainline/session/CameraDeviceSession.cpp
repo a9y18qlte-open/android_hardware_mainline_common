@@ -603,6 +603,11 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
                                         : CameraDescription::kBaseIso;
             metadata.SetI32(ANDROID_SENSOR_SENSITIVITY, iso);
         }
+        if (description_->has_manual_exposure()) {
+            if (exp.frame_duration_ns.has_value()) {
+                metadata.SetI64(ANDROID_SENSOR_FRAME_DURATION, *exp.frame_duration_ns);
+            }
+        }
     }
     if (description_->post_processing().has_value() && capture_.exposure().valid) {
         AddPostProcessingMetadata(capture_.exposure(), parsed, &metadata);

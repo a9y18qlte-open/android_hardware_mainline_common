@@ -346,6 +346,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
                         isp_.tuning().Sensitivity(mode_.size.width, mode_.size.height));
             }
             carried_exposure_.reset();
+            sensor_history_.Start(SensorState());
         }
         if (auto started = StartStreaming(); !started.ok()) {
             return started.error();
@@ -405,6 +406,7 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     const int changes = isp_3a_.manual_changes();
     const int64_t old_frame_ns = FrameNs();
     Apply3ASettings(settings);
+    if (raw_) sensor_history_.Set(SensorState(), Now(CLOCK_MONOTONIC));
     if (hardware_isp_.has_value()) hardware_isp_->Apply(isp_3a_.params());
     if (still && isp_3a_.manual_changes() != changes) {
         // The sensor finishes the current frame and the one it already exposes.
@@ -420,6 +422,12 @@ int64_t CaptureStream::LineNs() const {
 
 int64_t CaptureStream::FrameNs() const {
     return interval_.ToNanoseconds() + isp_3a_.extra_lines() * LineNs();
+}
+
+SensorHistory::State CaptureStream::SensorState() const {
+    return {.exposure_lines = isp_3a_.exposure_lines(),
+            .analogue_gain = isp_3a_.params().analogue_gain,
+            .frame_duration_ns = FrameNs()};
 }
 
 void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
@@ -438,6 +446,12 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
         }
     }
     isp_3a_.SetLongestExposure(longest);
+    int32_t extra_lines = 0;
+    if (const int64_t line_ns = LineNs(); line_ns > 0 && settings.frame_duration_ns.has_value()) {
+        extra_lines = std::max<int32_t>(
+                0, static_cast<int32_t>(*settings.frame_duration_ns / line_ns) - frame_lines_);
+    }
+    isp_3a_.SetShortestFrame(extra_lines);
     isp_3a_.SetFlickerPeriod(flicker_period);
     if (settings.ae_region.has_value() && active_array_.width > 0 && active_array_.height > 0) {
         const Rect& r = *settings.ae_region;
@@ -508,6 +522,13 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         auto frame = device_->DequeueFrame(timeout);
         if (!frame.ok()) return frame.error();
 
+        const int64_t line_ns = LineNs();
+        const SensorHistory::State sensor =
+                raw_ && frame->timestamp_ns > 0
+                        ? sensor_history_.Frame(frame->sequence, frame->timestamp_ns,
+                                                frame_size_.height * line_ns)
+                        : SensorState();
+
         if (frame->timestamp_ns > 0 && frame->timestamp_ns < not_before_ns &&
             stale++ < kMaxStaleFrames) {
             if (auto queued = device_->QueueFrame(frame->index); !queued.ok()) {
@@ -545,19 +566,21 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
         ExposureState exposure;
         if (raw_) {
             exposure.valid = true;
-            if (const auto lines = isp_3a_.exposure_lines();
-                lines.has_value() && frame_lines_ > 0 && interval_.ToNanoseconds() > 0) {
-                exposure.exposure_time_ns = static_cast<int64_t>(*lines) * LineNs();
+            if (sensor.exposure_lines.has_value() && line_ns > 0) {
+                exposure.exposure_time_ns = *sensor.exposure_lines * line_ns;
+            }
+            if (sensor.frame_duration_ns > 0) {
+                exposure.frame_duration_ns = sensor.frame_duration_ns;
             }
             exposure.sensitivity = std::max<int32_t>(
                     CameraDescription::kBaseIso,
                     static_cast<int32_t>(std::lround(CameraDescription::kBaseIso *
-                                                     isp_3a_.params().analogue_gain)));
+                                                     sensor.analogue_gain)));
             exposure.post_raw_sensitivity_boost = std::clamp<int32_t>(
                     static_cast<int32_t>(std::lround(100.0 * isp_3a_.params().digital_gain)), 100,
                     800);
             exposure.low_light_boost_active = isp_3a_.low_light_boost_active();
-            exposure.analogue_gain = isp_3a_.params().analogue_gain;
+            exposure.analogue_gain = sensor.analogue_gain;
             exposure.red_gain = isp_3a_.params().red_gain;
             exposure.blue_gain = isp_3a_.params().blue_gain;
             exposure.look = isp_3a_.params().look;
@@ -593,7 +616,10 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                              : ConvertToI420(*format_, *frame, image);
         }
         if (raw != nullptr) converted = converted && isp_.Unpack(*format_, *frame, raw);
-        if (raw_ && converted) isp_3a_.Update(isp_.stats());
+        if (raw_ && converted) {
+            isp_3a_.Update(isp_.stats());
+            sensor_history_.Set(SensorState(), Now(CLOCK_MONOTONIC));
+        }
         exposure.ae_settled = !raw_ || isp_3a_.ae_settled();
         exposure.awb_settled = !raw_ || isp_3a_.awb_settled();
         if (hardware_isp_.has_value()) hardware_isp_->Apply(isp_3a_.params());

@@ -350,6 +350,10 @@ void CameraDescription::BuildCharacteristics() {
     // android.request
     std::vector<uint8_t> capabilities = {ANDROID_REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE};
     if (raw_output_.has_value()) capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_RAW);
+    if (has_manual_exposure()) {
+        capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
+        capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS);
+    }
     if (post_processing_.has_value()) {
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
     }
@@ -366,8 +370,9 @@ void CameraDescription::BuildCharacteristics() {
         request_keys.push_back(ANDROID_CONTROL_POST_RAW_SENSITIVITY_BOOST);
     }
     if (has_manual_exposure()) {
-        request_keys.push_back(ANDROID_SENSOR_EXPOSURE_TIME);
-        request_keys.push_back(ANDROID_SENSOR_SENSITIVITY);
+        request_keys.insert(request_keys.end(),
+                            {ANDROID_BLACK_LEVEL_LOCK, ANDROID_SENSOR_EXPOSURE_TIME,
+                             ANDROID_SENSOR_FRAME_DURATION, ANDROID_SENSOR_SENSITIVITY});
     }
     if (has_lens()) {
         request_keys.push_back(ANDROID_CONTROL_AF_REGIONS);

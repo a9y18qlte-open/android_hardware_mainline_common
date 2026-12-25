@@ -302,6 +302,14 @@ TEST(ParseSettingsTest, ManualExposureAndBoost) {
     EXPECT_EQ(parsed.exposure_time_ns, (*isp->exposure_time_range())[1]);
     EXPECT_EQ(parsed.sensitivity, 1600);
     EXPECT_EQ(parsed.post_raw_sensitivity_boost, 800);
+    EXPECT_FALSE(parsed.frame_duration_ns.has_value());
+    settings.SetI64(ANDROID_SENSOR_FRAME_DURATION, 50'000'000);
+    EXPECT_EQ(ParseSettings(settings, *isp).frame_duration_ns, 50'000'000);
+    settings.SetI64(ANDROID_SENSOR_FRAME_DURATION, 100'000'000'000);
+    EXPECT_EQ(ParseSettings(settings, *isp).frame_duration_ns,
+              isp->characteristics().GetI64(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION));
+    settings.SetU8(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON);
+    EXPECT_FALSE(ParseSettings(settings, *isp).frame_duration_ns.has_value());
     EXPECT_EQ(BuildResult(settings, parsed, 1, 1).GetU8(ANDROID_CONTROL_AE_STATE),
               ANDROID_CONTROL_AE_STATE_INACTIVE);
 }

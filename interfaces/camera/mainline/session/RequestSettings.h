@@ -24,6 +24,8 @@ struct RequestSettings {
     int32_t ae_compensation = 0;
     std::optional<int64_t> exposure_time_ns;
     std::optional<int32_t> sensitivity;
+    // Of manual exposures; frames are not shorter than the capture mode's.
+    std::optional<int64_t> frame_duration_ns;
     int32_t post_raw_sensitivity_boost = 100;
     // Mains frequency exposures have to suit, 0 for any.
     int32_t mains_hz = 0;

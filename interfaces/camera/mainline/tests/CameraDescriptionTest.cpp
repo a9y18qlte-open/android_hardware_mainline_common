@@ -452,8 +452,11 @@ TEST(CameraDescriptionTest, IspManualExposure) {
     EXPECT_EQ(m.GetI32(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY), 1600);
     const auto caps = U8s(m, ANDROID_REQUEST_AVAILABLE_CAPABILITIES);
     EXPECT_EQ(std::find(caps.begin(), caps.end(),
-                        ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR),
-              caps.end());
+                        ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) -
+                      caps.begin(),
+              1);
+    const auto keys = m.GetI32s(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS);
+    EXPECT_EQ(std::count(keys.begin(), keys.end(), ANDROID_SENSOR_FRAME_DURATION), 1);
     EXPECT_EQ(m.GetI32(ANDROID_SYNC_MAX_LATENCY), ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
 }
 

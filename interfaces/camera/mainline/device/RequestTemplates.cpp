@@ -17,6 +17,8 @@ using device::RequestTemplate;
 
 // Frame rate a preview should not exceed by default.
 constexpr int32_t kPreviewFrameRate = 30;
+// Of manual exposures.
+constexpr int64_t kDefaultFrameDurationNs = 33'333'333;
 
 }  // namespace
 
@@ -143,6 +145,8 @@ std::optional<Metadata> BuildRequestTemplate(const CameraDescription& descriptio
         m.SetI64(ANDROID_SENSOR_EXPOSURE_TIME,
                  std::clamp<int64_t>(10'000'000, range[0], range[1]));
         m.SetI32(ANDROID_SENSOR_SENSITIVITY, CameraDescription::kBaseIso);
+        m.SetI64(ANDROID_SENSOR_FRAME_DURATION, kDefaultFrameDurationNs);
+        m.SetU8(ANDROID_BLACK_LEVEL_LOCK, ANDROID_BLACK_LEVEL_LOCK_OFF);
     }
 
     m.SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE, ANDROID_STATISTICS_FACE_DETECT_MODE_OFF);

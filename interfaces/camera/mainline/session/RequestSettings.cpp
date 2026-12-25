@@ -270,6 +270,14 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
         parsed.ae_mode = ANDROID_CONTROL_AE_MODE_OFF;
         parsed.awb_mode = ANDROID_CONTROL_AWB_MODE_OFF;
     }
+    if (description.has_manual_exposure() && parsed.ae_mode == ANDROID_CONTROL_AE_MODE_OFF) {
+        const int64_t longest = description.characteristics()
+                                        .GetI64(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION)
+                                        .value_or(0);
+        if (const auto duration = settings.GetI64(ANDROID_SENSOR_FRAME_DURATION)) {
+            parsed.frame_duration_ns = std::clamp<int64_t>(*duration, 0, longest);
+        }
+    }
     if (description.post_processing().has_value()) {
         ParsePostProcessing(settings, description, &parsed);
         ApplyEffect(Mode(settings, ANDROID_CONTROL_EFFECT_MODE, description.characteristics(),

@@ -134,6 +134,7 @@ cc_test {
         "tests/RawColorTest.cpp",
         "tests/RequestSettingsTest.cpp",
         "tests/RequestTemplatesTest.cpp",
+        "tests/SensorHistoryTest.cpp",
         "tests/SessionTest.cpp",
         "tests/StreamPlannerTest.cpp",
         "tests/SysfsTest.cpp",

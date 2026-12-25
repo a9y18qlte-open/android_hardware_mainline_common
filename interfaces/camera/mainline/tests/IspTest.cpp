@@ -1099,6 +1099,28 @@ TEST_F(Isp3ATest, LongFramesInTheDark) {
     EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 200);
 }
 
+TEST_F(Isp3ATest, ManualFrameDuration) {
+    sensor_.controls()[V4L2_CID_VBLANK] = 200;
+    sensor_.ranges()[V4L2_CID_VBLANK] = {200, 5000, 1, 200};
+    isp_3a_.Start();
+    isp_3a_.SetManualExposure(true, 100);
+    isp_3a_.SetShortestFrame(700);
+    EXPECT_EQ(exposure(), 100);
+    EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 900);
+    // The exposure makes them longer still.
+    isp_3a_.SetManualExposure(true, 2500);
+    EXPECT_EQ(isp_3a_.extra_lines(), 1500);
+    isp_3a_.SetManualExposure(true, 100);
+    EXPECT_EQ(isp_3a_.extra_lines(), 700);
+    // Back to auto exposure.
+    isp_3a_.SetShortestFrame(0);
+    EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 200);
+    // Streaming again has normal frames.
+    isp_3a_.SetShortestFrame(700);
+    isp_3a_.ResetFrameLength();
+    EXPECT_EQ(*sensor_.GetControl(V4L2_CID_VBLANK), 200);
+}
+
 TEST_F(Isp3ATest, LongManualExposure) {
     sensor_.controls()[V4L2_CID_VBLANK] = 200;
     sensor_.ranges()[V4L2_CID_VBLANK] = {200, 5000, 1, 200};

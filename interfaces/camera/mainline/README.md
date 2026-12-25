@@ -337,7 +337,10 @@ Statistics of every frame (mean per colour, clipped samples) drive:
 * antibanding: exposure times are multiples of half the mains period (50 Hz,
   60 Hz, or `mains_hz` for AUTO) unless the scene is too bright for that.
 
-Manual exposures longer than a frame lengthen the frames too, up to 400 ms.
+Manual exposures longer than a frame lengthen the frames too, up to 400 ms, and
+so does `SENSOR_FRAME_DURATION`. Results report what the frame was exposed with:
+sensors take new settings over at the start of a frame, for the exposure of the
+next one, so the HAL remembers when it set what (`session/SensorHistory.h`).
 
 AE and AWB locks freeze them.
 

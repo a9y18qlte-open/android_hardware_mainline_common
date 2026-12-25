@@ -20,6 +20,7 @@
 #include "session/DeviceControls.h"
 #include "session/PipelineController.h"
 #include "session/RequestSettings.h"
+#include "session/SensorHistory.h"
 #include "v4l2/VideoDevice.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -43,6 +44,7 @@ struct ExposureState {
     bool valid = false;
     std::optional<int64_t> exposure_time_ns;
     std::optional<int32_t> sensitivity;
+    std::optional<int64_t> frame_duration_ns;
     int32_t post_raw_sensitivity_boost = 100;
     bool low_light_boost_active = false;
     // Auto exposure and white balance are done with the scene.
@@ -135,6 +137,8 @@ class CaptureStream {
     int64_t LineNs() const;
     int64_t FrameNs() const;
     void Apply3ASettings(const RequestSettings& settings);
+    // What the sensor is set to now.
+    SensorHistory::State SensorState() const;
     void Settle();
     void Discard();
     // When the first row of `window` (in pixels of the image) of a frame
@@ -176,6 +180,7 @@ class CaptureStream {
     Fraction interval_;
     // Lines of a frame including vertical blanking (0 if unknown).
     int32_t frame_lines_ = 0;
+    SensorHistory sensor_history_;
     // Frames up to this time (CLOCK_MONOTONIC) may not show the manual settings.
     int64_t settled_after_ns_ = 0;
     FocusState focus_;

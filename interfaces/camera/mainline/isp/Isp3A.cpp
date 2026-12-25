@@ -233,6 +233,7 @@ void Isp3A::Start() {
     gain_range_.reset();
     blanking_range_.reset();
     extra_lines_ = 0;
+    shortest_frame_ = 0;
     if (sensor_ == nullptr) return;
 
     exposure_range_ = sensor_->GetControlRange(V4L2_CID_EXPOSURE);
@@ -266,8 +267,15 @@ void Isp3A::Start() {
 }
 
 void Isp3A::ResetFrameLength() {
+    shortest_frame_ = 0;
     if (extra_lines_ == 0) return;
     SetExposureLines(std::min(exposure_, exposure_range_->maximum));
+}
+
+void Isp3A::SetShortestFrame(int32_t extra_lines) {
+    if (extra_lines == shortest_frame_) return;
+    shortest_frame_ = extra_lines;
+    if (exposure_range_ && blanking_range_) SetExposureLines(exposure_);
 }
 
 int32_t Isp3A::LongestAeExposure() const {
@@ -287,7 +295,7 @@ int32_t Isp3A::AvoidFlicker(int32_t lines) const {
 bool Isp3A::SetExposureLines(int32_t lines) {
     int32_t extra = 0;
     if (blanking_range_.has_value()) {
-        extra = std::clamp(lines - exposure_range_->maximum, 0,
+        extra = std::clamp(std::max(lines - exposure_range_->maximum, shortest_frame_), 0,
                            std::max(0, blanking_range_->maximum - blanking_));
     }
     lines = std::clamp(lines, std::max(exposure_range_->minimum, 1),
