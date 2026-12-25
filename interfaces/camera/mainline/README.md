@@ -22,6 +22,7 @@ Verification status, known issues and what is left: `TODO.md`.
 | Sensors behind a media controller pipeline (Qualcomm CAMSS, vimc, ...) delivering processed images | done |
 | Flash and torch (LED class devices, V4L2 flash sub-devices) | done; full flash current with LED flash class devices |
 | Raw Bayer sensors (software ISP)          | done (CPU, tuning files) |
+| Face detection (`SIMPLE`)                 | done (CPU) |
 
 ## Packaging
 
@@ -486,6 +487,30 @@ enabled: each possible branch is tried, the longest common path first. It is
 only used with raw modes up to 4096 pixels
 wide. `hardware_isp` off ignores it.
 
+## Face detection
+
+Cameras offer `STATISTICS_FACE_DETECT_MODE_SIMPLE`: rectangles and scores of up
+to 10 faces, no IDs or landmarks. Requests that do not ask for it cost nothing.
+
+* The detector is the C core of AOSP's `external/neven`, in `third_party/neven`,
+  with its small model built in: there is no file to install.
+* It gets the part of the frame that the request shows, scaled down to 320 pixels,
+  on a low-priority thread of its own. Frames never wait for it; results carry the
+  faces found last.
+* It finds upright faces only. The image is turned by the sensor orientation
+  first, and while there is no face, by the other ways to hold the device in turn.
+* Without a face it searches once a second, more often at first. Known faces are
+  followed ten times a second in a window around them. A face counts once seen
+  twice. This is about 5 % of one CPU at 30 fps on SDM660.
+* Faces have to be about 1/20 of the longer side of the image between the eyes, and
+  1/29 now and then. Profiles and strongly tilted heads are not found.
+* Rectangles are in the active array, or in what `CONTROL_ZOOM_RATIO` makes of it,
+  and go on when a logical camera changes its lens. The results of its
+  physical cameras have the mode `OFF`.
+* `CONTROL_SCENE_MODE_FACE_PRIORITY` lets exposure and focus go by the largest
+  face, unless the request has regions of its own.
+* High-speed sessions, stills and raw images go without.
+
 ## Flash and torch
 
 A camera's flash is one or more LEDs switched together (e.g. the two LEDs of
@@ -553,6 +578,7 @@ per-device keys when the device is discovered.
 | `advertise_rgb`        | bool | `false` | Also offer RGBA 8888 output streams. Not a format camera apps expect; some CTS tests fail with it. |
 | `software_isp`         | bool | `true`  | Use raw Bayer only cameras through the software ISP; `false` skips them. |
 | `hardware_isp`         | bool | `true`  | Let a [hardware ISP](#hardware-isp) make the preview and video images of such cameras. |
+| `face_detection`       | bool | `true`  | Offer [face detection](#face-detection). |
 | `mains_hz`             | int  | `50`    | Mains frequency (50 or 60) the AUTO antibanding mode assumes. |
 | `mbus_jpeg`            | bool | `true`  | Offer the JPEG media bus code of media controller sensors as a capture format; `false` when it is a still capture that cannot stream. |
 | `logical.lenses`       | IDs  | unset   | Comma separated IDs of internal cameras that also make up a [logical multi-camera](#logical-multi-camera), the main one first. |

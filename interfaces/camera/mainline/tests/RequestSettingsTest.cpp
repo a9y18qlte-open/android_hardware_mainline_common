@@ -50,6 +50,39 @@ TEST(ParseSettingsTest, Defaults) {
     EXPECT_EQ(parsed.fps_range, (std::array<int32_t, 2>{15, 30}));
 }
 
+TEST(ParseSettingsTest, Faces) {
+    Metadata settings;
+    settings.SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE, ANDROID_STATISTICS_FACE_DETECT_MODE_SIMPLE);
+    settings.SetU8(ANDROID_CONTROL_SCENE_MODE, ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY);
+    settings.SetU8(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_USE_SCENE_MODE);
+    // Not every camera does it.
+    EXPECT_FALSE(ParseSettings(settings, *Webcam()).face_detection);
+    EXPECT_FALSE(ParseSettings(settings, *Webcam()).face_priority);
+
+    CameraCandidate candidate = Webcam()->candidate();
+    candidate.face_detection = true;
+    const auto description = CameraDescription::Create(candidate);
+    ASSERT_NE(description, nullptr);
+    RequestSettings parsed = ParseSettings(settings, *description);
+    EXPECT_TRUE(parsed.face_detection);
+    EXPECT_TRUE(parsed.face_priority);
+    EXPECT_EQ(parsed.ae_mode, ANDROID_CONTROL_AE_MODE_ON);
+    EXPECT_EQ(BuildResult(settings, parsed, 1, 1).GetU8(ANDROID_STATISTICS_FACE_DETECT_MODE),
+              ANDROID_STATISTICS_FACE_DETECT_MODE_SIMPLE);
+
+    // The scene mode only counts in its control mode.
+    settings.SetU8(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_AUTO);
+    EXPECT_FALSE(ParseSettings(settings, *description).face_priority);
+    // One there is not.
+    settings.SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE, ANDROID_STATISTICS_FACE_DETECT_MODE_FULL);
+    parsed = ParseSettings(settings, *description);
+    EXPECT_FALSE(parsed.face_detection);
+    EXPECT_EQ(BuildResult(settings, parsed, 1, 1).GetU8(ANDROID_STATISTICS_FACE_DETECT_MODE),
+              ANDROID_STATISTICS_FACE_DETECT_MODE_OFF);
+    EXPECT_FALSE(ParseSettings(HighSpeedSettings(settings, *description), *description)
+                         .face_detection);
+}
+
 TEST(ParseSettingsTest, FpsRange) {
     auto description = Webcam();
     ASSERT_NE(description, nullptr);

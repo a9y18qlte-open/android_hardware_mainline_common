@@ -68,8 +68,15 @@ struct RequestSettings {
     // region, or the middle of the field of view.
     Rect af_region;
 
+    // Report faces, and let them decide what to expose for and focus on.
+    bool face_detection = false;
+    bool face_priority = false;
+
     // Field of view to output, in active array coordinates.
     Rect region;
+    // The same for the camera that the app sees, also in the settings for a lens
+    // of a logical multi-camera.
+    Rect view;
     // What the result reports for it.
     std::array<int32_t, 4> result_crop_region = {0, 0, 0, 0};
     float result_zoom_ratio = 1.0f;

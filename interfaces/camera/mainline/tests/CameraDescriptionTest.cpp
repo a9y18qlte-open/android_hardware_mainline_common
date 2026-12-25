@@ -155,6 +155,35 @@ std::vector<uint8_t> U8s(const Metadata& m, uint32_t tag) {
     return std::vector<uint8_t>(entry->data.u8, entry->data.u8 + entry->count);
 }
 
+TEST(CameraDescriptionTest, FaceDetection) {
+    CameraCandidate candidate = Webcam();
+    auto description = CameraDescription::Create(candidate);
+    ASSERT_NE(description, nullptr);
+    const Metadata& without = description->characteristics();
+    EXPECT_EQ(U8s(without, ANDROID_STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES),
+              (std::vector<uint8_t>{ANDROID_STATISTICS_FACE_DETECT_MODE_OFF}));
+    EXPECT_EQ(without.GetI32(ANDROID_STATISTICS_INFO_MAX_FACE_COUNT), 0);
+    EXPECT_EQ(U8s(without, ANDROID_CONTROL_AVAILABLE_SCENE_MODES),
+              (std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_DISABLED}));
+
+    candidate.face_detection = true;
+    description = CameraDescription::Create(candidate);
+    ASSERT_NE(description, nullptr);
+    const Metadata& with = description->characteristics();
+    EXPECT_EQ(U8s(with, ANDROID_STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES),
+              (std::vector<uint8_t>{ANDROID_STATISTICS_FACE_DETECT_MODE_OFF,
+                                    ANDROID_STATISTICS_FACE_DETECT_MODE_SIMPLE}));
+    EXPECT_GE(with.GetI32(ANDROID_STATISTICS_INFO_MAX_FACE_COUNT).value_or(0), 4);
+    // The framework wants the scene mode with it, and the control mode with that.
+    EXPECT_EQ(U8s(with, ANDROID_CONTROL_AVAILABLE_SCENE_MODES),
+              (std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY}));
+    const auto modes = U8s(with, ANDROID_CONTROL_AVAILABLE_MODES);
+    EXPECT_NE(std::find(modes.begin(), modes.end(), ANDROID_CONTROL_MODE_USE_SCENE_MODE),
+              modes.end());
+    const auto keys = with.GetI32s(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS);
+    EXPECT_NE(std::find(keys.begin(), keys.end(), ANDROID_STATISTICS_FACE_RECTANGLES), keys.end());
+}
+
 TEST(CameraDescriptionTest, Flash) {
     auto none = CameraDescription::Create(Webcam(true, Facing::kBack, 90));
     ASSERT_NE(none, nullptr);

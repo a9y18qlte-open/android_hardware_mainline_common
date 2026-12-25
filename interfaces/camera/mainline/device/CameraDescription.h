@@ -77,6 +77,8 @@ class CameraDescription {
                 ANDROID_CONTROL_AE_ANTIBANDING_MODE_60HZ,
                 ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO};
     }
+    // Whether results can have faces, and the face priority scene mode works.
+    bool has_face_detection() const { return candidate_.face_detection; }
     bool has_manual_exposure() const {
         return exposure_time_range_.has_value() && sensitivity_range_.has_value();
     }

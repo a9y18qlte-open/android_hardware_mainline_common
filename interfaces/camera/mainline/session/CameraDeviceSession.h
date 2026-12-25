@@ -24,6 +24,8 @@
 #include "convert/ViewMatch.h"
 #include "device/CameraDescription.h"
 #include "device/LensSet.h"
+#include "face/FaceDetector.h"
+#include "face/PriorityFace.h"
 #include "flash/Flash.h"
 #include "jpeg/JpegOutput.h"
 #include "provider/PipelineAllocator.h"
@@ -176,6 +178,11 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
                                                   int64_t not_before_ns);
     // Returns all buffers of a request with an error.
     void Fail(PendingRequest& request, device::ErrorCode code);
+    // The settings of a request with the regions to meter and focus on that a face
+    // gives, if it wants that and has none of its own.
+    std::shared_ptr<const Metadata> WithFaceRegions(std::shared_ptr<const Metadata> settings);
+    // Adds the faces found last to a result.
+    void AddFaceMetadata(const RequestSettings& settings, Metadata* metadata);
     // Adds how the lens captured its last frame to the result.
     void AddLensMetadata(SessionLens& lens, const RequestSettings& settings, Metadata* metadata);
     static void AddPostProcessingMetadata(const CameraDescription& camera,
@@ -255,6 +262,9 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     JpegContext jpeg_context_;
     JpegWorkspace jpeg_workspace_;
     bool device_lost_ = false;
+    // Once a request wants faces.
+    std::unique_ptr<FaceDetector> face_detector_;
+    PriorityFace priority_face_;
     FlashControl flash_control_;
     bool flash_lit_ = false;
     // When it was lit or turned off (CLOCK_MONOTONIC).

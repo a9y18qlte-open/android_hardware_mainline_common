@@ -49,6 +49,7 @@ struct CameraCandidate {
     bool prefer_rgb = false;
     bool advertise_rgb = false;
     int32_t mains_hz = 50;
+    bool face_detection = false;
     // For a sensor behind a media controller: the pipeline to set up before
     // capturing from `info`. Null for plain capture nodes.
     std::shared_ptr<const MediaPipeline> pipeline;

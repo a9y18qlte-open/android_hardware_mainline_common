@@ -54,6 +54,9 @@ struct Properties {
     // Let a hardware ISP make the preview and video images of such sensors.
     bool hardware_isp = true;
 
+    // Offer face detection, which takes some CPU time while an app uses it.
+    bool face_detection = true;
+
     // Mains frequency (50 or 60 Hz) the AUTO antibanding mode assumes.
     int mains_hz = 50;
 

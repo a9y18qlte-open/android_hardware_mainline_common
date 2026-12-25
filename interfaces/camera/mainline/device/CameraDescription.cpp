@@ -23,6 +23,7 @@
 #include <system/camera_metadata.h>
 
 #include "device/LensSet.h"
+#include "face/FaceTracker.h"
 #include "isp/Autofocus.h"
 #include "isp/IspTuning.h"
 #include "isp/RawColor.h"
@@ -340,12 +341,15 @@ void CameraDescription::BuildCharacteristics() {
                         ANDROID_CONTROL_EFFECT_MODE_POSTERIZE, ANDROID_CONTROL_EFFECT_MODE_AQUA});
     }
     m.Set(ANDROID_CONTROL_AVAILABLE_EFFECTS, effects);
-    m.Set(ANDROID_CONTROL_AVAILABLE_MODES,
-          post_processing_.has_value()
-                  ? std::vector<uint8_t>{ANDROID_CONTROL_MODE_OFF, ANDROID_CONTROL_MODE_AUTO}
-                  : std::vector<uint8_t>{ANDROID_CONTROL_MODE_AUTO});
+    std::vector<uint8_t> modes = {ANDROID_CONTROL_MODE_AUTO};
+    if (post_processing_.has_value()) modes.push_back(ANDROID_CONTROL_MODE_OFF);
+    if (has_face_detection()) modes.push_back(ANDROID_CONTROL_MODE_USE_SCENE_MODE);
+    m.Set(ANDROID_CONTROL_AVAILABLE_MODES, modes);
+    // DISABLED is only listed when there is no other one.
     m.Set(ANDROID_CONTROL_AVAILABLE_SCENE_MODES,
-          std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_DISABLED});
+          has_face_detection()
+                  ? std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY}
+                  : std::vector<uint8_t>{ANDROID_CONTROL_SCENE_MODE_DISABLED});
     m.Set(ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
           std::vector<uint8_t>{ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF});
     awb_modes_ = {ANDROID_CONTROL_AWB_MODE_AUTO};
@@ -479,6 +483,10 @@ void CameraDescription::BuildCharacteristics() {
     if (has_isp()) {
         result_keys.push_back(ANDROID_CONTROL_LOW_LIGHT_BOOST_STATE);
     }
+    if (has_face_detection()) {
+        result_keys.insert(result_keys.end(),
+                           {ANDROID_STATISTICS_FACE_RECTANGLES, ANDROID_STATISTICS_FACE_SCORES});
+    }
     if (raw_output_.has_value()) {
         result_keys.insert(result_keys.end(),
                            {ANDROID_SENSOR_GREEN_SPLIT, ANDROID_SENSOR_NEUTRAL_COLOR_POINT,
@@ -555,7 +563,9 @@ void CameraDescription::BuildCharacteristics() {
 
     // android.statistics
     m.Set(ANDROID_STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES,
-          std::vector<uint8_t>{ANDROID_STATISTICS_FACE_DETECT_MODE_OFF});
+          has_face_detection() ? std::vector<uint8_t>{ANDROID_STATISTICS_FACE_DETECT_MODE_OFF,
+                                                      ANDROID_STATISTICS_FACE_DETECT_MODE_SIMPLE}
+                               : std::vector<uint8_t>{ANDROID_STATISTICS_FACE_DETECT_MODE_OFF});
     m.Set(ANDROID_STATISTICS_INFO_AVAILABLE_HOT_PIXEL_MAP_MODES,
           std::vector<uint8_t>{ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE_OFF});
     m.Set(ANDROID_STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES,
@@ -563,7 +573,8 @@ void CameraDescription::BuildCharacteristics() {
                   ? std::vector<uint8_t>{ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF,
                                          ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_ON}
                   : std::vector<uint8_t>{ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF});
-    m.SetI32(ANDROID_STATISTICS_INFO_MAX_FACE_COUNT, 0);
+    m.SetI32(ANDROID_STATISTICS_INFO_MAX_FACE_COUNT,
+             has_face_detection() ? static_cast<int32_t>(FaceTracker::kMaxFaces) : 0);
 
     // android.sync
     m.SetI32(ANDROID_SYNC_MAX_LATENCY, ANDROID_SYNC_MAX_LATENCY_UNKNOWN);

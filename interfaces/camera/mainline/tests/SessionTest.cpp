@@ -25,6 +25,7 @@
 #include "device/CameraDevice.h"
 #include "device/RequestTemplates.h"
 #include "session/CameraDeviceSession.h"
+#include "tests/FakeFace.h"
 #include "tests/FakeFlashLed.h"
 #include "tests/FakeGraphicBuffers.h"
 #include "tests/FakeVideoDevice.h"
@@ -218,6 +219,7 @@ class SessionTest : public ::testing::Test {
         candidate.info = FakeVideoDevice::UvcInfo("video0", candidate.key);
         candidate.formats = {FakeVideoDevice::Format(V4L2_PIX_FMT_YUYV, kWidth, kHeight)};
         candidate.prefer_rgb = prefer_rgb;
+        candidate.face_detection = face_detection_;
         description_ = CameraDescription::Create(candidate, flash ? flash->max_level() : 0);
         ASSERT_NE(description_, nullptr);
 
@@ -293,6 +295,7 @@ class SessionTest : public ::testing::Test {
         return status;
     }
 
+    bool face_detection_ = false;
     std::shared_ptr<const CameraDescription> description_;
     std::shared_ptr<FakeVideoDevice::Stream> stream_ = std::make_shared<FakeVideoDevice::Stream>();
     std::shared_ptr<FakeCallback> callback_;
@@ -410,6 +413,71 @@ TEST_F(SessionTest, CaptureYuv) {
     ASSERT_TRUE(session_->close().isOk());
     EXPECT_EQ(buffers_->freed(), 2);
     session_ = nullptr;
+}
+
+TEST_F(SessionTest, Faces) {
+    ASSERT_TRUE(session_->close().isOk());
+    face_detection_ = true;
+    Open(false);
+    GrayImage image = FlatImage(kWidth, kHeight);
+    DrawFace(400, 200, 50, 0, &image);
+    std::vector<uint8_t> frame;
+    for (const uint8_t luma : image.data) frame.insert(frame.end(), {luma, 128});
+    stream_->frames = {frame};
+    ConfigureYuv();
+
+    const auto capture = [&](int32_t number, uint8_t mode, float zoom) {
+        EXPECT_TRUE(Submit(RequestWith(number, BufferList(Buffer(0, number)),
+                                       [&](Metadata* settings) {
+                                           settings->SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE,
+                                                           mode);
+                                           settings->SetFloat(ANDROID_CONTROL_ZOOM_RATIO, zoom);
+                                       }))
+                            .isOk());
+        EXPECT_TRUE(callback_->WaitForResults(number));
+        return *callback_->results().back().metadata;
+    };
+    int32_t number = 0;
+    // Off: no such thing in the results.
+    Metadata result = capture(++number, ANDROID_STATISTICS_FACE_DETECT_MODE_OFF, 1.0f);
+    EXPECT_EQ(result.GetU8(ANDROID_STATISTICS_FACE_DETECT_MODE),
+              ANDROID_STATISTICS_FACE_DETECT_MODE_OFF);
+    EXPECT_FALSE(result.Has(ANDROID_STATISTICS_FACE_RECTANGLES));
+
+    // On: the keys are there from the first result on, the face soon after.
+    const auto find = [&](float zoom) {
+        for (int i = 0; i < 100; ++i) {
+            result = capture(++number, ANDROID_STATISTICS_FACE_DETECT_MODE_SIMPLE, zoom);
+            EXPECT_EQ(result.GetU8(ANDROID_STATISTICS_FACE_DETECT_MODE),
+                      ANDROID_STATISTICS_FACE_DETECT_MODE_SIMPLE);
+            EXPECT_TRUE(result.Has(ANDROID_STATISTICS_FACE_RECTANGLES));
+            EXPECT_TRUE(result.Has(ANDROID_STATISTICS_FACE_SCORES));
+            const auto rectangle = result.GetI32s(ANDROID_STATISTICS_FACE_RECTANGLES);
+            if (!rectangle.empty()) return rectangle;
+            usleep(30'000);
+        }
+        return std::vector<int32_t>{};
+    };
+    const auto rectangle = find(1.0f);
+    ASSERT_EQ(rectangle.size(), 4u);
+    EXPECT_NEAR((rectangle[0] + rectangle[2]) / 2, 400, 15);
+    EXPECT_NEAR((rectangle[1] + rectangle[3]) / 2, 217, 15);
+    EXPECT_NEAR(rectangle[2] - rectangle[0], 115, 20);
+    const auto scores = result.Find(ANDROID_STATISTICS_FACE_SCORES);
+    ASSERT_TRUE(scores.has_value());
+    ASSERT_EQ(scores->count, 1u);
+    EXPECT_GE(scores->data.u8[0], 1);
+    EXPECT_LE(scores->data.u8[0], 100);
+
+    // With a zoom ratio the array is what the output shows.
+    const auto zoomed = find(1.5f);
+    ASSERT_EQ(zoomed.size(), 4u);
+    EXPECT_NEAR((zoomed[0] + zoomed[2]) / 2, 320 + 1.5 * 80, 25);
+    EXPECT_NEAR((zoomed[1] + zoomed[3]) / 2, 240 - 1.5 * 23, 25);
+    EXPECT_NEAR(zoomed[2] - zoomed[0], 1.5 * 115, 30);
+
+    result = capture(++number, ANDROID_STATISTICS_FACE_DETECT_MODE_OFF, 1.0f);
+    EXPECT_FALSE(result.Has(ANDROID_STATISTICS_FACE_RECTANGLES));
 }
 
 TEST_F(SessionTest, CaptureJpeg) {

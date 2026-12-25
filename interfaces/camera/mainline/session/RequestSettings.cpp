@@ -208,6 +208,7 @@ void ParsePostProcessing(const Metadata& settings, const CameraDescription& desc
 Metadata HighSpeedSettings(const Metadata& settings, const CameraDescription& description) {
     Metadata result = settings;
     result.SetU8(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_AUTO);
+    result.SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE, ANDROID_STATISTICS_FACE_DETECT_MODE_OFF);
     result.SetU8(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON);
     result.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
     if (description.has_lens()) {
@@ -307,10 +308,10 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     parsed.ae_mode = std::find(ae_modes.begin(), ae_modes.end(), requested_ae) != ae_modes.end()
                              ? requested_ae
                              : ANDROID_CONTROL_AE_MODE_ON;
-    const bool automatic =
+    const uint8_t control_mode =
             Mode(settings, ANDROID_CONTROL_MODE, description.characteristics(),
-                 ANDROID_CONTROL_AVAILABLE_MODES, ANDROID_CONTROL_MODE_AUTO) !=
-            ANDROID_CONTROL_MODE_OFF;
+                 ANDROID_CONTROL_AVAILABLE_MODES, ANDROID_CONTROL_MODE_AUTO);
+    const bool automatic = control_mode != ANDROID_CONTROL_MODE_OFF;
     if (!automatic) {
         parsed.ae_mode = ANDROID_CONTROL_AE_MODE_OFF;
         parsed.awb_mode = ANDROID_CONTROL_AWB_MODE_OFF;
@@ -342,6 +343,17 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     parsed.focus_distance = std::max(settings.GetFloat(ANDROID_LENS_FOCUS_DISTANCE).value_or(0.0f),
                                      0.0f);
 
+    parsed.face_detection =
+            Mode(settings, ANDROID_STATISTICS_FACE_DETECT_MODE, description.characteristics(),
+                 ANDROID_STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES,
+                 ANDROID_STATISTICS_FACE_DETECT_MODE_OFF) !=
+            ANDROID_STATISTICS_FACE_DETECT_MODE_OFF;
+    parsed.face_priority =
+            control_mode == ANDROID_CONTROL_MODE_USE_SCENE_MODE &&
+            Mode(settings, ANDROID_CONTROL_SCENE_MODE, description.characteristics(),
+                 ANDROID_CONTROL_AVAILABLE_SCENE_MODES, ANDROID_CONTROL_SCENE_MODE_DISABLED) ==
+                    ANDROID_CONTROL_SCENE_MODE_FACE_PRIORITY;
+
     const auto pattern = settings.GetI32(ANDROID_SENSOR_TEST_PATTERN_MODE);
     parsed.black = pattern == ANDROID_SENSOR_TEST_PATTERN_MODE_SOLID_COLOR ||
                    pattern == ANDROID_SENSOR_TEST_PATTERN_MODE_BLACK;
@@ -357,6 +369,7 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
         // Zoom ratio takes over; the crop region then stays the full array.
         parsed.region = Centered(array, static_cast<int32_t>(array.width / zoom),
                                  static_cast<int32_t>(array.height / zoom));
+        parsed.view = parsed.region;
         parsed.result_crop_region = {0, 0, array.width, array.height};
         parsed.result_zoom_ratio = zoom;
         parsed.af_region = AfRegion(settings, array, parsed.region, /*zoomed=*/true);
@@ -379,6 +392,7 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     crop.x = std::clamp(crop.x, 0, array.width - crop.width);
     crop.y = std::clamp(crop.y, 0, array.height - crop.height);
     parsed.region = crop;
+    parsed.view = crop;
     parsed.result_crop_region = {crop.x, crop.y, crop.width, crop.height};
     parsed.result_zoom_ratio = 1.0f;
     parsed.af_region = AfRegion(settings, array, parsed.region, /*zoomed=*/false);
@@ -445,6 +459,9 @@ Metadata BuildResult(const Metadata& settings, const RequestSettings& parsed, in
     result.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE,
                std::vector<int32_t>{parsed.fps_range[0], parsed.fps_range[1]});
     result.SetI32(ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, parsed.ae_compensation);
+    result.SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE,
+                 parsed.face_detection ? ANDROID_STATISTICS_FACE_DETECT_MODE_SIMPLE
+                                       : ANDROID_STATISTICS_FACE_DETECT_MODE_OFF);
     result.SetI64(ANDROID_SENSOR_TIMESTAMP, timestamp_ns);
     result.SetU8(ANDROID_REQUEST_PIPELINE_DEPTH, pipeline_depth);
 

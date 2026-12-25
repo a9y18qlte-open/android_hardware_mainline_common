@@ -653,13 +653,14 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         return;
     }
 
-    SelectLens(*request.settings);
+    const std::shared_ptr<const Metadata> settings = WithFaceRegions(request.settings);
+    SelectLens(*settings);
     if (lens_ == nullptr) {
         LoseDevice();
         Fail(request, ErrorCode::ERROR_REQUEST);
         return;
     }
-    RequestSettings parsed = LensSettings(*request.settings, lens_index_);
+    RequestSettings parsed = LensSettings(*settings, lens_index_);
     parsed.region = Shifted(parsed.region, view_shift_, camera().active_array());
     const FlashControl::Plan flash = flash_control_.Begin(
             parsed, NowNs(),
@@ -785,6 +786,14 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         view_shift_ = {view_shift_.x * kViewShiftDecay, view_shift_.y * kViewShiftDecay};
     }
     const Rect region = raw_only ? Rect{} : capture().MapRegion(parsed.region);
+    if ((parsed.face_detection || parsed.face_priority) && !raw_only && !still && !parsed.black) {
+        if (face_detector_ == nullptr) {
+            face_detector_ = std::make_unique<FaceDetector>(
+                    description_->characteristics().GetI32(ANDROID_SENSOR_ORIENTATION).value_or(0));
+        }
+        face_detector_->Submit(frame_, region, parsed.view, NowNs());
+    }
+    if (parsed.face_detection) AddFaceMetadata(parsed, &metadata);
     const Rect full_region = own_images ? capture().MapRegion(capture_settings.region) : Rect{};
     const Rect partner_region =
             partner_images ? partner_->stream().MapRegion(partner_settings.region) : Rect{};
@@ -800,6 +809,7 @@ void CameraDeviceSession::Process(PendingRequest& request, uint8_t pipeline_dept
         own.SetFloat(ANDROID_LENS_APERTURE, lens.description().aperture());
         own.Erase(ANDROID_CONTROL_AE_REGIONS);
         own.Erase(ANDROID_CONTROL_AF_REGIONS);
+        own.SetU8(ANDROID_STATISTICS_FACE_DETECT_MODE, ANDROID_STATISTICS_FACE_DETECT_MODE_OFF);
         device::PhysicalCameraMetadata physical;
         physical.fmqMetadataSize = 0;
         physical.physicalCameraId = (*description_->lenses())[index].id;
@@ -851,6 +861,7 @@ RequestSettings CameraDeviceSession::LensSettings(const Metadata& settings, size
     if (lenses == nullptr) return logical;
     RequestSettings parsed =
             ParseSettings(lenses->SettingsFor(settings, lens), *LensDescription(lens));
+    parsed.view = logical.view;
     parsed.result_crop_region = logical.result_crop_region;
     parsed.result_zoom_ratio = logical.result_zoom_ratio;
     if (!parsed.ae_region.has_value()) {
@@ -1009,6 +1020,46 @@ Rect CameraDeviceSession::AlignView(const Metadata& settings, const Rect& region
     view_shift_ = {shift->x - static_cast<double>(aligned.x - region.x) / region.width,
                    shift->y - static_cast<double>(aligned.y - region.y) / region.height};
     return Shifted(aligned, view_shift_, camera().active_array());
+}
+
+std::shared_ptr<const Metadata> CameraDeviceSession::WithFaceRegions(
+        std::shared_ptr<const Metadata> settings) {
+    if (face_detector_ == nullptr) return settings;
+    const RequestSettings parsed = ParseSettings(*settings, *description_, high_speed_);
+    if (!parsed.face_priority) return settings;
+    const auto& face = priority_face_.Update(face_detector_->Faces(NowNs()));
+    if (!face.has_value()) return settings;
+    const auto& crop = parsed.result_crop_region;
+    const auto rect =
+            FaceRectangle(*face, parsed.view, {crop[0], crop[1], crop[2], crop[3]});
+    if (!rect.has_value()) return settings;
+    auto result = std::make_shared<Metadata>(*settings);
+    for (const uint32_t tag : {ANDROID_CONTROL_AE_REGIONS, ANDROID_CONTROL_AF_REGIONS}) {
+        const auto regions = settings->GetI32s(tag);
+        if (regions.size() >= 5 && regions[4] > 0) continue;
+        result->Set(tag, std::vector<int32_t>{rect->x, rect->y, rect->x + rect->width,
+                                              rect->y + rect->height, 1000});
+    }
+    return result;
+}
+
+void CameraDeviceSession::AddFaceMetadata(const RequestSettings& settings, Metadata* metadata) {
+    std::vector<int32_t> rectangles;
+    std::vector<uint8_t> scores;
+    const auto& crop = settings.result_crop_region;
+    const auto faces = face_detector_ != nullptr && !settings.black
+                               ? face_detector_->Faces(NowNs())
+                               : std::vector<Face>{};
+    for (const Face& face : faces) {
+        const auto rect =
+                FaceRectangle(face, settings.view, {crop[0], crop[1], crop[2], crop[3]});
+        if (!rect.has_value()) continue;
+        rectangles.insert(rectangles.end(), {rect->x, rect->y, rect->x + rect->width,
+                                             rect->y + rect->height});
+        scores.push_back(static_cast<uint8_t>(face.score));
+    }
+    metadata->Set(ANDROID_STATISTICS_FACE_RECTANGLES, rectangles);
+    metadata->Set(ANDROID_STATISTICS_FACE_SCORES, scores);
 }
 
 uint8_t CameraDeviceSession::FixedFocusState(const RequestSettings& settings) {
