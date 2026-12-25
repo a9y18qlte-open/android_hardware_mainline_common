@@ -42,11 +42,23 @@ std::optional<Rect> ParseRegion(const Metadata& settings, uint32_t tag, Size arr
     return std::nullopt;
 }
 
+// With a zoom ratio, regions are relative to what the output shows, as if that
+// was the array.
+Rect Within(const Rect& field, const Rect& region, Size array) {
+    const auto scale = [](int32_t value, int32_t to, int32_t from) {
+        return static_cast<int32_t>(static_cast<int64_t>(value) * to / from);
+    };
+    return {field.x + scale(region.x, field.width, array.width),
+            field.y + scale(region.y, field.height, array.height),
+            std::max(1, scale(region.width, field.width, array.width)),
+            std::max(1, scale(region.height, field.height, array.height))};
+}
+
 // The first AF region with a weight, clamped to the array; the middle of
 // `field` if there is none.
-Rect AfRegion(const Metadata& settings, Size array, const Rect& field) {
+Rect AfRegion(const Metadata& settings, Size array, const Rect& field, bool zoomed) {
     if (auto region = ParseRegion(settings, ANDROID_CONTROL_AF_REGIONS, array)) {
-        return *region;
+        return zoomed ? Within(field, *region, array) : *region;
     }
     const int32_t width = field.width * kAfWindowPercent / 100;
     const int32_t height = field.height * kAfWindowPercent / 100;
@@ -314,7 +326,10 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
                                  static_cast<int32_t>(array.height / zoom));
         parsed.result_crop_region = {0, 0, array.width, array.height};
         parsed.result_zoom_ratio = zoom;
-        parsed.af_region = AfRegion(settings, array, parsed.region);
+        parsed.af_region = AfRegion(settings, array, parsed.region, /*zoomed=*/true);
+        if (parsed.ae_region.has_value()) {
+            parsed.ae_region = Within(parsed.region, *parsed.ae_region, array);
+        }
         return parsed;
     }
 
@@ -333,7 +348,7 @@ RequestSettings ParseSettings(const Metadata& settings, const CameraDescription&
     parsed.region = crop;
     parsed.result_crop_region = {crop.x, crop.y, crop.width, crop.height};
     parsed.result_zoom_ratio = 1.0f;
-    parsed.af_region = AfRegion(settings, array, parsed.region);
+    parsed.af_region = AfRegion(settings, array, parsed.region, /*zoomed=*/false);
     return parsed;
 }
 
