@@ -25,6 +25,7 @@
 #include "device/RequestTemplates.h"
 #include "isp/BayerFormat.h"
 #include "isp/IspTuning.h"
+#include "isp/ToneMap.h"
 #include "jpeg/JpegOutput.h"
 #include "session/RequestSettings.h"
 #include "utils/Status.h"
@@ -676,8 +677,15 @@ void CameraDeviceSession::AddPostProcessingMetadata(const ExposureState& exposur
     }
     constexpr uint32_t kCurves[] = {ANDROID_TONEMAP_CURVE_RED, ANDROID_TONEMAP_CURVE_GREEN,
                                     ANDROID_TONEMAP_CURVE_BLUE};
+    std::vector<float> curve = defaults.tone_curve;
+    if (exposure.shadow_lift > 1.0) {
+        curve = SampleToneCurve([&](double linear) {
+            return ToneCurve(linear * LiftGain(linear, exposure.shadow_lift), 0.0,
+                             defaults.tone_curve);
+        });
+    }
     for (size_t i = 0; i < std::size(kCurves); ++i) {
-        metadata->Set(kCurves[i], look.curves[i].empty() ? defaults.tone_curve : look.curves[i]);
+        metadata->Set(kCurves[i], look.curves[i].empty() ? curve : look.curves[i]);
     }
 }
 

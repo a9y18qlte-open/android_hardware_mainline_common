@@ -19,6 +19,7 @@
 
 #include "convert/FormatConverter.h"
 #include "device/CameraDescription.h"
+#include "isp/ToneMap.h"
 #include "v4l2/PixelFormats.h"
 
 namespace aidl::android::hardware::camera::mainline {
@@ -117,7 +118,8 @@ CaptureStream::CaptureStream(std::unique_ptr<VideoDevice> device,
                                    : static_cast<ControlDevice*>(device_.get())),
       controls_(sensor_),
       isp_(std::move(tuning)),
-      isp_3a_(sensor_, isp_.tuning().gain_model, isp_.tuning().white_locus),
+      isp_3a_(sensor_, isp_.tuning().gain_model, isp_.tuning().white_locus,
+              isp_.tuning().noise),
       af_(pipeline_ != nullptr ? pipeline_->lens() : nullptr, isp_.tuning().focus_range,
           isp_.tuning().focus_settle_ns),
       active_array_(active_array) {}
@@ -630,6 +632,8 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             exposure.red_gain = isp_3a_.params().red_gain;
             exposure.blue_gain = isp_3a_.params().blue_gain;
             exposure.look = isp_3a_.params().look;
+            exposure.shadow_lift = CurveLift(isp_3a_.params().shadow_lift, sensor.analogue_gain,
+                                             isp_.tuning().noise);
         }
         const std::optional<Rect> roi = roi_;
         bool converted = false;
@@ -652,6 +656,8 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
                     exposure.red_gain = params->red_gain;
                     exposure.blue_gain = params->blue_gain;
                     exposure.look = params->look;
+                    exposure.shadow_lift = CurveLift(params->shadow_lift, params->analogue_gain,
+                                                     isp_.tuning().noise);
                 }
             }
         }

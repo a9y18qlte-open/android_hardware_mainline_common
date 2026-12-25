@@ -57,6 +57,8 @@ struct ExposureState {
     double red_gain = 1.0;
     double blue_gain = 1.0;
     IspLook look;
+    // That of the tone curve, or for still captures the shadow lift.
+    double shadow_lift = 1.0;
 };
 
 // What a frame measured, and how it was exposed.

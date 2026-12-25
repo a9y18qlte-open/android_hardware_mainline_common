@@ -85,6 +85,9 @@ struct IspLook {
 
 // ToneCurve(), or `curve` (see IspLook) unless that is empty.
 double ToneCurve(double linear, double contrast, const std::vector<float>& curve);
+// The same for a scene that needs that shadow lift (see ToneMap.h). `curve`
+// stays as it is.
+double ToneCurve(double linear, double contrast, const std::vector<float>& curve, double lift);
 
 // Points (see IspLook) of a curve, closer to each other in the shadows.
 std::vector<float> SampleToneCurve(const std::function<double(double)>& curve);
@@ -97,6 +100,8 @@ struct IspParams {
     // Of the sensor, for the noise level.
     double analogue_gain = 1.0;
     IspLook look;
+    // See ToneMap.h. Process() and the hardware ISP only do CurveLift() of it.
+    double shadow_lift = 1.0;
 
     bool operator==(const IspParams&) const = default;
 };
@@ -227,6 +232,8 @@ class SoftIsp {
     int32_t shading_rows_ = 0;
     std::array<int32_t, 9> ccm_{};
     bool identity_ccm_ = true;
+    // The one of the tone curves.
+    double curve_lift_ = 1.0;
     // Per output colour, the same one when their curves are.
     std::array<std::vector<uint8_t>, 3> tone_;
     std::array<const uint8_t*, 3> tones_{};

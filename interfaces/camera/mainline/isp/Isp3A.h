@@ -24,6 +24,8 @@ namespace aidl::android::hardware::camera::mainline {
 //        time first (V4L2_CID_EXPOSURE, within the current frame length, so
 //        the frame rate stays), then its analogue gain (V4L2_CID_ANALOGUE_GAIN
 //        or V4L2_CID_GAIN), then the ISP's digital gain.
+//   Shadow lift: what AE leaves dark to keep highlights, see ToneMap.h. Only
+//        with automatic exposure.
 // Changes are damped, and AE waits for a change to show in the frames
 // (sensors apply them a frame or two late) before it measures again.
 class Isp3A {
@@ -44,7 +46,7 @@ class Isp3A {
     // `sensor` gets the exposure / gain controls; may be null, then only
     // digital gain is used.
     explicit Isp3A(ControlDevice* sensor, GainModel gain_model = {},
-                   std::vector<WhitePoint> white_locus = {});
+                   std::vector<WhitePoint> white_locus = {}, NoiseModel noise = {});
 
     // When streaming starts: reads the sensor's current exposure and gain,
     // and their ranges.
@@ -145,6 +147,7 @@ class Isp3A {
     // digital gain, relative to the current one).
     bool Expose(double ratio);
     void UpdateLowLightBoostState();
+    void UpdateShadowLift(const IspStats& stats);
     // Longest exposure AE may use now, in lines.
     int32_t LongestAeExposure() const;
     int32_t AvoidFlicker(int32_t lines) const;
@@ -154,6 +157,7 @@ class Isp3A {
     ControlDevice* const sensor_;
     const GainModel gain_model_;
     const std::vector<WhitePoint> white_locus_;
+    const NoiseModel noise_;
     IspParams params_;
     bool ae_lock_ = false;
     bool manual_ae_ = false;
@@ -169,6 +173,7 @@ class Isp3A {
     bool awb_settled_ = true;
     double awb_filter_red_ = 0.0;
     double awb_filter_blue_ = 0.0;
+    bool lift_settled_ = true;
     bool ae_settled_ = true;
     int settle_frames_ = 0;
 
@@ -186,6 +191,7 @@ class Isp3A {
     bool in_flash_ = false;
     // White balance gains EndFlash() goes back to.
     std::optional<WhitePoint> before_flash_;
+    double lift_before_flash_ = 1.0;
     uint32_t gain_id_ = 0;
     std::optional<ControlRange> gain_range_;
     int32_t gain_ = 0;

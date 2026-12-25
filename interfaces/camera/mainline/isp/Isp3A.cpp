@@ -13,8 +13,11 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <utility>
 
 #include <android-base/logging.h>
+
+#include "isp/ToneMap.h"
 
 namespace aidl::android::hardware::camera::mainline {
 
@@ -26,6 +29,11 @@ constexpr double kAwbStartThreshold = 0.06;
 constexpr double kAwbStopThreshold = 0.02;
 constexpr double kAwbSpeed = 0.06;
 constexpr double kMaxAwbStep = 0.025;
+// The same for the shadow lift (its logarithm).
+constexpr double kLiftStartThreshold = 0.12;
+constexpr double kLiftStopThreshold = 0.03;
+constexpr double kLiftSpeed = 0.15;
+constexpr double kMaxLiftStep = 0.1;
 // Exponent applied to the AE correction, < 1 to approach smoothly.
 constexpr double kAeDamping = 0.7;
 // Largest correction per AE update.
@@ -214,8 +222,12 @@ std::optional<Chroma> EstimateWhite(const IspStats& stats, const std::vector<Whi
 
 }  // namespace
 
-Isp3A::Isp3A(ControlDevice* sensor, GainModel gain_model, std::vector<WhitePoint> white_locus)
-    : sensor_(sensor), gain_model_(gain_model), white_locus_(std::move(white_locus)) {
+Isp3A::Isp3A(ControlDevice* sensor, GainModel gain_model, std::vector<WhitePoint> white_locus,
+             NoiseModel noise)
+    : sensor_(sensor),
+      gain_model_(gain_model),
+      white_locus_(std::move(white_locus)),
+      noise_(noise) {
     if (!white_locus_.empty()) {
         const WhitePoint& neutral = white_locus_[(white_locus_.size() - 1) / 2];
         if (neutral.red > 0.0 && neutral.blue > 0.0) {
@@ -394,6 +406,8 @@ void Isp3A::SetManualExposure(bool manual, std::optional<int32_t> exposure_lines
     }
     low_light_boost_active_ = false;
     ae_settled_ = true;
+    params_.shadow_lift = 1.0;
+    lift_settled_ = true;
     if (exposure_range_ && exposure_lines.has_value()) {
         if (*exposure_lines != exposure_) {
             const int32_t old_exposure = exposure_;
@@ -546,6 +560,7 @@ std::optional<Isp3A::FlashExposure> Isp3A::MeterFlash(const IspStats& unlit, dou
 
 void Isp3A::BeginFlash(const std::optional<FlashExposure>& flash) {
     in_flash_ = true;
+    lift_before_flash_ = std::exchange(params_.shadow_lift, 1.0);
     if (!flash.has_value()) return;
     before_flash_ = {params_.red_gain, params_.blue_gain};
     SetTotalExposure(flash->exposure);
@@ -555,7 +570,7 @@ void Isp3A::BeginFlash(const std::optional<FlashExposure>& flash) {
 }
 
 void Isp3A::EndFlash(std::optional<double> exposure) {
-    in_flash_ = false;
+    if (std::exchange(in_flash_, false)) params_.shadow_lift = lift_before_flash_;
     if (before_flash_.has_value()) {
         params_.red_gain = before_flash_->red;
         params_.blue_gain = before_flash_->blue;
@@ -565,6 +580,20 @@ void Isp3A::EndFlash(std::optional<double> exposure) {
         SetTotalExposure(*exposure);
         settle_frames_ = kSettleFrames;
     }
+}
+
+void Isp3A::UpdateShadowLift(const IspStats& stats) {
+    const double wanted = WantedShadowLift(stats, params_.red_gain, params_.blue_gain,
+                                           params_.digital_gain, params_.analogue_gain, noise_);
+    const double distance = std::log(wanted / params_.shadow_lift);
+    if (lift_settled_ && std::abs(distance) > kLiftStartThreshold) lift_settled_ = false;
+    if (lift_settled_) return;
+    if (std::abs(distance) <= kLiftStopThreshold) {
+        lift_settled_ = true;
+        return;
+    }
+    const double step = std::clamp(distance * kLiftSpeed, -kMaxLiftStep, kMaxLiftStep);
+    params_.shadow_lift = std::clamp(params_.shadow_lift * std::exp(step), 1.0, kMaxShadowLift);
 }
 
 void Isp3A::Update(const IspStats& stats) {
@@ -621,6 +650,7 @@ void Isp3A::Update(const IspStats& stats) {
         --settle_frames_;
         return;
     }
+    UpdateShadowLift(stats);
     const Metered metered = Meter(stats, params_.red_gain, params_.blue_gain);
     const double luminance = metered.luminance * params_.digital_gain;
     const double saturated = metered.saturated;

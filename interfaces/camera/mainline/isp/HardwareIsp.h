@@ -69,6 +69,7 @@ class HardwareIsp {
 
   private:
     ControlValue WhiteBalance(const IspParams& params) const;
+    void AddGamma(const IspLook& look, std::vector<ControlValue>* controls);
     void AddLook(const IspLook& look, std::vector<ControlValue>* controls);
     void Applied(const IspParams& params);
 
@@ -81,6 +82,7 @@ class HardwareIsp {
     std::deque<std::pair<int64_t, IspParams>> history_;
     std::vector<int32_t> matrix_;
     std::vector<uint16_t> gamma_;
+    double curve_lift_ = 1.0;
     double saturation_ = 1.0;
     std::array<std::vector<double>, 4> shading_;
     // Shading gains of the cells of the last statistics.

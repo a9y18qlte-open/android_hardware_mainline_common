@@ -18,6 +18,8 @@
 #include <arm_neon.h>
 #endif
 
+#include "isp/ToneMap.h"
+
 namespace aidl::android::hardware::camera::mainline {
 
 namespace {
@@ -138,15 +140,18 @@ ControlValue HardwareIsp::WhiteBalance(const IspParams& params) const {
     return Payload(kWhiteBalance, gains);
 }
 
-void HardwareIsp::AddLook(const IspLook& look, std::vector<ControlValue>* controls) {
+void HardwareIsp::AddGamma(const IspLook& look, std::vector<ControlValue>* controls) {
     gamma_.resize(kGammaPoints);
     for (int i = 0; i < kGammaPoints; ++i) {
         const double value = ToneCurve(static_cast<double>(i) / (kGammaPoints - 1),
-                                       tuning_.contrast, look.curves[1]);
+                                       tuning_.contrast, look.curves[1], curve_lift_);
         gamma_[i] = static_cast<uint16_t>(
                 std::clamp<long>(std::lround(value * kGammaMax), 0, kGammaMax));
     }
     controls->push_back(Payload(kGamma, gamma_));
+}
+
+void HardwareIsp::AddLook(const IspLook& look, std::vector<ControlValue>* controls) {
     matrix_ = ColorMatrix(look.ccm.has_value() ? look.ccm : tuning_.ccm);
     controls->push_back(Payload(kColorMatrix, matrix_));
     low_bits_.clear();
@@ -200,6 +205,8 @@ const IspParams* HardwareIsp::ParamsAt(int64_t time_ns) const {
 bool HardwareIsp::Start(const IspParams& params) {
     std::vector<ControlValue> controls;
     controls.push_back({kBlackLevel, tuning_.black_level.value_or(kDefaultBlackLevel), {}});
+    curve_lift_ = CurveLift(params.shadow_lift, params.analogue_gain, tuning_.noise);
+    AddGamma(params.look, &controls);
     AddLook(params.look, &controls);
 
     const double saturation =
@@ -220,15 +227,19 @@ bool HardwareIsp::Start(const IspParams& params) {
 
 bool HardwareIsp::Apply(const IspParams& params) {
     const bool same_look = params_.has_value() && params_->look == params.look;
-    if (same_look && params_->red_gain == params.red_gain &&
+    const double lift = CurveLift(params.shadow_lift, params.analogue_gain, tuning_.noise);
+    const bool same_gamma = same_look && lift == curve_lift_;
+    if (same_gamma && params_->red_gain == params.red_gain &&
         params_->blue_gain == params.blue_gain && params_->digital_gain == params.digital_gain) {
         return true;
     }
     std::vector<ControlValue> controls;
+    curve_lift_ = lift;
+    if (!same_gamma) AddGamma(params.look, &controls);
     if (!same_look) AddLook(params.look, &controls);
     controls.push_back(WhiteBalance(params));
     if (!device_->SetControls(controls)) {
-        if (!same_look) params_.reset();
+        if (!same_gamma) params_.reset();
         return false;
     }
     Applied(params);

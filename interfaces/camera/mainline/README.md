@@ -338,6 +338,15 @@ Statistics of every frame (mean per colour, clipped samples) drive:
 * antibanding: exposure times are multiples of half the mains period (50 Hz,
   60 Hz, or `mains_hz` for AUTO) unless the scene is too bright for that.
 
+* shadow lift (`isp/ToneMap.h`): AE keeps bright areas from clipping, which
+  leaves a room with a window in view dark. The darker half of the zones tells
+  how much gain dark areas need, up to 4x or what noise allows. The lift
+  changes smoothly, holds with the AE lock, and is off for manual exposures,
+  tone curves of the app and frames lit by the flash. The preview and videos
+  get it as part of the tone curve, less of it at low gains, where the 8 bits of
+  the hardware ISP would show as bands. `TONEMAP_CURVE` in the results is
+  the curve with the lift.
+
 Manual exposures longer than a frame lengthen the frames too, up to 400 ms, and
 so does `SENSOR_FRAME_DURATION`. Results report what the frame was exposed with:
 sensors take new settings over at the start of a frame, for the exposure of the

@@ -8,6 +8,7 @@
 #include "isp/SoftIsp.h"
 
 #include "isp/Autofocus.h"
+#include "isp/ToneMap.h"
 
 #include <algorithm>
 #include <cmath>
@@ -309,6 +310,10 @@ double ToneCurve(double linear, double contrast, const std::vector<float>& curve
     return out + (curve[2 * point + 3] - out) * (linear - in) / width;
 }
 
+double ToneCurve(double linear, double contrast, const std::vector<float>& curve, double lift) {
+    return ToneCurve(curve.empty() ? linear * LiftGain(linear, lift) : linear, contrast, curve);
+}
+
 std::vector<float> SampleToneCurve(const std::function<double(double)>& curve) {
     std::vector<float> points;
     for (int i = 0; i < kCurvePoints; ++i) {
@@ -454,7 +459,8 @@ void SoftIsp::BuildColor(const IspLook& look) {
         tone.resize(kLinearMax + 1);
         for (int i = 0; i <= kLinearMax; ++i) {
             const double value =
-                    ToneCurve(static_cast<double>(i) / kLinearMax, tuning_.contrast, curve);
+                    ToneCurve(static_cast<double>(i) / kLinearMax, tuning_.contrast, curve,
+                              curve_lift_);
             tone[i] = static_cast<uint8_t>(std::clamp(std::lround(255.0 * value), 0L, 255L));
         }
         tones_[channel] = tone.data();
@@ -486,7 +492,12 @@ void SoftIsp::Prepare(const BayerFormat& bayer, uint32_t width, uint32_t height,
         if (!params_.has_value() || params_->look.shading != params.look.shading) {
             BuildShading(width, params.look.shading);
         }
-        if (!params_.has_value() || params_->look != params.look) BuildColor(params.look);
+        const double lift = CurveLift(params.shadow_lift, params.analogue_gain, tuning_.noise);
+        if (!params_.has_value() || params_->look != params.look ||
+            curve_lift_ != lift) {
+            curve_lift_ = lift;
+            BuildColor(params.look);
+        }
         const double scale = static_cast<double>(kLinearMax) / ((1 << bits_) - 1 - black_);
         const double gains[4] = {params.red_gain, 1.0, 1.0, params.blue_gain};
         for (int color = 0; color < 4; ++color) {

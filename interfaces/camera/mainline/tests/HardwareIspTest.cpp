@@ -283,6 +283,30 @@ TEST_F(HardwareIspTest, Look) {
     EXPECT_FALSE(HardwareIsp::Supports(params.look));
 }
 
+TEST_F(HardwareIspTest, ShadowLift) {
+    auto device = Openers().subdev(kPix);
+    ASSERT_TRUE(device.ok());
+    const IspTuning tuning;
+    HardwareIsp isp(device->get(), tuning);
+    IspParams params;
+    ASSERT_TRUE(isp.Start(params));
+    auto& state = graph_.SubDevice(kPix);
+    const auto plain = Values<uint16_t>(state.payloads[HardwareIsp::kGamma]);
+    state.payloads.clear();
+
+    params.shadow_lift = 3.0;
+    params.analogue_gain = 16.0;
+    ASSERT_TRUE(isp.Apply(params));
+    const auto lifted = Values<uint16_t>(state.payloads[HardwareIsp::kGamma]);
+    ASSERT_EQ(lifted.size(), plain.size());
+    EXPECT_GT(lifted[8], plain[8] * 3 / 2);
+    EXPECT_EQ(lifted.back(), plain.back());
+    EXPECT_TRUE(std::is_sorted(lifted.begin(), lifted.end()));
+    // Nothing else changes.
+    EXPECT_EQ(state.payloads.count(HardwareIsp::kLensShading), 0u);
+    EXPECT_EQ(state.payloads.count(HardwareIsp::kColorMatrix), 0u);
+}
+
 TEST_F(HardwareIspTest, CorrectShadows) {
     IspTuning tuning;
     tuning.black_level = 64;

@@ -75,6 +75,7 @@ cc_library_static {
         "isp/RawColor.cpp",
         "isp/SoftIsp.cpp",
         "isp/ThreadPool.cpp",
+        "isp/ToneMap.cpp",
         "jpeg/JpegEncoder.cpp",
         "jpeg/JpegOutput.cpp",
         "provider/CameraIdAllocator.cpp",
@@ -138,6 +139,7 @@ cc_test {
         "tests/SessionTest.cpp",
         "tests/StreamPlannerTest.cpp",
         "tests/SysfsTest.cpp",
+        "tests/ToneMapTest.cpp",
     ],
     static_libs: [
         "libcamera_provider_mainline",
