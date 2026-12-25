@@ -49,10 +49,14 @@ class ConcurrentCamerasTest : public ::testing::Test {
             graph_.SetExclusiveSource(ispif.back());
         }
         for (const uint32_t from : csiphy) {
-            for (const uint32_t to : csid) graph_.AddLink(from, 1, to, 0, 0);
+            for (const uint32_t to : csid) {
+                graph_.AddLink(from, 1, to, 0, Left(from == csiphy[0] && to == csid.back()));
+            }
         }
         for (const uint32_t from : csid) {
-            for (const uint32_t to : ispif) graph_.AddLink(from, 1, to, 0, 0);
+            for (const uint32_t to : ispif) {
+                graph_.AddLink(from, 1, to, 0, Left(from == csid.back() && to == ispif.back()));
+            }
         }
         int video = 0;
         for (int vfe = 0; vfe < vfes; ++vfe) {
@@ -61,7 +65,10 @@ class ConcurrentCamerasTest : public ::testing::Test {
                 const bool pix = line == 3;
                 const uint32_t stage =
                         Stage(name + (pix ? "_pix" : "_rdi" + std::to_string(line)));
-                for (const uint32_t from : ispif) graph_.AddLink(from, 1, stage, 0, 0);
+                for (const uint32_t from : ispif) {
+                    graph_.AddLink(from, 1, stage, 0,
+                                   Left(from == ispif.back() && vfe == vfes - 1 && line == 0));
+                }
                 const std::string node = "/dev/video" + std::to_string(video++);
                 const uint32_t capture = graph_.AddEntity(name + "_video" + std::to_string(line),
                                                           MEDIA_ENT_F_IO_V4L, node, 1, 0);
@@ -100,6 +107,10 @@ class ConcurrentCamerasTest : public ::testing::Test {
         return graph_.AddEntity(name, kStage, NextSubdev(), 1, 1);
     }
 
+    // Flags of a link that another program may have left enabled.
+    uint32_t Left(bool enabled) const { return links_left_ && enabled ? kEnabled : 0; }
+
+    bool links_left_ = false;
     FakeMediaGraph graph_;
     int subdevs_ = 0;
     std::string last_subdev_;
@@ -129,6 +140,16 @@ TEST_F(ConcurrentCamerasTest, EveryCameraGetsAPathPerVfe) {
         EXPECT_EQ(shared, (std::vector<std::string>{pipeline->hops[0].sink_entity,
                                                     pipeline->sensor_entity}));
     }
+}
+
+TEST_F(ConcurrentCamerasTest, LinksLeftEnabledDoNotMatter) {
+    links_left_ = true;
+    Build(4, 4, 2);
+    const auto pipelines = Discover();
+    EXPECT_TRUE(CanStreamTogether(*pipelines[0], *pipelines[1]));
+    EXPECT_TRUE(CanStreamTogether(*pipelines[0], *pipelines[2]));
+    EXPECT_TRUE(CanStreamTogether(*pipelines[0], *pipelines[3]));
+    EXPECT_TRUE(CanStreamTogether(*pipelines[2], *pipelines[3]));
 }
 
 TEST_F(ConcurrentCamerasTest, SharedReceiverConflicts) {

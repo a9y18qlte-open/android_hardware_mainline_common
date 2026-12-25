@@ -435,6 +435,12 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
     // the others are chosen alike, so that any first path goes with any
     // alternative.
     std::set<std::string> lanes[2];
+    // With several sensors, the enabled links are what the last one happened to
+    // use.
+    const bool one_sensor =
+            std::count_if(topology.entities.begin(), topology.entities.end(), [](const auto& e) {
+                return e.function == MEDIA_ENT_F_CAM_SENSOR;
+            }) == 1;
 
     for (const auto& sensor : topology.entities) {
         if (sensor.function != MEDIA_ENT_F_CAM_SENSOR) continue;
@@ -491,7 +497,7 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
 
                 // Most formats, then the shortest path, then the one like those
                 // of the cameras before, then the one closest to being set up
-                // already. An alternative rather ends in another hardware block.
+                // already for an only one. An alternative rather ends in another hardware block.
                 const auto score = [&](const MediaPipeline& p, size_t count) {
                     const auto known = std::count_if(
                             p.hops.begin(), p.hops.end(),
@@ -501,7 +507,8 @@ std::vector<MediaCamera> DiscoverMediaCameras(MediaDevice* media, const DeviceOp
                                                             other->hops.back().sink_entity)
                                              : 0;
                     return std::make_tuple(count, -static_cast<int64_t>(p.hops.size()), known,
-                                           -static_cast<int64_t>(alike), EnabledLinks(p));
+                                           -static_cast<int64_t>(alike),
+                                           one_sensor ? EnabledLinks(p) : 0);
                 };
                 if (best == nullptr ||
                     score(*pipeline, formats.size()) > score(*best, best_formats->size())) {
