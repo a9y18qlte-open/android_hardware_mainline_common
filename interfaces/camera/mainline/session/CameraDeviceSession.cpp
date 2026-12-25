@@ -91,6 +91,9 @@ PixelFormat EffectiveFormat(const device::Stream& stream, bool prefer_rgb) {
     return prefer_rgb && !encoder ? PixelFormat::RGBA_8888 : PixelFormat::YCBCR_420_888;
 }
 
+// Batches of a high speed video stream whose buffers can be with the HAL.
+constexpr int32_t kHighSpeedBatches = 3;
+
 // Whether every output can be scaled from the capture size times `scale`,
 // after cropping to its aspect ratio, without enlarging it by more than 35%,
 // so that 1080p video comes from the half size capture: the software ISP
@@ -274,6 +277,13 @@ bool CameraDeviceSession::IsClosed() {
     } else {
         plans.push_back(PlanLens(*description_, *mode, config));
     }
+    std::vector<HighSpeedOutput> high_speed;
+    if (config.operationMode == device::StreamConfigurationMode::CONSTRAINED_HIGH_SPEED_MODE) {
+        const Size size = {config.streams.front().width, config.streams.front().height};
+        for (const auto& output : description_->high_speed_outputs()) {
+            if (output.size == size) high_speed.push_back(output);
+        }
+    }
 
     const bool prefer_rgb = description_->candidate().prefer_rgb;
     std::map<int32_t, OutputStream> streams;
@@ -294,7 +304,12 @@ bool CameraDeviceSession::IsClosed() {
         hal.overrideFormat = format;
         hal.producerUsage = BufferUsage::CPU_WRITE_OFTEN;
         hal.consumerUsage = static_cast<BufferUsage>(0);
-        hal.maxBuffers = kPipelineMaxDepth;
+        const bool encoder = (static_cast<int64_t>(stream.usage) &
+                              static_cast<int64_t>(BufferUsage::VIDEO_ENCODER)) != 0;
+        hal.maxBuffers = !high_speed.empty() && encoder
+                                 ? kHighSpeedBatches * high_speed.back().frame_rate /
+                                           kHighSpeedPreviewRate
+                                 : kPipelineMaxDepth;
         hal.overrideDataSpace = stream.dataSpace;
         hal.supportOffline = false;
         hal.enableHalBufferManager = false;
@@ -313,6 +328,8 @@ bool CameraDeviceSession::IsClosed() {
         it = buffer_cache_.erase(it);
     }
     streams_ = std::move(streams);
+    high_speed_ = std::move(high_speed);
+    last_settings_.reset();
     plans_ = std::move(plans);
     standby_.reset();
     standby_after_ns_ = 0;
@@ -391,7 +408,16 @@ SessionLens::Plan CameraDeviceSession::PlanLens(const CameraDescription& descrip
     std::optional<CapturePlan> fast;
     int32_t max_rate = 0;
     for (const auto& range : description_->fps_ranges()) max_rate = std::max(max_rate, range[1]);
-    if (!preview_sizes.empty()) {
+    if (config.operationMode == device::StreamConfigurationMode::CONSTRAINED_HIGH_SPEED_MODE) {
+        // The offered ones ascend in frame rate.
+        std::optional<CaptureMode> fast_mode;
+        for (const auto& output : description.high_speed_outputs()) {
+            if (output.size == sizes.front()) fast_mode = description.planner().PlanHighSpeed(output);
+        }
+        if (fast_mode.has_value() && fast_mode->size != still_mode.size) {
+            fast = MakePlan(*fast_mode, sizes);
+        }
+    } else if (!preview_sizes.empty()) {
         const auto fast_mode = description.planner().Plan(preview_sizes, max_rate);
         if (fast_mode.has_value() &&
             fast_mode->MinFrameDurationNs() * 11 / 10 < preview.mode.MinFrameDurationNs()) {
@@ -511,6 +537,7 @@ Status CameraDeviceSession::Prepare(const CaptureRequest& request, PendingReques
     if (!raw->metadata.empty()) {
         auto settings = Metadata::FromAidl(*raw);
         if (!settings.has_value()) return Status::ILLEGAL_ARGUMENT;
+        if (!high_speed_.empty()) settings = HighSpeedSettings(*settings, *description_);
         pending->settings = std::make_shared<const Metadata>(std::move(*settings));
     } else if (last_settings_ == nullptr) {
         LOG(ERROR) << name_ << ": first request " << request.frameNumber << " without settings";
@@ -819,7 +846,7 @@ const std::shared_ptr<const CameraDescription>& CameraDeviceSession::LensDescrip
 }
 
 RequestSettings CameraDeviceSession::LensSettings(const Metadata& settings, size_t lens) const {
-    const RequestSettings logical = ParseSettings(settings, *description_);
+    const RequestSettings logical = ParseSettings(settings, *description_, high_speed_);
     const auto& lenses = description_->lenses();
     if (lenses == nullptr) return logical;
     RequestSettings parsed =

@@ -49,6 +49,16 @@ struct OutputSize {
     int64_t min_frame_duration_ns = 0;
 };
 
+// A video size and frame rate the camera offers for slow motion.
+struct HighSpeedOutput {
+    Size size;
+    int32_t frame_rate = 0;
+
+    bool operator==(const HighSpeedOutput& other) const {
+        return size == other.size && frame_rate == other.frame_rate;
+    }
+};
+
 // Decides which output sizes a camera offers, and which capture mode feeds a
 // given set of output streams.
 //
@@ -56,8 +66,9 @@ struct OutputSize {
 // to the output's aspect ratio and scaling down, so an output can be served
 // by any capture size that contains it.
 //
-// Raw Bayer modes that only run faster than 60 fps are left out: they show a
-// small part of the scene, or little detail, for the sake of the frame rate.
+// Raw Bayer modes that only run faster than 60 fps are left to high speed
+// sessions: they show a small part of the scene, or little detail, for the sake
+// of the frame rate.
 class StreamPlanner {
   public:
     explicit StreamPlanner(const std::vector<FormatDescription>& formats);
@@ -86,8 +97,16 @@ class StreamPlanner {
 
     const std::vector<CaptureMode>& Modes() const { return modes_; }
 
+    // Slow motion with the raw modes that Plan() does not use, by size (largest
+    // first) and ascending rate.
+    std::vector<HighSpeedOutput> HighSpeedOutputs() const;
+    // The mode for one of these: the one with the largest field of view, then
+    // the smallest.
+    std::optional<CaptureMode> PlanHighSpeed(const HighSpeedOutput& output) const;
+
   private:
     std::vector<CaptureMode> modes_;
+    std::vector<CaptureMode> high_speed_modes_;
     std::vector<OutputSize> output_sizes_;
     Size max_size_;
 };

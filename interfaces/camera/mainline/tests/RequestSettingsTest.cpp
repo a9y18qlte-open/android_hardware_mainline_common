@@ -61,6 +61,52 @@ TEST(ParseSettingsTest, FpsRange) {
     EXPECT_EQ(ParseSettings(settings, *description).fps_range, (std::array<int32_t, 2>{15, 30}));
 }
 
+TEST(ParseSettingsTest, HighSpeed) {
+    const std::vector<HighSpeedOutput> high_speed = {{{1280, 720}, 120}, {{1280, 720}, 240}};
+    auto description = IspCamera();
+    ASSERT_NE(description, nullptr);
+    Metadata settings;
+    const auto parse = [&](int32_t min, int32_t max) {
+        settings.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, std::vector<int32_t>{min, max});
+        return ParseSettings(settings, *description, high_speed);
+    };
+    RequestSettings parsed = parse(240, 240);
+    EXPECT_EQ(parsed.fps_range, (std::array<int32_t, 2>{240, 240}));
+    EXPECT_EQ(parsed.min_frame_rate, 240);
+    EXPECT_EQ(parsed.frame_step, 1);
+    // The preview is exposed like the video.
+    parsed = parse(30, 240);
+    EXPECT_EQ(parsed.fps_range, (std::array<int32_t, 2>{30, 240}));
+    EXPECT_EQ(parsed.min_frame_rate, 240);
+    EXPECT_EQ(parsed.frame_step, 8);
+    parsed = parse(30, 30);
+    EXPECT_EQ(parsed.fps_range, (std::array<int32_t, 2>{30, 120}));
+    EXPECT_EQ(parsed.frame_step, 4);
+
+    // Only for high speed sessions.
+    settings.Set(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, std::vector<int32_t>{120, 120});
+    parsed = ParseSettings(settings, *description);
+    EXPECT_EQ(parsed.fps_range[1], 30);
+    EXPECT_EQ(parsed.min_frame_rate, parsed.fps_range[0]);
+    EXPECT_EQ(parsed.frame_step, 1);
+}
+
+TEST(HighSpeedSettingsTest, Automatic) {
+    Metadata settings;
+    settings.SetU8(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_OFF);
+    settings.SetU8(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_OFF);
+    settings.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_SHADE);
+    settings.SetU8(ANDROID_CONTROL_AE_LOCK, ANDROID_CONTROL_AE_LOCK_ON);
+    const Metadata result = HighSpeedSettings(settings, *IspCamera());
+    EXPECT_EQ(result.GetU8(ANDROID_CONTROL_MODE), ANDROID_CONTROL_MODE_AUTO);
+    EXPECT_EQ(result.GetU8(ANDROID_CONTROL_AE_MODE), ANDROID_CONTROL_AE_MODE_ON);
+    EXPECT_EQ(result.GetU8(ANDROID_CONTROL_AWB_MODE), ANDROID_CONTROL_AWB_MODE_AUTO);
+    EXPECT_EQ(result.GetU8(ANDROID_CONTROL_AE_LOCK), ANDROID_CONTROL_AE_LOCK_ON);
+    // Without a lens or post-processing controls.
+    EXPECT_FALSE(result.GetU8(ANDROID_CONTROL_AF_MODE).has_value());
+    EXPECT_FALSE(result.GetU8(ANDROID_TONEMAP_MODE).has_value());
+}
+
 TEST(ParseSettingsTest, Antibanding) {
     Metadata settings;
     settings.SetU8(ANDROID_CONTROL_AE_ANTIBANDING_MODE, ANDROID_CONTROL_AE_ANTIBANDING_MODE_60HZ);

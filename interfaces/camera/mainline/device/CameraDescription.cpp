@@ -276,6 +276,21 @@ void CameraDescription::BuildCharacteristics() {
         fps_ranges.push_back(range[1]);
     }
     m.Set(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, fps_ranges);
+    // The software ISP is too slow for these.
+    if (candidate_.pipeline != nullptr && !candidate_.pipeline->isp_paths.empty()) {
+        high_speed_outputs_ = planner_.HighSpeedOutputs();
+    }
+    if (!high_speed_outputs_.empty()) {
+        std::vector<int32_t> configurations;
+        for (const auto& [size, rate] : high_speed_outputs_) {
+            const int32_t batch = rate / kHighSpeedPreviewRate;
+            for (const int32_t min_rate : {kHighSpeedPreviewRate, rate}) {
+                configurations.insert(configurations.end(),
+                                      {size.width, size.height, min_rate, rate, batch});
+            }
+        }
+        m.Set(ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS, configurations);
+    }
     ae_compensation_range_ =
             has_isp() ? std::array<int32_t, 2>{-6, 6} : std::array<int32_t, 2>{0, 0};
     m.Set(ANDROID_CONTROL_AE_COMPENSATION_RANGE,
@@ -396,6 +411,10 @@ void CameraDescription::BuildCharacteristics() {
     }
     if (post_processing_.has_value()) {
         capabilities.push_back(ANDROID_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
+    }
+    if (!high_speed_outputs_.empty()) {
+        capabilities.push_back(
+                ANDROID_REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO);
     }
     m.Set(ANDROID_REQUEST_AVAILABLE_CAPABILITIES, capabilities);
     m.SetI32(ANDROID_REQUEST_MAX_NUM_INPUT_STREAMS, 0);
@@ -585,7 +604,9 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
     using metadata::ScalerAvailableStreamUseCases;
     using metadata::SensorPixelMode;
 
-    if (config.operationMode != StreamConfigurationMode::NORMAL_MODE) {
+    if (config.operationMode != StreamConfigurationMode::NORMAL_MODE &&
+        (config.operationMode != StreamConfigurationMode::CONSTRAINED_HIGH_SPEED_MODE ||
+         high_speed_outputs_.empty())) {
         *why = "unsupported operation mode " + toString(config.operationMode);
         return std::nullopt;
     }
@@ -705,6 +726,10 @@ std::optional<CaptureMode> CameraDescription::PlanStreams(const device::StreamCo
         return std::nullopt;
     }
 
+    if (config.operationMode == StreamConfigurationMode::CONSTRAINED_HIGH_SPEED_MODE) {
+        return PlanHighSpeedStreams(config, why);
+    }
+
     auto mode = planner_.Plan(sizes);
     if (!mode.has_value()) *why = "no capture mode covers all streams";
     return mode;
@@ -735,6 +760,33 @@ bool CameraDescription::PlanConcurrentStreams(const device::StreamConfiguration&
         return false;
     }
     return PlanStreams(config, why).has_value();
+}
+
+std::optional<CaptureMode> CameraDescription::PlanHighSpeedStreams(
+        const device::StreamConfiguration& config, std::string* why) const {
+    if (config.streams.size() > kMaxHighSpeedStreams) {
+        *why = "too many streams for high speed";
+        return std::nullopt;
+    }
+    const Size size = {config.streams.front().width, config.streams.front().height};
+    for (const auto& stream : config.streams) {
+        if (stream.format != PixelFormat::IMPLEMENTATION_DEFINED) {
+            *why = StringPrintf("stream %d: unsupported format for high speed", stream.id);
+            return std::nullopt;
+        }
+        if (Size{stream.width, stream.height} != size) {
+            *why = "high speed streams differ in size";
+            return std::nullopt;
+        }
+    }
+    const auto output =
+            std::find_if(high_speed_outputs_.begin(), high_speed_outputs_.end(),
+                         [&](const HighSpeedOutput& offered) { return offered.size == size; });
+    if (output == high_speed_outputs_.end()) {
+        *why = StringPrintf("no high speed video of %dx%d", size.width, size.height);
+        return std::nullopt;
+    }
+    return planner_.PlanHighSpeed(*output);
 }
 
 }  // namespace aidl::android::hardware::camera::mainline

@@ -205,17 +205,50 @@ void ParsePostProcessing(const Metadata& settings, const CameraDescription& desc
 
 }  // namespace
 
-RequestSettings ParseSettings(const Metadata& settings, const CameraDescription& description) {
+Metadata HighSpeedSettings(const Metadata& settings, const CameraDescription& description) {
+    Metadata result = settings;
+    result.SetU8(ANDROID_CONTROL_MODE, ANDROID_CONTROL_MODE_AUTO);
+    result.SetU8(ANDROID_CONTROL_AE_MODE, ANDROID_CONTROL_AE_MODE_ON);
+    result.SetU8(ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
+    if (description.has_lens()) {
+        result.SetU8(ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+    }
+    if (description.post_processing().has_value()) {
+        result.SetU8(ANDROID_COLOR_CORRECTION_MODE, ANDROID_COLOR_CORRECTION_MODE_FAST);
+        result.SetU8(ANDROID_EDGE_MODE, ANDROID_EDGE_MODE_FAST);
+        result.SetU8(ANDROID_NOISE_REDUCTION_MODE, ANDROID_NOISE_REDUCTION_MODE_FAST);
+        result.SetU8(ANDROID_SHADING_MODE, ANDROID_SHADING_MODE_FAST);
+        result.SetU8(ANDROID_TONEMAP_MODE, ANDROID_TONEMAP_MODE_FAST);
+    }
+    return result;
+}
+
+RequestSettings ParseSettings(const Metadata& settings, const CameraDescription& description,
+                              const std::vector<HighSpeedOutput>& high_speed) {
     RequestSettings parsed;
 
     const auto fps = settings.GetI32s(ANDROID_CONTROL_AE_TARGET_FPS_RANGE);
     const auto& ranges = description.fps_ranges();
-    if (fps.size() == 2 && std::find(ranges.begin(), ranges.end(),
+    if (!high_speed.empty()) {
+        // By default the preview of the lowest rate.
+        parsed.fps_range = {kHighSpeedPreviewRate, high_speed.front().frame_rate};
+        for (const auto& output : high_speed) {
+            if (fps.size() == 2 && fps[1] == output.frame_rate &&
+                (fps[0] == fps[1] || fps[0] == kHighSpeedPreviewRate)) {
+                parsed.fps_range = {fps[0], fps[1]};
+            }
+        }
+        if (parsed.fps_range[0] != parsed.fps_range[1]) {
+            parsed.frame_step = parsed.fps_range[1] / kHighSpeedPreviewRate;
+        }
+    } else if (fps.size() == 2 && std::find(ranges.begin(), ranges.end(),
                                      std::array<int32_t, 2>{fps[0], fps[1]}) != ranges.end()) {
         parsed.fps_range = {fps[0], fps[1]};
     } else {
         parsed.fps_range = DefaultFpsRange(description, /*fixed=*/false);
     }
+    // The preview of a high speed session looks like the video.
+    parsed.min_frame_rate = high_speed.empty() ? parsed.fps_range[0] : parsed.fps_range[1];
 
     const auto ev_range = description.ae_compensation_range();
     parsed.ae_compensation =

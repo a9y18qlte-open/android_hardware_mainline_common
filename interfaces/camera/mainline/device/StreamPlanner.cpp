@@ -27,6 +27,11 @@ constexpr Size kStandardSizes[] = {
 
 // Raw modes that are always faster than this are for slow motion.
 constexpr int32_t kMaxNormalFrameRate = 60;
+// Sizes and rates of slow motion video: Android has no use for rates below
+// 120 fps, or that are no multiple of 30.
+constexpr Size kHighSpeedSizes[] = {{3840, 2160}, {1920, 1080}, {1280, 720}};
+constexpr int32_t kMinHighSpeedFrameRate = 120;
+constexpr int32_t kHighSpeedRateStep = 30;
 // Steps in which a larger field of view is preferred.
 constexpr double kFieldSteps = 20.0;
 
@@ -59,6 +64,7 @@ StreamPlanner::StreamPlanner(const std::vector<FormatDescription>& formats) {
             mode.field = frame_size.field;
             if (IsIspPixelFormat(mode.fourcc) &&
                 FrameRate(mode.intervals.back().ToNanoseconds()) > kMaxNormalFrameRate) {
+                high_speed_modes_.push_back(std::move(mode));
                 continue;
             }
             modes_.push_back(std::move(mode));
@@ -144,6 +150,46 @@ std::optional<CaptureMode> StreamPlanner::Plan(const std::vector<Size>& outputs,
     const CaptureMode* best = nullptr;
     for (const auto& mode : modes_) {
         if (!mode.size.Contains(needed)) continue;
+        if (best == nullptr || score(mode) < score(*best)) best = &mode;
+    }
+    if (best == nullptr) return std::nullopt;
+    return *best;
+}
+
+std::vector<HighSpeedOutput> StreamPlanner::HighSpeedOutputs() const {
+    std::vector<HighSpeedOutput> outputs;
+    for (const auto& size : kHighSpeedSizes) {
+        if (!IsOutputSize(size)) continue;
+        std::set<int32_t> rates;
+        for (const auto& mode : high_speed_modes_) {
+            if (!mode.size.Contains(size)) continue;
+            for (const auto& interval : mode.intervals) {
+                const int32_t rate = FrameRate(interval.ToNanoseconds());
+                if (rate >= kMinHighSpeedFrameRate && rate % kHighSpeedRateStep == 0) {
+                    rates.insert(rate);
+                }
+            }
+        }
+        for (const int32_t rate : rates) outputs.push_back({size, rate});
+    }
+    return outputs;
+}
+
+std::optional<CaptureMode> StreamPlanner::PlanHighSpeed(const HighSpeedOutput& output) const {
+    // Lower is better.
+    const auto score = [](const CaptureMode& mode) {
+        const auto missing = std::lround((1.0 - mode.field.Area()) * kFieldSteps);
+        return std::make_tuple(missing, mode.size.Area(), mode.fourcc);
+    };
+    const CaptureMode* best = nullptr;
+    for (const auto& mode : high_speed_modes_) {
+        if (!mode.size.Contains(output.size)) continue;
+        if (std::none_of(mode.intervals.begin(), mode.intervals.end(),
+                         [&](const Fraction& interval) {
+                             return FrameRate(interval.ToNanoseconds()) == output.frame_rate;
+                         })) {
+            continue;
+        }
         if (best == nullptr || score(mode) < score(*best)) best = &mode;
     }
     if (best == nullptr) return std::nullopt;

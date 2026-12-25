@@ -195,8 +195,11 @@ class CaptureStream {
     SensorHistory::State SensorState() const;
     void Settle();
     void Discard();
+    double FrameRate() const;
     // Too many frames for the software ISP.
     bool IsFast() const;
+    // Frames that may wait to be used.
+    size_t Backlog() const;
     // Exposure changes made up to now show in the frames after this time.
     void WaitForExposure(int64_t old_frame_ns);
     double Sensitivity() const;
@@ -231,6 +234,8 @@ class CaptureStream {
     // The next frame becomes a still capture, whose exposure is automatic.
     bool still_quality_ = false;
     bool still_burst_ = false;
+    // Only every so many frames are used.
+    uint32_t frame_step_ = 1;
     bool raw_ = false;
     // Differs from the mode's size when a pipeline stage scales.
     Size frame_size_;

@@ -21,6 +21,10 @@ namespace aidl::android::hardware::camera::mainline {
 struct RequestSettings {
     // AE target fps range, validated against the available ranges.
     std::array<int32_t, 2> fps_range = {0, 0};
+    // AE may not expose longer than this frame rate allows.
+    int32_t min_frame_rate = 0;
+    // Only every so many frames are used (the preview of high speed sessions).
+    int32_t frame_step = 1;
     int32_t ae_compensation = 0;
     std::optional<int64_t> exposure_time_ns;
     std::optional<int32_t> sensitivity;
@@ -71,7 +75,14 @@ struct RequestSettings {
     float result_zoom_ratio = 1.0f;
 };
 
-RequestSettings ParseSettings(const Metadata& settings, const CameraDescription& description);
+// For requests of a high speed session, `high_speed` is what it can do, one
+// entry per frame rate, and `settings` come from HighSpeedSettings().
+RequestSettings ParseSettings(const Metadata& settings, const CameraDescription& description,
+                              const std::vector<HighSpeedOutput>& high_speed = {});
+
+// The settings of a request with those that high speed sessions do not let the
+// app choose: automatic 3A, and post-processing in FAST modes.
+Metadata HighSpeedSettings(const Metadata& settings, const CameraDescription& description);
 
 // Maps a rectangle in active array coordinates to a capture frame of
 // `capture`, which covers the full active array.

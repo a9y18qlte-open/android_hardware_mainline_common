@@ -170,6 +170,27 @@ TEST(StreamPlannerTest, FastModeOnlyWhenAsked) {
     EXPECT_EQ(mode->size, (Size{2880, 2154}));
 }
 
+TEST(StreamPlannerTest, HighSpeed) {
+    StreamPlanner planner(PhoneSensor());
+    EXPECT_EQ(planner.HighSpeedOutputs(),
+              (std::vector<HighSpeedOutput>{
+                      {{1920, 1080}, 120}, {{1280, 720}, 120}, {{1280, 720}, 240}}));
+    auto mode = planner.PlanHighSpeed({{1280, 720}, 240});
+    ASSERT_TRUE(mode.has_value());
+    EXPECT_EQ(mode->size, (Size{1280, 720}));
+    // Shows more of the scene.
+    mode = planner.PlanHighSpeed({{1280, 720}, 120});
+    ASSERT_TRUE(mode.has_value());
+    EXPECT_EQ(mode->size, (Size{1920, 1080}));
+    EXPECT_FALSE(planner.PlanHighSpeed({{1920, 1080}, 240}).has_value());
+
+    // Smaller than what slow motion video needs.
+    StreamPlanner small({Format(V4L2_PIX_FMT_SRGGB10P, {Frame(3264, 2448, {{1, 30}}),
+                                                        Frame(800, 600, {{1, 120}})})});
+    EXPECT_TRUE(small.HighSpeedOutputs().empty());
+    EXPECT_TRUE(StreamPlanner(Webcam()).HighSpeedOutputs().empty());
+}
+
 TEST(StreamPlannerTest, SlowMotionModesAreNotOffered) {
     StreamPlanner planner(PhoneSensor());
     EXPECT_EQ(planner.FrameRates(), (std::vector<int32_t>{30, 60}));

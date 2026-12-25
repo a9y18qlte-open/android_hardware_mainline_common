@@ -521,6 +521,65 @@ TEST(PlanStreamsTest, Rejected) {
     reject(high_speed);
 }
 
+CameraCandidate HighSpeedCamera(bool hardware_isp = true) {
+    CameraCandidate candidate = IspCamera();
+    candidate.formats[0].sizes = {{2880, 2154, {{1, 30}}},
+                                  {1920, 1080, {{1, 120}}},
+                                  {1280, 720, {{1, 240}}}};
+    auto pipeline = std::make_shared<MediaPipeline>();
+    if (hardware_isp) pipeline->isp_paths.emplace_back();
+    candidate.pipeline = pipeline;
+    return candidate;
+}
+
+TEST(CameraDescriptionTest, HighSpeed) {
+    const auto offers = [](const CameraDescription& description) {
+        const auto caps = U8s(description.characteristics(),
+                              ANDROID_REQUEST_AVAILABLE_CAPABILITIES);
+        return std::count(caps.begin(), caps.end(),
+                          ANDROID_REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO) > 0;
+    };
+    auto description = CameraDescription::Create(HighSpeedCamera());
+    ASSERT_NE(description, nullptr);
+    EXPECT_TRUE(offers(*description));
+    EXPECT_EQ(description->characteristics().GetI32s(
+                      ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS),
+              (std::vector<int32_t>{1920, 1080, 30,  120, 4, 1920, 1080, 120, 120, 4,
+                                    1280, 720,  30,  120, 4, 1280, 720,  120, 120, 4,
+                                    1280, 720,  30,  240, 8, 1280, 720,  240, 240, 8}));
+    // Not for normal sessions.
+    for (const auto& range : description->fps_ranges()) EXPECT_LE(range[1], 60);
+
+    auto software = CameraDescription::Create(HighSpeedCamera(/*hardware_isp=*/false));
+    ASSERT_NE(software, nullptr);
+    EXPECT_FALSE(offers(*software));
+}
+
+TEST(PlanStreamsTest, HighSpeed) {
+    auto description = CameraDescription::Create(HighSpeedCamera());
+    ASSERT_NE(description, nullptr);
+    const auto plan = [&](std::vector<Stream> streams) {
+        auto config = Config(std::move(streams));
+        config.operationMode = StreamConfigurationMode::CONSTRAINED_HIGH_SPEED_MODE;
+        std::string why;
+        auto mode = description->PlanStreams(config, &why);
+        EXPECT_NE(mode.has_value(), !why.empty());
+        return mode;
+    };
+    const auto stream = [](int id, int width, int height) {
+        return MakeStream(id, width, height, PixelFormat::IMPLEMENTATION_DEFINED);
+    };
+    auto mode = plan({stream(0, 1280, 720), stream(1, 1280, 720)});
+    ASSERT_TRUE(mode.has_value());
+    EXPECT_EQ(mode->size, (Size{1920, 1080}));
+    EXPECT_TRUE(plan({stream(0, 1920, 1080)}).has_value());
+    EXPECT_FALSE(plan({stream(0, 1920, 1080), stream(1, 1280, 720)}).has_value());
+    EXPECT_FALSE(plan({stream(0, 640, 480)}).has_value());
+    EXPECT_FALSE(
+            plan({stream(0, 1280, 720), stream(1, 1280, 720), stream(2, 1280, 720)}).has_value());
+    EXPECT_FALSE(plan({MakeStream(0, 1280, 720, PixelFormat::YCBCR_420_888)}).has_value());
+}
+
 TEST(PlanStreamsTest, AdvertisedRgb) {
     CameraCandidate candidate = Webcam();
     candidate.advertise_rgb = true;

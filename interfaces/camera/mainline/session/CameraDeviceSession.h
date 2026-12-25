@@ -210,6 +210,9 @@ class CameraDeviceSession : public device::BnCameraDeviceSession {
     bool busy_ = false;
     std::deque<PendingRequest> queue_;
     std::map<int32_t, OutputStream> streams_;
+    // What the session can do if it is a high speed one, one entry per frame
+    // rate, ascending; only changes while the worker is idle.
+    std::vector<HighSpeedOutput> high_speed_;
     // Imported buffers by stream ID and buffer ID.
     std::map<int32_t, std::map<int64_t, buffer_handle_t>> buffer_cache_;
     // Settings of the last request, used when a request has none.

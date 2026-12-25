@@ -46,10 +46,10 @@ constexpr int32_t kExposureMarginLines = 32;
 constexpr uint32_t kCaptureBuffers = 6;
 // From this frame rate on, a delay may not cost a frame.
 constexpr double kFastFrameRate = 45.0;
-constexpr uint32_t kFastCaptureBuffers = 10;
-constexpr size_t kFastBacklog = 4;
-// Only every so many of those frames are measured.
-constexpr uint32_t kFastMeasureInterval = 2;
+// How long frames may wait then, as a rate.
+constexpr double kBacklogRate = 15.0;
+// About that many of those frames are measured per second.
+constexpr double kMeasureRate = 30.0;
 
 // Frames a still capture is the average of, and how much longer that may take.
 constexpr int kBurstFrames = 4;
@@ -151,9 +151,17 @@ void CaptureStream::Discard() {
     prefetched_.reset();
 }
 
-bool CaptureStream::IsFast() const {
+double CaptureStream::FrameRate() const {
     const int64_t interval_ns = interval_.ToNanoseconds();
-    return interval_ns > 0 && 1e9 / interval_ns > kFastFrameRate;
+    return interval_ns > 0 ? 1e9 / interval_ns : 0.0;
+}
+
+bool CaptureStream::IsFast() const {
+    return FrameRate() > kFastFrameRate;
+}
+
+size_t CaptureStream::Backlog() const {
+    return IsFast() ? static_cast<size_t>(std::lround(FrameRate() / kBacklogRate)) : 0;
 }
 
 void CaptureStream::Configure(const CapturePlan& preview, std::optional<CapturePlan> still,
@@ -230,9 +238,9 @@ void CaptureStream::DropHardwareIsp() {
 
 Result<void> CaptureStream::StartStreaming() {
     // Some sensors do not answer now and then right after power on.
-    const uint32_t buffers = IsFast() ? kFastCaptureBuffers : kCaptureBuffers;
+    const uint32_t buffers = kCaptureBuffers + static_cast<uint32_t>(Backlog());
     const auto start = [&](VideoDevice* device) {
-        device->SetBacklog(IsFast() ? kFastBacklog : 0);
+        device->SetBacklog(Backlog());
         auto started = device->StartStreaming(buffers);
         if (!started.ok() && started.error().code().value() == ETIMEDOUT) {
             LOG(WARNING) << started.error().message() << ", trying again";
@@ -271,7 +279,8 @@ bool CaptureStream::ReadHardwareImage(int64_t frame_ns, I420Image* image) {
     const int64_t interval_ns = FrameNs();
     const auto timeout = std::max(std::chrono::milliseconds(100),
                                   std::chrono::milliseconds(2 * interval_ns / 1'000'000));
-    for (int attempt = 0; attempt < static_cast<int>(kFastCaptureBuffers); ++attempt) {
+    const size_t attempts = kCaptureBuffers + Backlog() + frame_step_;
+    for (size_t attempt = 0; attempt < attempts; ++attempt) {
         auto frame = device->DequeueFrame(timeout);
         if (!frame.ok()) {
             LOG(WARNING) << frame.error().message();
@@ -303,6 +312,9 @@ Result<void> CaptureStream::Prepare(const RequestSettings& settings, bool still,
     Settle();
     if (still) prefetched_.reset();
     prefetch_ = !still;
+    const uint32_t frame_step = static_cast<uint32_t>(std::max(settings.frame_step, 1));
+    if (frame_step != frame_step_) prefetched_.reset();
+    frame_step_ = frame_step;
     const SoftIsp::Scale scale = isp_.scale();
     if (!still) {
         const auto reaches = [&](const CapturePlan& plan) {
@@ -533,8 +545,8 @@ void CaptureStream::Apply3ASettings(const RequestSettings& settings) {
     int32_t longest = 0;
     double flicker_period = 0.0;
     if (const int64_t line_ns = LineNs(); line_ns > 0) {
-        if (settings.fps_range[0] > 0) {
-            const int64_t lines = 1'000'000'000LL / settings.fps_range[0] / line_ns;
+        if (settings.min_frame_rate > 0) {
+            const int64_t lines = 1'000'000'000LL / settings.min_frame_rate / line_ns;
             longest = static_cast<int32_t>(lines) - exposure_margin_;
         }
         if (settings.mains_hz > 0) {
@@ -724,13 +736,24 @@ Result<CaptureStream::Frame> CaptureStream::CaptureFrame(I420Image* image,
             continue;
         }
 
+        if (frame->sequence % frame_step_ != 0) {
+            if (auto queued = device_->QueueFrame(frame->index); !queued.ok()) {
+                if (queued.error().code().value() == ENODEV) return queued.error();
+                LOG(WARNING) << queued.error().message();
+            }
+            --attempt;
+            continue;
+        }
+
         if (light.exposed) light.exposed();
 
         // The hardware ISP's images do not need the raw frames.
+        const auto measure_interval =
+                std::max(1u, static_cast<uint32_t>(std::lround(FrameRate() / kMeasureRate)));
         const bool skip_measuring = IsFast() && hardware_images_ && !roi_.has_value() &&
                                     image != nullptr && raw == nullptr && !light.exposed &&
                                     !low_bits_.low_bits.empty() &&
-                                    frame->sequence % kFastMeasureInterval != 0;
+                                    frame->sequence % measure_interval != 0;
         const bool focus =
                 !skip_measuring && af_.available() && af_frames_ && active_array_.width > 0 && !light.exposed;
         const Rect window =
@@ -872,7 +895,7 @@ Result<int64_t> CaptureStream::Capture(I420Image* image, const FrameLight& light
     if (ready.has_value() && ready->ok()) {
         const int64_t age = Now(CLOCK_MONOTONIC) - (*ready)->monotonic_ns;
         if ((*ready)->monotonic_ns <= 0 || (*ready)->monotonic_ns < light.not_before_ns ||
-            age > 3 * FrameNs() || (*ready)->roi != roi_) {
+            age > static_cast<int64_t>(2 + Backlog() + frame_step_) * FrameNs() || (*ready)->roi != roi_) {
             ready.reset();
         } else {
             std::swap(*image, next_);

@@ -33,6 +33,12 @@ constexpr int kMaxStallingStreams = 1;
 // (ANDROID_REQUEST_PIPELINE_MAX_DEPTH).
 constexpr uint8_t kPipelineMaxDepth = 4;
 
+// Frame rate of the preview in a high speed session: that many frames per
+// second go to the display, the video gets all of them.
+constexpr int32_t kHighSpeedPreviewRate = 30;
+// Maximum number of streams of such a session.
+constexpr int kMaxHighSpeedStreams = 2;
+
 class LensSet;
 
 // Everything about a camera that is fixed once it is discovered, shared by
@@ -102,6 +108,10 @@ class CameraDescription {
     const std::shared_ptr<const LensSet>& lenses() const { return lenses_; }
     // ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES as (min, max) pairs.
     const std::vector<std::array<int32_t, 2>>& fps_ranges() const { return fps_ranges_; }
+    // What high speed sessions offer (ANDROID_CONTROL_AVAILABLE_HIGH_SPEED_VIDEO_CONFIGURATIONS):
+    // needs a hardware ISP. Every rate comes with the fixed range and one for
+    // the preview, from kHighSpeedPreviewRate up.
+    const std::vector<HighSpeedOutput>& high_speed_outputs() const { return high_speed_outputs_; }
     const std::vector<uint8_t>& ae_modes() const { return ae_modes_; }
     const std::vector<uint8_t>& awb_modes() const { return awb_modes_; }
     std::array<int32_t, 2> ae_compensation_range() const { return ae_compensation_range_; }
@@ -116,7 +126,8 @@ class CameraDescription {
     // IspTuning::magnification
     std::optional<float> magnification() const { return magnification_; }
 
-    // Checks a stream configuration and picks the capture mode for it.
+    // Checks a stream configuration and picks the capture mode for it (for
+    // high speed sessions that of the lowest rate).
     // Returns nullopt, with the reason in `why`, if it is not supported.
     std::optional<CaptureMode> PlanStreams(const device::StreamConfiguration& config,
                                            std::string* why) const;
@@ -135,6 +146,8 @@ class CameraDescription {
     CameraDescription(const CameraCandidate& candidate, int32_t flash_levels);
     CameraDescription(const CameraDescription&) = default;
     void BuildCharacteristics();
+    std::optional<CaptureMode> PlanHighSpeedStreams(const device::StreamConfiguration& config,
+                                                    std::string* why) const;
     // The characteristics of the RAW output, if there can be one.
     void BuildRawOutput(const IspTuning& tuning);
 
@@ -145,6 +158,7 @@ class CameraDescription {
     float min_zoom_ = 1.0f;
     float max_zoom_ = 1.0f;
     std::vector<std::array<int32_t, 2>> fps_ranges_;
+    std::vector<HighSpeedOutput> high_speed_outputs_;
     std::vector<uint8_t> ae_modes_;
     std::vector<uint8_t> awb_modes_;
     std::array<int32_t, 2> ae_compensation_range_ = {0, 0};
