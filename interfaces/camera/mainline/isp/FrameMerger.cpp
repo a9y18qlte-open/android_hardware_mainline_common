@@ -59,14 +59,17 @@ void FrameMerger::MakeGray(const RawImage& frame, std::array<Gray, kLevels>* lev
         gray.height = (level == 0 ? size_.height : (*levels)[level - 1].height) / 2;
         gray.data.resize(static_cast<size_t>(gray.width) * gray.height);
         ForBands(pool_, gray.height, [&](int first, int last) {
+            // Copies: the compiler vectorizes no loop with bounds that a store may change.
+            const int width = gray.width;
+            const int by = shift;
             for (int y = first; y < last; ++y) {
                 const uint16_t* __restrict top = source + static_cast<size_t>(2 * y) * stride;
                 const uint16_t* __restrict bottom = top + stride;
-                uint16_t* __restrict row = gray.data.data() + static_cast<size_t>(y) * gray.width;
-                for (int x = 0; x < gray.width; ++x) {
+                uint16_t* __restrict row = gray.data.data() + static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
                     row[x] = static_cast<uint16_t>(
                             (top[2 * x] + top[2 * x + 1] + bottom[2 * x] + bottom[2 * x + 1]) >>
-                            shift);
+                            by);
                 }
             }
         });
@@ -211,7 +214,7 @@ void FrameMerger::MergeTile(const RawImage& frame, int column, int row) {
                                            (1 << kCostShift));
     for (int y = y0; y < y1; ++y) {
         difference(y + 1, rows[(y + 1) % 3]);
-        uint32_t weight[kBlocks];
+        uint16_t weight[kBlocks];
         const uint16_t* __restrict level = a.Row(y) + x0;
         uint8_t* __restrict totals = weights_.data() + static_cast<size_t>(y) * a.width + x0;
         for (int x = 0; x < width; ++x) {
@@ -219,8 +222,8 @@ void FrameMerger::MergeTile(const RawImage& frame, int column, int row) {
             const uint32_t lost = static_cast<uint32_t>(std::abs(rows[0][x] + rows[1][x] +
                                                                  rows[2][x])) *
                                   cost[level[x]];
-            weight[x] = std::min<uint32_t>((kFree - std::min(lost, kFree)) >> kCostShift,
-                                           kFullWeight);
+            weight[x] = static_cast<uint16_t>(std::min<uint32_t>(
+                    (kFree - std::min(lost, kFree)) >> kCostShift, kFullWeight));
             totals[x] = static_cast<uint8_t>(totals[x] + weight[x]);
         }
         for (int i = 0; i < 2; ++i) {
@@ -255,7 +258,7 @@ void FrameMerger::Finish(RawImage* frame) {
     }
     counts_.assign(static_cast<size_t>(columns_) * rows_, 1.0f);
     const int blocks = size_.width / 2;
-    pool_->Run(rows_, [&](int row) {
+    pool_->Run(rows_, [&, blocks](int row) {
         std::vector<uint32_t> totals(columns_, 0);
         const int y1 = std::min((row + 1) * kTile, size_.height) / 2;
         for (int y = row * kTile / 2; y < y1; ++y) {
