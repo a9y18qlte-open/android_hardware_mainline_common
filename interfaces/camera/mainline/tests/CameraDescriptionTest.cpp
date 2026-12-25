@@ -393,7 +393,8 @@ TEST(PlanStreamsTest, Rejected) {
     reject(Config({}));
     reject(Config({MakeStream(0, 640, 480, PixelFormat::YCBCR_420_888),
                    MakeStream(1, 640, 480, PixelFormat::YCBCR_420_888),
-                   MakeStream(2, 640, 480, PixelFormat::IMPLEMENTATION_DEFINED)}));
+                   MakeStream(2, 640, 480, PixelFormat::YCBCR_420_888),
+                   MakeStream(3, 640, 480, PixelFormat::IMPLEMENTATION_DEFINED)}));
     reject(Config({MakeStream(0, 640, 480, PixelFormat::BLOB),
                    MakeStream(1, 640, 480, PixelFormat::BLOB)}));
     reject(Config({MakeStream(0, 700, 500, PixelFormat::YCBCR_420_888)}));

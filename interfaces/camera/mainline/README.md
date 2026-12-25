@@ -216,7 +216,7 @@ Everything is derived from what the capture node offers:
   shortest frame duration of the capture modes that contain it. An output is
   produced by center cropping a capture frame to its aspect ratio and scaling
   it down.
-* A session has at most two processed (`PRIVATE` / `YUV_420_888`) streams and
+* A session has at most three processed (`PRIVATE` / `YUV_420_888`) streams and
   one `JPEG` stream, all fed from one capture mode. The mode is picked per
   session: the fastest up to 30 fps, then the smallest that contains every
   stream, then uncompressed over MJPEG, then native over emulated formats.

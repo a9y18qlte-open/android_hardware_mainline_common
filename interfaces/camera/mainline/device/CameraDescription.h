@@ -20,9 +20,9 @@
 namespace aidl::android::hardware::camera::mainline {
 
 // Maximum number of output streams per session, by kind
-// (ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS): no RAW, two processed (YUV /
+// (ANDROID_REQUEST_MAX_NUM_OUTPUT_STREAMS): no RAW, three processed (YUV /
 // PRIVATE) and one stalling (JPEG).
-constexpr int kMaxProcessedStreams = 2;
+constexpr int kMaxProcessedStreams = 3;
 constexpr int kMaxStallingStreams = 1;
 
 // Frames that can be in flight in the pipeline
