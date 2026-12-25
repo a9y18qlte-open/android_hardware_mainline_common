@@ -129,10 +129,13 @@ class VideoDevice : public ControlDevice {
     virtual void StopStreaming() = 0;
     virtual bool IsStreaming() const = 0;
     // Waits for the next frame; of several already filled, returns the newest
-    // and hands the others back. Fails with ETIMEDOUT when none arrives in
-    // time.
+    // (or an older one, see SetBacklog()) and hands those before it back. Fails
+    // with ETIMEDOUT when none arrives in time.
     virtual ::android::base::Result<CapturedFrame> DequeueFrame(
             std::chrono::milliseconds timeout) = 0;
+    // How many filled frames may wait behind the one DequeueFrame() returns
+    // before it drops any, so that a short delay costs no frame. 0 by default.
+    virtual void SetBacklog(size_t /*frames*/) {}
     // Hands a dequeued buffer back to the driver.
     virtual ::android::base::Result<void> QueueFrame(uint32_t index) = 0;
 };

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <deque>
 
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
@@ -89,6 +90,7 @@ class V4l2VideoDevice : public VideoDevice {
     void StopStreaming() override;
     bool IsStreaming() const override { return streaming_; }
     Result<CapturedFrame> DequeueFrame(std::chrono::milliseconds timeout) override;
+    void SetBacklog(size_t frames) override { backlog_ = frames; }
     Result<void> QueueFrame(uint32_t index) override;
 
     ~V4l2VideoDevice() override { StopStreaming(); }
@@ -103,6 +105,7 @@ class V4l2VideoDevice : public VideoDevice {
     // Fills the plane array of a v4l2_buffer for the multi-planar API.
     void PrepareBuffer(v4l2_buffer* buffer, v4l2_plane* planes, uint32_t index) const;
     // Dequeues a buffer the driver has filled.
+    Result<void> QueueBuffer(uint32_t index, uint32_t flags);
     Result<CapturedFrame> TakeFrame();
     void ReleaseBuffers();
 
@@ -120,6 +123,9 @@ class V4l2VideoDevice : public VideoDevice {
     VideoDeviceInfo info_;
     uint32_t num_planes_ = 1;
     std::vector<MappedBuffer> buffers_;
+    // Filled frames taken from the driver but not returned yet, oldest first.
+    std::deque<CapturedFrame> waiting_;
+    size_t backlog_ = 0;
     bool streaming_ = false;
 };
 
@@ -400,7 +406,7 @@ Result<void> V4l2VideoDevice::StartStreaming(uint32_t buffer_count) {
     }
 
     for (uint32_t index = 0; index < buffers_.size(); ++index) {
-        if (auto result = QueueFrame(index); !result.ok()) {
+        if (auto result = QueueBuffer(index, 0); !result.ok()) {
             ReleaseBuffers();
             return result.error();
         }
@@ -430,6 +436,7 @@ void V4l2VideoDevice::StopStreaming() {
 }
 
 void V4l2VideoDevice::ReleaseBuffers() {
+    waiting_.clear();
     if (buffers_.empty()) return;
     for (auto& buffer : buffers_) {
         for (auto& plane : buffer) munmap(plane.address, plane.length);
@@ -448,23 +455,31 @@ Result<CapturedFrame> V4l2VideoDevice::DequeueFrame(std::chrono::milliseconds ti
     if (!streaming_) return Error(EINVAL) << info_.name << ": not streaming";
 
     pollfd pfd = {.fd = fd_.get(), .events = POLLIN, .revents = 0};
-    const int ret = TEMP_FAILURE_RETRY(poll(&pfd, 1, static_cast<int>(timeout.count())));
-    if (ret < 0) return ErrnoError() << info_.name << ": poll";
-    if (ret == 0)
-        return Error(ETIMEDOUT) << info_.name << ": no frame in " << timeout.count() << " ms";
-    auto frame = TakeFrame();
-    if (!frame.ok()) return frame;
+    if (waiting_.empty()) {
+        const int ret = TEMP_FAILURE_RETRY(poll(&pfd, 1, static_cast<int>(timeout.count())));
+        if (ret < 0) return ErrnoError() << info_.name << ": poll";
+        if (ret == 0) {
+            return Error(ETIMEDOUT) << info_.name << ": no frame in " << timeout.count() << " ms";
+        }
+        auto frame = TakeFrame();
+        if (!frame.ok()) return frame;
+        waiting_.push_back(std::move(*frame));
+    }
 
     for (size_t i = 1; i < buffers_.size(); ++i) {
         pfd.revents = 0;
         if (TEMP_FAILURE_RETRY(poll(&pfd, 1, 0)) <= 0) break;
         auto newer = TakeFrame();
         if (!newer.ok()) break;
-        if (auto queued = QueueFrame(frame->index); !queued.ok()) {
+        waiting_.push_back(std::move(*newer));
+        if (waiting_.size() <= backlog_ + 1) continue;
+        if (auto queued = QueueFrame(waiting_.front().index); !queued.ok()) {
             LOG(WARNING) << queued.error().message();
         }
-        frame = std::move(newer);
+        waiting_.pop_front();
     }
+    CapturedFrame frame = std::move(waiting_.front());
+    waiting_.pop_front();
     return frame;
 }
 
@@ -503,9 +518,16 @@ Result<CapturedFrame> V4l2VideoDevice::TakeFrame() {
 }
 
 Result<void> V4l2VideoDevice::QueueFrame(uint32_t index) {
+    // Nothing writes to the buffers but the device, so there is nothing to clean
+    // from the caches. Drivers without cache hints ignore this.
+    return QueueBuffer(index, V4L2_BUF_FLAG_NO_CACHE_CLEAN);
+}
+
+Result<void> V4l2VideoDevice::QueueBuffer(uint32_t index, uint32_t flags) {
     v4l2_buffer buffer;
     v4l2_plane planes[VIDEO_MAX_PLANES];
     PrepareBuffer(&buffer, planes, index);
+    buffer.flags = flags;
     if (Xioctl(fd_.get(), VIDIOC_QBUF, &buffer) != 0) {
         return ErrnoError() << info_.name << ": VIDIOC_QBUF " << index;
     }
