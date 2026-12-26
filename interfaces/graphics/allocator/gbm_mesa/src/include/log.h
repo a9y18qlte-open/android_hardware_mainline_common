@@ -51,19 +51,21 @@ inline void __log(const int level, const char *format, va_list va) {
     __flush_redirected_outputs();
 }
 
-inline void log_v(const char *format, ...) {
-    va_list va;
-    va_start(va, format);
-    __log(ANDROID_LOG_VERBOSE, format, va);
-    va_end(va);
-}
+#define log_v(format, ...)                                                               \
+    do {                                                                                 \
+        if (__android_log_is_loggable(ANDROID_LOG_VERBOSE, LOG_TAG, ANDROID_LOG_INFO)) { \
+            __android_log_print(ANDROID_LOG_VERBOSE, LOG_TAG, format, ##__VA_ARGS__);    \
+            __flush_redirected_outputs();                                                \
+        }                                                                                \
+    } while (0)
 
-inline void log_d(const char *format, ...) {
-    va_list va;
-    va_start(va, format);
-    __log(ANDROID_LOG_DEBUG, format, va);
-    va_end(va);
-}
+#define log_d(format, ...)                                                             \
+    do {                                                                               \
+        if (__android_log_is_loggable(ANDROID_LOG_DEBUG, LOG_TAG, ANDROID_LOG_INFO)) { \
+            __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, format, ##__VA_ARGS__);    \
+            __flush_redirected_outputs();                                              \
+        }                                                                              \
+    } while (0)
 
 inline void log_i(const char *format, ...) {
     va_list va;

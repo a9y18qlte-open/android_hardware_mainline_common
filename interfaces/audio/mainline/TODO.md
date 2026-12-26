@@ -31,7 +31,12 @@ here yet.
 | AC97 front panel (`card.<selector>.ac97_front_panel`) without UCM: pin override, codec reconfiguration at start and restore, device policy | ECS G41T-CM3 (ALC662): front headset plays along with the rear jack |
 | `card.<selector>.ucm_hda`: HDA cards with alsa-ucm-conf's HDA profile (separate speaker / headphones ports, jack switching) | VIA VT1708S (B75 desktop): line out plays and mics are listed, with the alsa-ucm-conf HDA fixes. Conexant CX20590 (Lenovo G480): with the jack mic headset template, Android connects the plugged headset and plays on Headphones with the speaker off, and back on Speaker unplugged. Output volumes at unity on both (Realtek ALC887 B85, CX20590). Not verified: capture by ear, HDMI / passthrough with UCM, the AC97 front panel with UCM on the G41 |
 | AC97 front panel with UCM: front headphones as a bus output | Realtek ALC887 (B85): "PCH: Headphones", picked in Default audio devices, plays |
-| Cellular voice call routing (`ITelephony`, `VoiceSession`, hostless voice PCM, `IN_TELEPHONY_RX`/`OUT_TELEPHONY_TX`) | Samsung Galaxy A3 (2015) (`samsung-a2015`, QDSP6 `CS-Voice`): live cellular calls with AMR-WB audio, Earpiece ↔ Speaker switching, voice volume and mic mute |
+| Cellular voice call routing (`ITelephony`, `VoiceSession`, hostless voice PCM, `IN_TELEPHONY_RX`/`OUT_TELEPHONY_TX`) | Samsung Galaxy A3 (2015) (`samsung-a2015`, QDSP6 `CS-Voice`): live cellular calls with AMR-WB audio, Earpiece ↔ Speaker switching, voice volume and mic mute. realme 5i (SM6125), call mode without a live call: voice volume on the profile's named elements, their old values back afterwards |
+| Input stream sharing between capture clients (`maxOpenStreamCount=1`) | Tested live on nabu; verified running |
+| Input flush and standby | Xiaomi Pad 5 (nabu): switching to USB closed the built-in PCM without preparing it again. The ten VTS input I/O cases passed (read, drain, standby, pause and flush in both setup orders). |
+| USB input removal | nabu, AB13X: two physical unplugs returned 53 and 52 paced silent bursts after `-ENODEV`. Built-in capture resumed on a new route without a rejected burst. The two-second timeout with no route update remains untested. |
+| Capture route changes | nabu: the reader stopped the codec and closed the PCM before releasing the Mic route. Both ports closed cleanly on USB insertion. The ten input cases passed again with 112 zero-XRUN closes. The codec also reported 17 TX6 overflow flags at port closure during those tests. |
+| Mixed PCM retry after a failed write, prepare or transient open | nabu: after eight seconds of contention, the same mixed output reopened the speaker. Unplugging two USB adapters during playback exercised failed writes and recovery to the speaker. A failed prepare on a running mixed output and direct-stream pre-emption during retry remain unverified. |
 
 ## Known issues
 
@@ -105,6 +110,13 @@ here yet.
    audioserver connected. The result files have no logs. Data asked: `adb logcat -b all`
    of a run, `dmesg | grep avc`, `getprop | grep init.svc.*audio`, and
    whether the image's `audioserver.rc` is the stock one.
+5. A UCM device that is switched off because another one conflicts with it
+   stays off while something still holds it. `UcmManager::EnableDevice()`
+   disables conflicting devices, but `RoutingController` keeps their
+   reference counts, so releasing the newer device does not bring them back,
+   and a further `Acquire()` of the older one is not the first and enables
+   nothing. Found by reading the code on a phone whose speaker and earpiece
+   conflict; not reproduced.
 
 ## TODO
 

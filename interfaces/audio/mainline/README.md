@@ -196,7 +196,9 @@ Rules applied on top:
   For HDMI, the template's backing head is chosen from the plugged heads at
   connection / stream routing time (highest priority first). If jack state is
   unavailable, priority is used as a fallback; the extra bus ports remain
-  explicitly selectable.
+  explicitly selectable. The chosen head's PCM is probed again on connection,
+  so the HDMI device port follows what the PCM accepts with the connected
+  sink (adjusted as at start-up); mix ports keep their start-up profiles.
 * A UCM headphone playback path with a headset mic also supplies a headset
   output template, unless the card already has a separate headset playback
   path. Android connects the headset output and mic together for a plug with
@@ -267,6 +269,11 @@ Mix ports:
 * `primary input`: routed from every input device port; absent when there are none.
 * `usb output` / `usb input`: dynamic profiles, routed to the USB templates.
 
+Both `primary input` and `usb input` advertise `maxOpenStreamCount=1` (with
+`maxActiveStreamCount=1`): the HAL opens one input stream at a time, and
+AudioPolicy reuses the opened input descriptor while AudioFlinger multiplexes
+capture clients into one RecordThread, converting rate and channels per track.
+
 The formats and sample rates of the `primary output`, `hra output`,
 `multichannel output` and `primary input` profiles are the *intersection* of
 those of the device ports the mix port is routed to, so that the framework
@@ -290,14 +297,30 @@ to ALSA's `FL FR BL BR FC LFE (SL SR)` for 5.1 / 7.1.
 
 `stream/StreamMainline.cpp` implements the example HAL's `DriverInterface`.
 When a stream is patched, `setConnectedDevices()` resolves the device ports
-to endpoints, enables their UCM devices (`routing/RoutingController.cpp`,
-reference counted, conflicting UCM devices are disabled first) and posts the
-list to the worker thread. The worker opens one PCM per endpoint on the next
+to endpoints and posts the list to the worker. For playback it also enables
+the UCM devices immediately. For capture the worker switches them after
+closing the old PCM. `routing/RoutingController.cpp` counts references to
+each device. The worker opens one PCM per endpoint on the next
 `start()` / `transfer()`, so routing changes on a running stream are handled
 in place. PCM devices are opened as `hw:` first and fall back to `plughw:`
 when the hardware does not accept the requested format / rate / channels
 natively, which is what makes an arbitrary card "just work" with the
 framework's 48 kHz stereo configuration.
+
+Flushing a paused input puts it in standby. The worker closes the capture PCM
+even if the framework has already removed its route. The next start uses the
+current route and continues the stream's frame count.
+
+A route notification wakes the reader even if no more audio commands
+arrive. If the reader sees a route change when a blocking read returns,
+it replaces that burst with silence to discard the old microphone's samples.
+
+USB removal can reach ALSA before Android removes the audio patch. If a
+USB microphone read returns `-ENODEV`, the reader closes the PCM and
+returns paced silence with unknown position and latency for up to two
+seconds. If the patch still points to the missing microphone after that,
+the read fails. Only a fresh route can authorize a new open: another
+device might have taken the old card number.
 
 Most PCM devices can be opened by one stream at a time, yet the framework
 keeps `primary output` open and routed while a direct output (`hra output`,
@@ -319,7 +342,17 @@ the endpoint is probed) through a shared arbiter (`routing/PcmArbiter.cpp`):
   one substream, or an alsa-lib plugin such as `dmix`) are not arbitrated.
 
 Positions come from `snd_pcm_status()`; under- and overruns are recovered
-with `snd_pcm_prepare()` and counted.
+with `snd_pcm_prepare()` and counted. If a mixed output still cannot write,
+or prepare fails after flush or drain, the worker closes the failed PCM and
+releases its claim. It retries through the arbiter on subsequent starts or
+bursts, beginning after 20 ms and doubling the delay up to 2 seconds until
+a write succeeds. Transient errors opening a mixed output use the same
+retry path. A route change or standby cancels pending retries.
+
+Other working outputs keep playing. If none are available, the paced null
+device consumes the affected bursts. This can cause an audible gap; the
+worker never replays a partially written burst. Direct and passthrough
+outputs retain their normal error handling.
 
 ## HDMI passthrough
 
@@ -417,7 +450,9 @@ HAL implements `ITelephony` and drives that PCM:
 * Call volume (`setTelecomConfig`) applies the alsamixer perceptual cubic
   curve (60 * log10(v) dB, capped at 0 dB unity) to the RX device's UCM
   `PlaybackMixerElem` / `PlaybackMasterElem`, falling back to the card's
-  non-blacklisted dB-scaled playback controls. Mic mute drives the TX
+  non-blacklisted dB-scaled playback controls (which can include mic gains,
+  so a phone's profile should name the elements). The values it replaced are
+  written back when the call leaves the device. Mic mute drives the TX
   device's UCM `CaptureMixerElem` / `CaptureMasterElem` capture switches,
   falling back to all non-blacklisted capture switches of the card.
 

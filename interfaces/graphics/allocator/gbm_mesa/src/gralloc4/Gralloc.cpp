@@ -132,7 +132,12 @@ static int gralloc_mod_alloc_close(struct hw_device_t* dev) {
 }
 
 static int gralloc_mod_alloc_free(alloc_device_t* dev, buffer_handle_t handle) {
-    return gralloc_gm_buffer_free(handle);
+    int ret = gralloc_gm_buffer_free(handle);
+    if (handle) {
+        native_handle_close(handle);
+        native_handle_delete(const_cast<native_handle_t*>(handle));
+    }
+    return ret;
 }
 
 static int gralloc_mod_alloc_alloc(alloc_device_t* dev, int w, int h, int format, int usage,

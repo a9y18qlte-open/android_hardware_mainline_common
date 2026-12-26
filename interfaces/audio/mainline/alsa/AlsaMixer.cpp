@@ -11,6 +11,8 @@
 #include <cctype>
 #include <cmath>
 #include <initializer_list>
+#include <map>
+#include <mutex>
 #include <set>
 #include <string_view>
 
@@ -103,6 +105,22 @@ MixerHandle OpenMixer(int card) {
         return nullptr;
     }
     return mixer;
+}
+
+// Loading a mixer reads every control of the card. With more than a thousand of
+// them that stalls a change of the audio mode, so the volume and mute setters
+// keep one loaded mixer per card.
+std::mutex g_mixers_lock;
+
+// The kept mixer of a card with its values brought up to date, or nullptr.
+// Needs g_mixers_lock.
+snd_mixer_t* KeptMixer(int card) {
+    static auto& mixers = *new std::map<int, MixerHandle>;
+    MixerHandle& mixer = mixers[card];
+    // Reading events fails once the card is gone, and another may take its number.
+    if (mixer != nullptr && snd_mixer_handle_events(mixer.get()) < 0) mixer.reset();
+    if (mixer == nullptr) mixer = OpenMixer(card);
+    return mixer.get();
 }
 
 long PercentToValue(long min, long max, int percent) {
@@ -202,14 +220,15 @@ bool InitializeMixer(int card, const MixerInitOptions& options) {
 
 void SetPlaybackLevelUnity(int card, const std::vector<std::string>& elements) {
     if (elements.empty()) return;
-    MixerHandle mixer = OpenMixer(card);
+    const std::lock_guard lock(g_mixers_lock);
+    snd_mixer_t* mixer = KeptMixer(card);
     if (mixer == nullptr) return;
     snd_mixer_selem_id_t* id = nullptr;
     snd_mixer_selem_id_alloca(&id);
     for (const std::string& name : elements) {
         snd_mixer_selem_id_set_name(id, name.c_str());
         snd_mixer_selem_id_set_index(id, 0);
-        snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer.get(), id);
+        snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer, id);
         if (elem == nullptr || !snd_mixer_selem_has_playback_volume(elem)) continue;
         // Without a dB scale nothing says what the maximum is: leave it.
         long min_db = 0, max_db = 0;
@@ -253,11 +272,37 @@ void ApplyElementPlaybackVolume(snd_mixer_elem_t* elem, float clamped, bool allo
     }
 }
 
+SavedVolume ReadPlaybackVolume(snd_mixer_elem_t* elem) {
+    SavedVolume saved{snd_mixer_selem_get_name(elem), snd_mixer_selem_get_index(elem), {}};
+    for (int i = 0; i <= SND_MIXER_SCHN_LAST; ++i) {
+        const auto channel = static_cast<snd_mixer_selem_channel_id_t>(i);
+        long value = 0;
+        if (snd_mixer_selem_has_playback_channel(elem, channel) &&
+            snd_mixer_selem_get_playback_volume(elem, channel, &value) == 0) {
+            saved.channels.emplace_back(i, value);
+        }
+    }
+    return saved;
+}
+
+// Applies the volume and, when that moved `elem`, adds its old value to `changed`.
+void ApplyAndRemember(snd_mixer_elem_t* elem, float clamped, bool allow_raw_fallback,
+                      std::vector<SavedVolume>& changed) {
+    SavedVolume before = ReadPlaybackVolume(elem);
+    ApplyElementPlaybackVolume(elem, clamped, allow_raw_fallback);
+    if (ReadPlaybackVolume(elem).channels != before.channels) {
+        changed.push_back(std::move(before));
+    }
+}
+
 }  // namespace
 
-void SetPlaybackVolume(int card, const std::vector<std::string>& elements, float volume) {
-    MixerHandle mixer = OpenMixer(card);
-    if (mixer == nullptr) return;
+std::vector<SavedVolume> SetPlaybackVolume(int card, const std::vector<std::string>& elements,
+                                           float volume) {
+    std::vector<SavedVolume> changed;
+    const std::lock_guard lock(g_mixers_lock);
+    snd_mixer_t* mixer = KeptMixer(card);
+    if (mixer == nullptr) return changed;
     const float clamped = std::clamp(volume, 0.0f, 1.0f);
 
     if (!elements.empty()) {
@@ -266,24 +311,46 @@ void SetPlaybackVolume(int card, const std::vector<std::string>& elements, float
         for (const std::string& name : elements) {
             snd_mixer_selem_id_set_name(id, name.c_str());
             snd_mixer_selem_id_set_index(id, 0);
-            if (snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer.get(), id); elem != nullptr) {
-                ApplyElementPlaybackVolume(elem, clamped, /*allow_raw_fallback=*/true);
+            if (snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer, id); elem != nullptr) {
+                ApplyAndRemember(elem, clamped, /*allow_raw_fallback=*/true, changed);
             }
         }
-        return;
+        return changed;
     }
 
-    for (snd_mixer_elem_t* elem = snd_mixer_first_elem(mixer.get()); elem != nullptr;
+    for (snd_mixer_elem_t* elem = snd_mixer_first_elem(mixer); elem != nullptr;
          elem = snd_mixer_elem_next(elem)) {
         if (!snd_mixer_selem_is_active(elem)) continue;
         const std::string lower = ToLower(snd_mixer_selem_get_name(elem));
         if (IsBlacklisted(lower) || IsInputLoopback(lower)) continue;
-        ApplyElementPlaybackVolume(elem, clamped, /*allow_raw_fallback=*/false);
+        ApplyAndRemember(elem, clamped, /*allow_raw_fallback=*/false, changed);
+    }
+    return changed;
+}
+
+void RestorePlaybackVolume(int card, const std::vector<SavedVolume>& saved) {
+    if (saved.empty()) return;
+    const std::lock_guard lock(g_mixers_lock);
+    snd_mixer_t* mixer = KeptMixer(card);
+    if (mixer == nullptr) return;
+
+    snd_mixer_selem_id_t* id = nullptr;
+    snd_mixer_selem_id_alloca(&id);
+    for (const SavedVolume& volume : saved) {
+        snd_mixer_selem_id_set_name(id, volume.element.c_str());
+        snd_mixer_selem_id_set_index(id, volume.index);
+        snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer, id);
+        if (elem == nullptr) continue;
+        for (const auto& [channel, value] : volume.channels) {
+            snd_mixer_selem_set_playback_volume(
+                    elem, static_cast<snd_mixer_selem_channel_id_t>(channel), value);
+        }
     }
 }
 
 void SetCaptureMute(int card, const std::vector<std::string>& elements, bool muted) {
-    MixerHandle mixer = OpenMixer(card);
+    const std::lock_guard lock(g_mixers_lock);
+    snd_mixer_t* mixer = KeptMixer(card);
     if (mixer == nullptr) return;
     const int enabled = muted ? 0 : 1;
 
@@ -293,7 +360,7 @@ void SetCaptureMute(int card, const std::vector<std::string>& elements, bool mut
         for (const std::string& name : elements) {
             snd_mixer_selem_id_set_name(id, name.c_str());
             snd_mixer_selem_id_set_index(id, 0);
-            snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer.get(), id);
+            snd_mixer_elem_t* elem = snd_mixer_find_selem(mixer, id);
             if (elem != nullptr && snd_mixer_selem_has_capture_switch(elem)) {
                 snd_mixer_selem_set_capture_switch_all(elem, enabled);
             }
@@ -301,7 +368,7 @@ void SetCaptureMute(int card, const std::vector<std::string>& elements, bool mut
         return;
     }
 
-    for (snd_mixer_elem_t* elem = snd_mixer_first_elem(mixer.get()); elem != nullptr;
+    for (snd_mixer_elem_t* elem = snd_mixer_first_elem(mixer); elem != nullptr;
          elem = snd_mixer_elem_next(elem)) {
         if (!snd_mixer_selem_is_active(elem)) continue;
         const std::string lower = ToLower(snd_mixer_selem_get_name(elem));

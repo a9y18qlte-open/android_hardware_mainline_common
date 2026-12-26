@@ -406,8 +406,13 @@ std::unique_ptr<Configuration> BuildConfiguration(DeviceInventory& inventory,
     }
 
     if (!input_device_ports.empty()) {
+        // One opened input stream is shared by every capture client: the
+        // framework multiplexes them into the same RecordThread. With an
+        // unlimited open count every client configuration opens another HAL
+        // stream instead, and the single active stream limit rejects the
+        // second client (e.g. software hotword detection while recording).
         AudioPort primary_in =
-                MakeMixPort(c->nextPortId++, kPrimaryInputMixPort, true, 0, 0, 1,
+                MakeMixPort(c->nextPortId++, kPrimaryInputMixPort, true, 0, 1, 1,
                             alsa::ProfilesFromCapabilities(
                                     OrFallback(IntersectCapabilities(input_endpoints, 1, 2),
                                                kPrimaryInputMixPort, true, 1, 2),
@@ -424,7 +429,9 @@ std::unique_ptr<Configuration> BuildConfiguration(DeviceInventory& inventory,
     }
     c->ports.push_back(std::move(usb_out));
 
-    AudioPort usb_in = MakeMixPort(c->nextPortId++, kUsbInputMixPort, true, 0, 0, 1, {});
+    // USB capture also opens one HAL stream per USB input port; use the same
+    // limit so AudioPolicy can reuse/pre-empt it between capture clients.
+    AudioPort usb_in = MakeMixPort(c->nextPortId++, kUsbInputMixPort, true, 0, 1, 1, {});
     c->routes.push_back(MakeRoute(usb_input_ports, usb_in.id));
     c->ports.push_back(std::move(usb_in));
 

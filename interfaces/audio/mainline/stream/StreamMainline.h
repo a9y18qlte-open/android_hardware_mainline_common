@@ -6,11 +6,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
 
+#include <android-base/chrono_utils.h>
 #include <android-base/thread_annotations.h>
 #include <core-impl/Stream.h>
 
@@ -50,7 +52,8 @@ struct StreamDeps {
 // DriverInterface runs on the stream's worker thread. The two sides talk
 // through `connected_endpoints_` (guarded by `lock_`) and the
 // `endpoints_updated_` flag; the worker copies the list into
-// `active_endpoints_` and (re)opens the PCM devices accordingly.
+// `active_endpoints_` and (re)opens the PCM devices accordingly. For capture
+// the worker also owns the UCM route, so it can stop the PCM before release.
 //
 // A stream may be connected to several device ports at once (e.g. speaker and
 // headphones for a ringtone); one PCM device is opened per endpoint and the
@@ -96,9 +99,10 @@ class StreamMainline : public StreamCommonImpl {
     ndk::ScopedAStatus setGain(float gain) override;
 
   private:
+    class InputWorker;
     // Resolves AIDL devices to endpoints. Unknown devices are an error.
     std::optional<std::vector<routing::Endpoint>> ResolveEndpoints(const ConnectedDevices& devices);
-    // Releases the hardware routing of everything in connected_endpoints_.
+    // Called at shutdown or after joining the worker.
     void ReleaseRouting();
     // Worker thread: picks up a new endpoint list posted by setConnectedDevices.
     void ApplyPendingEndpoints();
@@ -107,10 +111,9 @@ class StreamMainline : public StreamCommonImpl {
     ::android::status_t EnsureDevicesReady();
     ::android::status_t EnsurePassthroughReady();
     bool OpenPcms();
-    // Opens one endpoint's PCM into pcms_, or defers it while another stream
-    // owns the device. `quiet` limits logging for the retries of a deferred
-    // endpoint.
-    void OpenEndpoint(const routing::Endpoint& endpoint, const alsa::PcmConfig& config, bool quiet);
+    // A deferred endpoint stays eligible for recovery if reopening fails.
+    void OpenEndpoint(const routing::Endpoint& endpoint, const alsa::PcmConfig& config,
+                      bool reopening, std::chrono::milliseconds retry_delay = {});
     // Asks the arbiter for the device of `endpoint`. False when the endpoint
     // can not be opened now; a mixed stream then keeps it in deferred_endpoints_.
     bool AcquirePcm(const routing::Endpoint& endpoint, bool quiet);
@@ -118,14 +121,22 @@ class StreamMainline : public StreamCommonImpl {
     void YieldRequestedPcms();
     // Retries the deferred endpoints.
     void ReopenDeferredPcms();
+    bool IsMixedOutput() const;
+    void DeferFailedPcm(const routing::Endpoint& endpoint, std::chrono::milliseconds retry_delay);
+    void RetireFailedPcms();
+    void ResetPcms(bool drain);
+    void StartNullDevice();
     void ClosePcms();
     bool IsArbitrated(const alsa::PcmIdentity& pcm) const;
     bool UsingNullDevice() const;
     // True when every endpoint is either null or deferred, i.e. the stream
     // plays into the null device.
     bool OnNullPath() const;
+    bool InputDisconnected() const;
     ::android::status_t TransferOutput(void* buffer, size_t frame_count, int32_t* latency_ms);
     ::android::status_t TransferInput(void* buffer, size_t frame_count, int32_t* latency_ms);
+    ::android::status_t TransferDisconnectedInput(void* buffer, size_t frame_count,
+                                                  int32_t* latency_ms);
     alsa::PcmConfig MakePcmConfig() const;
     // The processor for the endpoint `key`, nullptr when its output plays the
     // stream as it is (or the stream is not a PCM output).
@@ -163,14 +174,23 @@ class StreamMainline : public StreamCommonImpl {
     // Worker thread state.
     std::vector<routing::Endpoint> active_endpoints_;
     struct OpenPcm {
-        alsa::PcmIdentity identity;
+        routing::Endpoint endpoint;
         std::unique_ptr<alsa::Pcm> pcm;
         std::string key;  // Endpoint::Key() of the endpoint opened.
         std::unique_ptr<dsp::OutputProcessor> processor;
+        // Reset on the first successful write, since open alone can succeed
+        // repeatedly on a device that cannot transfer.
+        std::chrono::milliseconds retry_delay{};
     };
     std::vector<OpenPcm> pcms_;
-    // Endpoints whose device is owned by a direct stream (mixed streams only).
-    std::vector<routing::Endpoint> deferred_endpoints_;
+    // Mixed output endpoints awaiting a direct stream's release (no delay)
+    // or a retry after a hardware error.
+    struct DeferredPcm {
+        routing::Endpoint endpoint;
+        std::chrono::milliseconds retry_delay{};
+        std::chrono::steady_clock::time_point retry_at{};
+    };
+    std::vector<DeferredPcm> deferred_endpoints_;
     // OpenPcms() ran for active_endpoints_; pcms_ may still be empty when
     // every endpoint is deferred.
     bool pcms_opened_ = false;
@@ -179,6 +199,9 @@ class StreamMainline : public StreamCommonImpl {
     // Highest frame position reported for an input stream, which never goes
     // back (refinePosition()).
     int64_t last_input_frames_ = 0;
+    // After USB removal the ALSA card index can be reused. Only a new route
+    // may authorize another open, even across standby.
+    std::optional<::android::base::boot_clock::time_point> usb_input_deadline_;
     // OutputConfigs::version() the open processors follow.
     uint64_t output_configs_version_ = 0;
 };

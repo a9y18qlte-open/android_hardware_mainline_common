@@ -27,7 +27,9 @@
 #define __ANDROID_GRALLOC_HANDLE_H__
 
 #include <cutils/native_handle.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* support users of drm_gralloc/gbm_gralloc */
 #define gralloc_gbm_handle_t gralloc_handle_t
@@ -36,7 +38,7 @@
 struct gralloc_handle_t {
 	native_handle_t base;
 
-	/* dma-buf file descriptor
+	/* dma-buf file descriptors
 	 * Must be located first since, native_handle_t is allocated
 	 * using native_handle_create(), which allocates space for
 	 * sizeof(native_handle_t) + sizeof(int) * (numFds + numInts)
@@ -48,7 +50,8 @@ struct gralloc_handle_t {
 	 * And the FDs are expected to be found first following
 	 * native_handle_t.
 	 */
-	int prime_fd;
+	int prime_fd; /* dma-buf file descriptor */
+	int metadata_fd; /* sealed shared metadata memfd */
 
 	/* api variables */
 	uint32_t magic; /* differentiate between allocator impls */
@@ -61,6 +64,7 @@ struct gralloc_handle_t {
 
 	uint32_t stride; /* the stride in bytes */
 	int data_owner; /* owner of data (for validation) */
+	uint32_t reserved_pad; /* explicit padding, keep layout stable */
 	uint64_t modifier __attribute__((aligned(8))); /* buffer modifiers */
 
 	union {
@@ -69,12 +73,30 @@ struct gralloc_handle_t {
 	} __attribute__((aligned(8)));
 };
 
-#define GRALLOC_HANDLE_VERSION 4
+#define GRALLOC_HANDLE_VERSION 5
 #define GRALLOC_HANDLE_MAGIC 0x60585350
-#define GRALLOC_HANDLE_NUM_FDS 1
+#define GRALLOC_HANDLE_NUM_FDS 2
 #define GRALLOC_HANDLE_NUM_INTS (	\
 	((sizeof(struct gralloc_handle_t) - sizeof(native_handle_t))/sizeof(int))	\
 	 - GRALLOC_HANDLE_NUM_FDS)
+
+#ifdef __cplusplus
+#define GRALLOC_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define GRALLOC_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
+GRALLOC_STATIC_ASSERT(sizeof(struct gralloc_handle_t) == 72,
+		      "unexpected gralloc_handle_t size");
+GRALLOC_STATIC_ASSERT(GRALLOC_HANDLE_NUM_FDS == 2, "expected 2 FDs");
+GRALLOC_STATIC_ASSERT(GRALLOC_HANDLE_NUM_INTS == 13, "expected 13 ints");
+GRALLOC_STATIC_ASSERT(offsetof(struct gralloc_handle_t, prime_fd) == sizeof(native_handle_t),
+		      "prime_fd must be data[0]");
+GRALLOC_STATIC_ASSERT(offsetof(struct gralloc_handle_t, metadata_fd) ==
+			      sizeof(native_handle_t) + sizeof(int),
+		      "metadata_fd must be data[1]");
+GRALLOC_STATIC_ASSERT(offsetof(struct gralloc_handle_t, modifier) == 56,
+		      "modifier must be 8-byte aligned without implicit padding");
 
 static inline struct gralloc_handle_t *gralloc_handle(buffer_handle_t handle)
 {
@@ -106,6 +128,7 @@ static inline native_handle_t *gralloc_handle_create(int32_t width,
 		return NULL;
 
 	handle = gralloc_handle(nhandle);
+	memset(&handle->prime_fd, 0, sizeof(*handle) - sizeof(native_handle_t));
 	handle->magic = GRALLOC_HANDLE_MAGIC;
 	handle->version = GRALLOC_HANDLE_VERSION;
 	handle->width = width;
@@ -113,6 +136,7 @@ static inline native_handle_t *gralloc_handle_create(int32_t width,
 	handle->format = hal_format;
 	handle->usage = usage;
 	handle->prime_fd = -1;
+	handle->metadata_fd = -1;
 
 	return nhandle;
 }

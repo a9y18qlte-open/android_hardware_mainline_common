@@ -204,6 +204,22 @@ std::string PcmIdentity::ToString() const {
 
 // --- PcmOpenError ------------------------------------------------------------
 
+bool PcmOpenError::IsTransient() const {
+    switch (error) {
+        case -EBUSY:
+        case -EAGAIN:
+        case -EINTR:
+        case -EIO:
+        case -EPIPE:
+        case -ESTRPIPE:
+        case -ETIMEDOUT:
+        case -ENODEV:
+            return true;
+        default:
+            return false;
+    }
+}
+
 const char* ToString(PcmOpenError::Step step) {
     switch (step) {
         case PcmOpenError::Step::kNone:
@@ -276,15 +292,14 @@ std::unique_ptr<Pcm> Pcm::TryOpen(const std::string& name, snd_pcm_stream_t stre
         result = {.step = PcmOpenError::Step::kSwParams, .error = err};
         return nullptr;
     }
-    // Commit the configuration. On a DPCM card the back-end constraints are
-    // applied here rather than in hw_params(), so this is where a device can
-    // still refuse what it accepted a moment ago. Preparing as part of the
-    // open lets Open() move on to the next candidate instead of handing out a
-    // PCM that can never play.
-    if (const int err = snd_pcm_prepare(raw); err < 0) {
-        LOG(WARNING) << __func__ << ": snd_pcm_prepare(" << name << "): " << ErrorString(err);
-        result = {.step = PcmOpenError::Step::kPrepare, .error = err};
-        return nullptr;
+    // snd_pcm_hw_params() already prepares the PCM. A second prepare can
+    // tear down and recreate a DSP session before the first transfer.
+    if (snd_pcm_state(raw) != SND_PCM_STATE_PREPARED) {
+        if (const int err = snd_pcm_prepare(raw); err < 0) {
+            LOG(WARNING) << __func__ << ": snd_pcm_prepare(" << name << "): " << ErrorString(err);
+            result = {.step = PcmOpenError::Step::kPrepare, .error = err};
+            return nullptr;
+        }
     }
     LOG(INFO) << __func__ << ": opened " << name << " (" << snd_pcm_stream_name(stream)
               << ") requested={" << config.ToString() << "} effective={" << effective.ToString()
@@ -294,17 +309,22 @@ std::unique_ptr<Pcm> Pcm::TryOpen(const std::string& name, snd_pcm_stream_t stre
 }
 
 std::unique_ptr<Pcm> Pcm::Open(const std::string& name, snd_pcm_stream_t stream,
-                               const PcmConfig& config) {
-    if (auto pcm = TryOpen(name, stream, config, false /*is_plug*/); pcm != nullptr) {
+                               const PcmConfig& config, PcmOpenError* error) {
+    PcmOpenError ignored;
+    PcmOpenError* result = error != nullptr ? error : &ignored;
+    if (auto pcm = TryOpen(name, stream, config, false /*is_plug*/, result); pcm != nullptr) {
         return pcm;
     }
+    // The plug PCM would open the same unavailable device and may incur
+    // a second hardware timeout in the same transfer.
+    if (stream == SND_PCM_STREAM_PLAYBACK && result->IsTransient()) return nullptr;
     // The device did not accept the configuration as it is. Retry through the
     // plug layer, which converts the sample format, the channel count and the
     // sample rate to something the hardware does accept.
     const std::string plug_name = PlugName(UnderlyingPcmName(name));
     LOG(INFO) << __func__ << ": " << name << " does not accept {" << config.ToString()
               << "} natively, retrying through " << plug_name;
-    if (auto pcm = TryOpen(plug_name, stream, config, true /*is_plug*/); pcm != nullptr) {
+    if (auto pcm = TryOpen(plug_name, stream, config, true /*is_plug*/, result); pcm != nullptr) {
         return pcm;
     }
 
@@ -323,6 +343,7 @@ std::unique_ptr<Pcm> Pcm::OpenStrict(const std::string& name, snd_pcm_stream_t s
 }
 
 int Pcm::Recover(int err) {
+    if (err == -EINTR) return 0;
     if (err == -EPIPE) {
         ++xruns_;
         LOG(WARNING) << name_ << ": "
@@ -337,7 +358,7 @@ int Pcm::Recover(int err) {
             usleep(kSuspendRetryDelayUs);
         }
         if (resume_err == 0) return 0;
-    } else if (err != -EINTR) {
+    } else {
         LOG(ERROR) << name_ << ": transfer error: " << ErrorString(err);
         return err;
     }
@@ -356,7 +377,9 @@ snd_pcm_sframes_t Pcm::Write(const void* buffer, snd_pcm_uframes_t frames) {
     int attempts = 0;
     while (remaining > 0) {
         const snd_pcm_sframes_t written = snd_pcm_writei(handle_.get(), data, remaining);
-        if (written >= 0) {
+        // A blocking write of a nonempty buffer must make progress.
+        if (written == 0) return -EIO;
+        if (written > 0) {
             remaining -= static_cast<snd_pcm_uframes_t>(written);
             data += static_cast<size_t>(written) * frame_bytes;
             attempts = 0;
@@ -378,7 +401,9 @@ snd_pcm_sframes_t Pcm::Read(void* buffer, snd_pcm_uframes_t frames) {
     int attempts = 0;
     while (remaining > 0) {
         const snd_pcm_sframes_t read = snd_pcm_readi(handle_.get(), data, remaining);
-        if (read >= 0) {
+        // A zero-progress read would spin here and prevent route teardown.
+        if (read == 0) return -EIO;
+        if (read > 0) {
             remaining -= static_cast<snd_pcm_uframes_t>(read);
             data += static_cast<size_t>(read) * frame_bytes;
             attempts = 0;

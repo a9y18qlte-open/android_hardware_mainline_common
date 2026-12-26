@@ -69,6 +69,7 @@ struct PcmOpenError {
     Step step = Step::kNone;
     int error = 0;
 
+    bool IsTransient() const;
     // e.g. "hw_params: Invalid argument (-22)"
     std::string ToString() const;
 };
@@ -82,8 +83,9 @@ class Pcm {
     // Opens `name` (e.g. "hw:0,0") and configures it. When the hardware does
     // not accept the exact configuration, the name is retried through the
     // alsa-lib "plug" layer which performs rate / format / channel conversion.
+    // On failure, `error` describes the last attempt.
     static std::unique_ptr<Pcm> Open(const std::string& name, snd_pcm_stream_t stream,
-                                     const PcmConfig& config);
+                                     const PcmConfig& config, PcmOpenError* error = nullptr);
     // Opens `name` with exactly the format, channel count and rate of
     // `config`, without the plug fallback, for data that has to reach the
     // hardware unchanged (IEC 61937). On failure `error` (if not null) gets

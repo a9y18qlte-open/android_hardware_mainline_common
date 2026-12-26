@@ -18,8 +18,12 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/types.h>
 #include <syscall.h>
+#include <unistd.h>
 
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 
@@ -31,12 +35,13 @@
 
 #include "log.h"
 
-// We store the BO with a K,V map [buffer_handle_t, struct gbm_bo] named gbm_bo_handle_map.
-static std::unordered_map<buffer_handle_t, struct gbm_bo *> gbm_bo_handle_map;
-
-// Binder, MediaCodec and render threads share this map inside one process.
-static std::mutex _gbm_bo_handle_map_mutex;
-// static std::mutex _gbm_dev_mutex;
+// We store the BO with a K,V map [buffer_handle_t, struct gbm_bo] named
+// gbm_bo_handle_map. These are immortal singletons: __cxa_finalize() must
+// never destroy them while a detached Binder thread is still freeing a
+// buffer.
+static auto& gbm_bo_handle_map = *new std::unordered_map<buffer_handle_t, struct gbm_bo*>();
+static auto& _gbm_bo_handle_map_mutex = *new std::mutex();
+static auto& _gbm_dev_mutex = *new std::mutex();
 
 static int _gbm_dev_fd = -1;
 static struct gbm_device* _gbm_dev = nullptr;
@@ -81,6 +86,16 @@ int gralloc_gbm_device_init() {
 // in <mesa_dir>/src/gbm/backends/dri/gbm_dri.c
 // The DRI supported formats can be found at dri2_format_table[]
 // in <mesa_dir>/src/gallium/frontends/dri/dri_helpers.c
+bool gralloc_gm_use_ycbcr_420_888_nv12() {
+    static const bool enabled = property_get_bool(GRALLOC_YCBCR_420_888_NV12_PROP, false);
+    return enabled;
+}
+
+bool gralloc_gm_use_ycbcr_p010_linear() {
+    static const bool enabled = property_get_bool(GRALLOC_YCBCR_P010_LINEAR_PROP, false);
+    return enabled;
+}
+
 uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
 {
     uint32_t fmt;
@@ -126,11 +141,13 @@ uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format)
         fmt = GBM_FORMAT_YUV422;
         break;
     case HAL_PIXEL_FORMAT_YCbCr_420_888:
+        fmt = gralloc_gm_use_ycbcr_420_888_nv12() ? GBM_FORMAT_NV12 : GBM_FORMAT_YUV420;
+        break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
         fmt = GBM_FORMAT_YUV420;
         break;
     case HAL_PIXEL_FORMAT_YCBCR_P010:
-        fmt = __gbm_fourcc_code('P', '0', '1', '0');
+        fmt = GBM_FORMAT_P010;
         break;
     /*
      * Choose GBM_FORMAT_R8 because <system/graphics.h> requires the buffers
@@ -186,9 +203,13 @@ unsigned int gralloc_gm_get_gbm_flags_from_android_usage(int usage, int android_
         flags |= GBM_BO_USE_LINEAR;
 
     if ((flags & GBM_BO_USE_SCANOUT) &&
-        !(gbm_format == GBM_FORMAT_XRGB8888 || gbm_format == GBM_FORMAT_XBGR8888)) {
-        log_w("We added GBM_BO_USE_SCANOUT but using unsupported format (%d).\n" \
-              "This may cause an issue if the flags has GBM_BO_USE_WRITE.", android_format);
+        !(gbm_format == GBM_FORMAT_XRGB8888 || gbm_format == GBM_FORMAT_XBGR8888 ||
+          (gralloc_gm_use_ycbcr_p010_linear() && gbm_format == GBM_FORMAT_P010))) {
+        static std::atomic_flag warned;
+        if (!warned.test_and_set())
+            log_w("We added GBM_BO_USE_SCANOUT but using unsupported format (%d).\n"
+                  "This may cause an issue if the flags has GBM_BO_USE_WRITE.",
+                  android_format);
     }
 
     return flags;
@@ -208,6 +229,14 @@ int gralloc_gm_get_bpp_from_gbm_format(int gbm_format) {
         case GBM_FORMAT_NV21:
         case GBM_FORMAT_YVU420:
             bpp = 12; break;
+        case GBM_FORMAT_P010:
+            if (gralloc_gm_use_ycbcr_p010_linear()) {
+                /* 16-bit containers at 4:2:0: 16 * 1.5 = 24 bits per pixel on average. */
+                bpp = 24;
+            } else {
+                bpp = 0;
+            }
+            break;
         case GBM_FORMAT_XRGB4444:
         case GBM_FORMAT_XBGR4444:
         case GBM_FORMAT_RGBX4444:
@@ -287,6 +316,11 @@ int gralloc_gm_get_bytes_per_pixel_from_android_format(int android_format) {
 }
 
 uint32_t gralloc_gm_android_caculate_pixel_stride(uint32_t android_format, uint32_t stride) {
+    // P010 stores one 16-bit luma sample per pixel; byte stride includes 2 bytes per luma sample.
+    // Keep the AIDL/Mapper pixel stride at width in pixels while PlaneLayout stride stays in bytes.
+    if (gralloc_gm_use_ycbcr_p010_linear() && android_format == HAL_PIXEL_FORMAT_YCBCR_P010) {
+        return DIV_ROUND_UP(stride, 2);
+    }
     int bytes_per_pixel = gralloc_gm_get_bytes_per_pixel_from_android_format(android_format);
     // TODO: Check the source of stride
     return DIV_ROUND_UP(stride, bytes_per_pixel);
@@ -298,7 +332,7 @@ int gralloc_gbm_device_create(int fd, struct gbm_device **dev) {
         return -EINVAL;
     }
 
-    // std::lock_guard<std::mutex> lock(_gbm_dev_mutex);
+    std::lock_guard<std::mutex> lock(_gbm_dev_mutex);
 
     if ((_gbm_dev_fd > 0) && _gbm_dev) {
         *dev = _gbm_dev;
@@ -346,6 +380,22 @@ bool gralloc_gm_get_yuv420_backing_size(uint32_t android_format, uint32_t width,
     return true;
 }
 
+bool gralloc_gm_get_p010_backing_size(uint32_t android_format, uint32_t width, uint32_t height,
+                                      uint32_t *backing_width, uint32_t *backing_height) {
+    if (!gralloc_gm_use_ycbcr_p010_linear() || android_format != HAL_PIXEL_FORMAT_YCBCR_P010)
+        return false;
+    if (width > (UINT32_MAX - 255u) / 2u ||
+        static_cast<uint64_t>(height) * 3u > static_cast<uint64_t>(UINT32_MAX) * 2u) {
+        return false;
+    }
+
+    /* Each 8-bit R8 row holds 16-bit P010 samples; 2 bytes per pixel and 1.5 rows.
+     * Align the row stride to 256 bytes for P010 consumers that require it. */
+    *backing_width = ALIGN(width * 2, 256);
+    *backing_height = height + DIV_ROUND_UP(height, 2);
+    return true;
+}
+
 bool gralloc_is_format_supported() {
     // TODO: Finish the pixel format checking.
 
@@ -360,13 +410,68 @@ bool gralloc_is_desc_support(const struct gralloc_buffer_desc* desc) {
     return desc->width <= max_texture_size && desc->height <= max_texture_size;
 }
 
+static int gralloc_create_shared_metadata_fd(void) {
+    int meta_fd =
+            memfd_create("gralloc_metadata", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+    if (meta_fd < 0 && errno == EINVAL) {
+        meta_fd = memfd_create("gralloc_metadata", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    }
+    if (meta_fd < 0) {
+        log_e("Failed to create metadata memfd: %s", strerror(errno));
+        return -1;
+    }
+
+    const size_t meta_size = gralloc_shared_metadata_size();
+    int ret;
+    do {
+        ret = ftruncate(meta_fd, static_cast<off_t>(meta_size));
+    } while (ret != 0 && errno == EINTR);
+    if (ret != 0) {
+        log_e("Failed to size metadata memfd to %zu bytes: %s", meta_size, strerror(errno));
+        close(meta_fd);
+        return -1;
+    }
+
+    gralloc_shared_metadata meta = {};
+    meta.magic = GRALLOC_SHARED_METADATA_MAGIC;
+    meta.version = GRALLOC_SHARED_METADATA_VERSION;
+    meta.dataspace = 0u;  /* Dataspace::UNKNOWN */
+    meta.blend_mode = 1u; /* BlendMode::NONE */
+    size_t offset = 0;
+    while (offset < sizeof(meta)) {
+        ssize_t written;
+        do {
+            written = pwrite(meta_fd, reinterpret_cast<const char*>(&meta) + offset,
+                             sizeof(meta) - offset, static_cast<off_t>(offset));
+        } while (written < 0 && errno == EINTR);
+        if (written <= 0) {
+            log_e("Failed to initialize metadata memfd: %s",
+                  written < 0 ? strerror(errno) : "short write");
+            close(meta_fd);
+            return -1;
+        }
+        offset += static_cast<size_t>(written);
+    }
+
+    do {
+        ret = fcntl(meta_fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
+    } while (ret != 0 && errno == EINTR);
+    if (ret != 0) {
+        log_e("Failed to seal metadata memfd: %s", strerror(errno));
+        close(meta_fd);
+        return -1;
+    }
+
+    return meta_fd;
+}
+
 int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_stride, native_handle_t **out_handle) {
     int ret = 0;
     size_t num_planes;
     size_t num_fds;
     size_t num_ints;
     struct gbm_bo *bo = nullptr;
-    struct gbm_device *dev;
+    struct gbm_device* dev = nullptr;
     native_handle_t *_handle = nullptr;
     gralloc_handle_t *handle = nullptr;
 
@@ -376,9 +481,9 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     }
 
     ret = gralloc_gbm_device_create(_gbm_dev_fd, &dev);
-    if (!dev) {
+    if (ret || !dev) {
         log_e("Invalid GBM device, abort.");
-        return ret;
+        return ret ? ret : -EINVAL;
     }
 
     // TODO: Does Android using GBM format directly?
@@ -390,11 +495,13 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     buffer_handle_t buffer_handle = _handle;
     if (!buffer_handle) {
         log_e("Failed to convert native_handle_t to buffer_handle_t, abort.");
+        native_handle_delete(_handle);
         return -EINVAL;
     }
     handle = gralloc_handle(buffer_handle);
     if (!handle) {
         log_e("Failed to create gralloc_handle_t from buffer_handle_t, abort.");
+        native_handle_delete(_handle);
         return -EINVAL;
     }
 
@@ -432,8 +539,19 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     if (gralloc_gm_get_yuv420_backing_size(handle->format, handle->width, handle->height,
                                            &yuv_width, &yuv_height)) {
         format = GBM_FORMAT_R8;
+        if (gralloc_gm_use_ycbcr_420_888_nv12()) flags |= GBM_BO_USE_LINEAR;
         width = yuv_width;
         height = yuv_height;
+    }
+
+    /* A YCBCR_P010 is created as a single R8 buffer, see gralloc_gm_get_p010_backing_size(). */
+    uint32_t p010_width, p010_height;
+    if (gralloc_gm_get_p010_backing_size(handle->format, handle->width, handle->height, &p010_width,
+                                         &p010_height)) {
+        format = GBM_FORMAT_R8;
+        flags |= GBM_BO_USE_LINEAR;
+        width = p010_width;
+        height = p010_height;
     }
 
     log_v("trying to create BO, size=%dx%d, fmt(gbm)=%d, usage=%x",
@@ -441,29 +559,64 @@ int32_t gralloc_allocate(const struct gralloc_buffer_desc *desc, int32_t *out_st
     bo = gbm_priv_ops.gbm_bo_create(dev, width, height, format,
                flags);
     if (!bo) {
+        int err = errno;
         log_e("Failed to create BO, size=%dx%d, fmt=%d, usage=%x",
               handle->width, handle->height, handle->format, flags);
+        if (handle->prime_fd >= 0) close(handle->prime_fd);
+        if (handle->metadata_fd >= 0) close(handle->metadata_fd);
         native_handle_delete(_handle);
-        return -errno;
+        return err ? -err : -ENOMEM;
     }
 
     handle->prime_fd = gbm_priv_ops.gbm_bo_get_fd(bo);
-	handle->stride = gbm_priv_ops.gbm_bo_get_stride(bo);
+    if (handle->prime_fd < 0) {
+        int err = errno;
+        log_e("Failed to get prime fd from BO, size=%dx%d, fmt=%d, usage=%x", handle->width,
+              handle->height, handle->format, flags);
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        native_handle_delete(_handle);
+        return err ? -err : -ENOMEM;
+    }
+    handle->stride = gbm_priv_ops.gbm_bo_get_stride(bo);
 #ifdef GBM_BO_IMPORT_FD_MODIFIER
     handle->modifier = gbm_priv_ops.gbm_bo_get_modifier(bo);
 #endif
 
+    int metadata_fd = gralloc_create_shared_metadata_fd();
+    if (metadata_fd < 0) {
+        log_e("Failed to create shared metadata for allocated buffer");
+        close(handle->prime_fd);
+        handle->prime_fd = -1;
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        native_handle_delete(_handle);
+        return -ENOMEM;
+    }
+    handle->metadata_fd = metadata_fd;
+
+    bool inserted = false;
     {
         std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
-        gbm_bo_handle_map.emplace(buffer_handle, bo);
+        inserted = gbm_bo_handle_map.emplace(buffer_handle, bo).second;
+    }
+    if (!inserted) {
+        log_e("Buffer handle already exists in BO map");
+        close(handle->metadata_fd);
+        close(handle->prime_fd);
+        handle->metadata_fd = -1;
+        handle->prime_fd = -1;
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        native_handle_delete(_handle);
+        return -EINVAL;
     }
 
     /* The stride of a BLOB is its size, whatever the rows of its backing buffer. */
     *out_stride = is_blob ? handle->width : handle->stride;
     *out_handle = _handle;
 
-    log_v("allocated buffer: prime_fd=%d, width=%d, height=%d, handle->stride=%d, format=%d",
-        handle->prime_fd, handle->width, handle->height, handle->stride, format);
+    log_v("allocated buffer: prime_fd=%d, metadata_fd=%d, width=%d, height=%d, handle->stride=%d, "
+          "format=%d",
+          handle->prime_fd, handle->metadata_fd, handle->width, handle->height, handle->stride,
+          format);
 
     // Don't call gbm_device_destroy(dev) in gralloc_allocate().
     return 0;
@@ -606,6 +759,27 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 
     log_v("handle %p, hnd %p, usage 0x%x", handle, hnd, usage);
 
+    switch (hnd->format) {
+    case HAL_PIXEL_FORMAT_YCbCr_420_888:
+        if (!gralloc_gm_use_ycbcr_420_888_nv12()) {
+            log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
+            return -EINVAL;
+        }
+        break;
+    case HAL_PIXEL_FORMAT_YCBCR_P010:
+        if (!gralloc_gm_use_ycbcr_p010_linear()) {
+            log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
+            return -EINVAL;
+        }
+        break;
+    case HAL_PIXEL_FORMAT_YCrCb_420_SP:
+    case HAL_PIXEL_FORMAT_YV12:
+        break;
+    default:
+        log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
+        return -EINVAL;
+    }
+
     err = gralloc_gbm_bo_lock(handle, usage, x, y, w, h, &addr);
     if (err)
         return err;
@@ -613,8 +787,26 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
     memset(ycbcr->reserved, 0, sizeof(ycbcr->reserved));
 
     switch (hnd->format) {
+    case HAL_PIXEL_FORMAT_YCbCr_420_888:
+        ystride = cstride = hnd->stride;
+        ycbcr->y = addr;
+        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height;
+        ycbcr->cr = (unsigned char *)addr + ystride * hnd->height + 1;
+        ycbcr->ystride = ystride;
+        ycbcr->cstride = cstride;
+        ycbcr->chroma_step = 2;
+        break;
+    case HAL_PIXEL_FORMAT_YCBCR_P010:
+        ystride = cstride = hnd->stride;
+        ycbcr->y = addr;
+        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height;
+        ycbcr->cr = (unsigned char *)addr + ystride * hnd->height + 2;
+        ycbcr->ystride = ystride;
+        ycbcr->cstride = cstride;
+        ycbcr->chroma_step = 4;
+        break;
     case HAL_PIXEL_FORMAT_YCrCb_420_SP:
-        ystride = cstride = ALIGN(hnd->width, 16);
+        ystride = cstride = hnd->stride;
         ycbcr->y = addr;
         ycbcr->cr = (unsigned char *)addr + ystride * hnd->height;
         ycbcr->cb = (unsigned char *)addr + ystride * hnd->height + 1;
@@ -623,18 +815,16 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
         ycbcr->chroma_step = 2;
         break;
     case HAL_PIXEL_FORMAT_YV12:
-        ystride = hnd->width;
-        cstride = ALIGN(ystride / 2, 16);
+        ystride = hnd->stride;
+        cstride = ystride / 2;
         ycbcr->y = addr;
         ycbcr->cr = (unsigned char *)addr + ystride * hnd->height;
-        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height + cstride * hnd->height / 2;
+        ycbcr->cb = (unsigned char *)addr + ystride * hnd->height +
+                    cstride * DIV_ROUND_UP(hnd->height, 2);
         ycbcr->ystride = ystride;
         ycbcr->cstride = cstride;
         ycbcr->chroma_step = 1;
         break;
-    default:
-        log_e("Can not lock buffer, invalid format: 0x%x", hnd->format);
-        return -EINVAL;
     }
 
     return 0;
@@ -743,6 +933,12 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
         data.width = blob_width;
         data.height = blob_height;
     }
+    if (gralloc_gm_get_p010_backing_size(handle->format, handle->width, handle->height, &blob_width,
+                                         &blob_height)) {
+        data.format = GBM_FORMAT_R8;
+        data.width = blob_width;
+        data.height = blob_height;
+    }
 
 #ifdef GBM_BO_IMPORT_FD_MODIFIER
     data.num_fds = 1;
@@ -768,9 +964,16 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
         return -EINVAL;
     }
 
+    bool duplicate = false;
     {
         std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
-        gbm_bo_handle_map.emplace(buffer_handle, bo);
+        duplicate = !gbm_bo_handle_map.emplace(buffer_handle, bo).second;
+    }
+    if (duplicate) {
+        log_e("Buffer appeared during import; dropping duplicate.");
+        // Drop the map lock before destroying the BO.
+        gbm_priv_ops.gbm_bo_destroy(bo);
+        return -EINVAL;
     }
 
     log_v("imported buffer: bo %p, prime_fd=%d, width=%d, height=%d, handle->stride=%d, format=%d",
@@ -781,41 +984,29 @@ int gralloc_gm_buffer_import(buffer_handle_t buffer_handle) {
 }
 
 int gralloc_gm_buffer_free(buffer_handle_t handle) {
-    struct gbm_bo *bo = gralloc_get_gbm_bo_from_handle(handle);
     auto hnd = gralloc_handle(handle);
-
     if (!hnd) {
-        log_e("Failed to convert buffer_handle_t to gralloc_handle_t, err=%d", -errno);
-        return -errno;
+        log_e("Failed to convert buffer_handle_t to gralloc_handle_t");
+        return -EINVAL;
     }
 
-    if (!bo) {
-        log_e("Failed to get BO from handle, err=%d", -errno);
-        return -errno;
-    }
-
+    struct gbm_bo *bo = nullptr;
     {
         std::lock_guard<std::mutex> lock(_gbm_bo_handle_map_mutex);
         auto it = gbm_bo_handle_map.find(handle);
         if (it == gbm_bo_handle_map.end()) {
-            log_e("Failed to get BO from handle, err=%d", -errno);
-            return -errno;
+            log_e("Failed to get BO from handle");
+            return -EINVAL;
         }
         bo = it->second;
         gbm_bo_handle_map.erase(it);
     }
 
+    // Drop the map lock before destroying the BO; gbm_bo_destroy may call
+    // back into DRM and must not run while holding the handle-table lock.
     gbm_priv_ops.gbm_bo_destroy(bo);
     log_v("freed buffer: prime_fd=%d, width=%d, height=%d, hnd->stride=%d",
         hnd->prime_fd, hnd->width, hnd->height, hnd->stride);
 
     return 0;
-}
-
-__attribute__((destructor)) void _cleanup_all() {
-    _gbm_dev_fd = -1;
-    if (_gbm_dev) {
-        gbm_priv_ops.gbm_device_destroy(_gbm_dev);
-        _gbm_dev = nullptr;
-    }
 }

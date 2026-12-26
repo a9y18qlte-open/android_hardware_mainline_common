@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace aidl::android::hardware::audio::core::mainline::alsa {
@@ -43,11 +44,23 @@ bool InitializeMixer(int card, const MixerInitOptions& options);
 // scale are skipped.
 void SetPlaybackLevelUnity(int card, const std::vector<std::string>& elements);
 
+// What the playback volume of one simple mixer element held, per channel.
+struct SavedVolume {
+    std::string element;
+    unsigned int index = 0;
+    std::vector<std::pair<int, long>> channels;
+};
+
 // Applies a normalized [0.0, 1.0] hardware playback volume to `elements` on
 // `card` (e.g. UCM PlaybackMixerElem / PlaybackMasterElem), using the ALSA dB
 // scale up to 0 dB. When `elements` is empty, applies to active non-blacklisted
-// playback controls of `card` that expose a dB scale.
-void SetPlaybackVolume(int card, const std::vector<std::string>& elements, float volume);
+// playback controls of `card` that expose a dB scale. Returns what the
+// elements it changed held before, for RestorePlaybackVolume().
+std::vector<SavedVolume> SetPlaybackVolume(int card, const std::vector<std::string>& elements,
+                                           float volume);
+
+// Writes back values returned by SetPlaybackVolume().
+void RestorePlaybackVolume(int card, const std::vector<SavedVolume>& saved);
 
 // Mutes or unmutes capture switches on `elements` of `card`. When `elements` is
 // empty, toggles all active non-blacklisted capture switches on `card`.

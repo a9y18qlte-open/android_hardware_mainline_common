@@ -5,6 +5,7 @@
 #define LOG_TAG "drmfb-composer3"
 
 #include "DrmDevice.h"
+#include "PixelConversion.h"
 
 #include <android-base/file.h>
 #include <android-base/parseint.h>
@@ -31,6 +32,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <vector>
 
 namespace drmfb {
 namespace {
@@ -996,41 +998,26 @@ bool DrmDevice::PrepareFramebuffer(const std::shared_ptr<DrmFramebuffer>& fb, in
     }
     const auto* source_bytes = static_cast<const uint8_t*>(source);
     auto* destination_bytes = static_cast<uint8_t*>(fb->dumb_maps_[next_index]);
+    const bool source_red_first =
+            fb->source_format_ == DRM_FORMAT_ABGR8888 || fb->source_format_ == DRM_FORMAT_XBGR8888;
+    const bool destination_red_first =
+            fb->format_ != DRM_FORMAT_XRGB8888 && fb->format_ != DRM_FORMAT_ARGB8888;
+    const bool swap = (source_red_first != destination_red_first) != swap_red_blue_;
+    const bool opaque =
+            fb->source_format_ != DRM_FORMAT_ABGR8888 && fb->source_format_ != DRM_FORMAT_ARGB8888;
+    // GPU buffers are usually mapped uncached, where each load is slow no matter
+    // how small it is. Let memcpy() read them with the widest loads.
+    std::vector<uint32_t> row(fb->width_);
     for (uint32_t y = 0; y < fb->height_; ++y) {
         const uint64_t source_offset = static_cast<uint64_t>(y) * fb->source_stride_;
         const uint64_t destination_offset =
                 static_cast<uint64_t>(y) * fb->dumb_pitches_[next_index];
-        const uint8_t* source_row = source_bytes + static_cast<size_t>(source_offset);
-        uint8_t* destination_row = destination_bytes + static_cast<size_t>(destination_offset);
-        for (uint32_t x = 0; x < fb->width_; ++x) {
-            const uint8_t* source_pixel = source_row + x * 4;
-            uint8_t red;
-            uint8_t green = source_pixel[1];
-            uint8_t blue;
-            uint8_t alpha = 0xff;
-            if (fb->source_format_ == DRM_FORMAT_ABGR8888 ||
-                fb->source_format_ == DRM_FORMAT_XBGR8888) {
-                red = source_pixel[0];
-                blue = source_pixel[2];
-                if (fb->source_format_ == DRM_FORMAT_ABGR8888) alpha = source_pixel[3];
-            } else {
-                blue = source_pixel[0];
-                red = source_pixel[2];
-                if (fb->source_format_ == DRM_FORMAT_ARGB8888) alpha = source_pixel[3];
-            }
-            if (swap_red_blue_) std::swap(red, blue);
-            uint8_t* destination_pixel = destination_row + x * 4;
-            if (fb->format_ == DRM_FORMAT_XRGB8888 || fb->format_ == DRM_FORMAT_ARGB8888) {
-                destination_pixel[0] = blue;
-                destination_pixel[1] = green;
-                destination_pixel[2] = red;
-            } else {
-                destination_pixel[0] = red;
-                destination_pixel[1] = green;
-                destination_pixel[2] = blue;
-            }
-            destination_pixel[3] = alpha;
-        }
+        memcpy(row.data(), source_bytes + static_cast<size_t>(source_offset),
+               static_cast<size_t>(row_bytes));
+        ConvertPixels(row.data(),
+                      reinterpret_cast<uint32_t*>(destination_bytes +
+                                                  static_cast<size_t>(destination_offset)),
+                      row.size(), swap, opaque);
     }
     android::base::unique_fd unlock_fence;
     const android::status_t unlock_result = mapper.unlock(fb->imported_handle_, &unlock_fence);

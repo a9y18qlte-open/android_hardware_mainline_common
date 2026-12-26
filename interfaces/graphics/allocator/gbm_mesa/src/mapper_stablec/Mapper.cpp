@@ -21,8 +21,16 @@
 #include <android/hardware/graphics/mapper/utils/IMapperMetadataTypes.h>
 #include <android/hardware/graphics/mapper/utils/IMapperProvider.h>
 #include <cutils/native_handle.h>
+#include <fcntl.h>
 #include <gralloctypes/Gralloc4.h>
+#include <hardware/gralloc.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cstring>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 #include "gralloc_gbm_mesa.h"
@@ -64,26 +72,259 @@ static bool isStandardMetadata(AIMapper_MetadataType metadataType) {
 
 int getPlaneLayouts(uint32_t gbmFormat, std::vector<PlaneLayout>* outPlaneLayouts);
 
-// We store the all of metadata with a K,V map [int, struct gralloc_metadata] named gralloc_metadata_prime_fd_map.
-static std::unordered_map<int, struct gralloc_metadata *> gralloc_metadata_prime_fd_map;
+// Immortal singleton map/mutex: __cxa_finalize() must not destroy these
+// while a detached Binder thread is still freeing a buffer.
+static auto& gralloc_metadata_map =
+        *new std::unordered_map<const native_handle_t*, std::shared_ptr<gralloc_shared_metadata>>();
+static auto& gralloc_metadata_mutex = *new std::mutex();
+static auto& hdr_io_mutex = *new std::mutex();
 
-// Use the existing metadata or create it if it doesn't exist.
-static int createMetadata(gralloc_handle_t *handle, struct gralloc_metadata **outMetadata) {
-    auto it = gralloc_metadata_prime_fd_map.find(handle->prime_fd);
-    gralloc_metadata_t *md = (it != gralloc_metadata_prime_fd_map.end()) ? it->second : nullptr;
-    if (!md) {
-        log_d("Could not found metadata for handle (fd=%d), create new one.", handle->prime_fd);
-        md = new gralloc_metadata {
-            .prime_fd = handle->prime_fd,
-            .blend_mode = BlendMode::NONE,
-            .dataspace = Dataspace::UNKNOWN,
-            .cta861_3 = {},
-            .smpte2086 = {},
-        };
-        gralloc_metadata_prime_fd_map[handle->prime_fd] = md;
+static void closeHandleFds(const native_handle_t* handle) {
+    // Closing any fd to the metadata memfd drops this process's POSIX record
+    // locks on it, so serialize with HDR metadata access.
+    std::lock_guard<std::mutex> lock(hdr_io_mutex);
+    native_handle_close(handle);
+}
+
+static gralloc_handle_t* validateHandle(const native_handle_t* buffer) {
+    if (!buffer || buffer->numFds != GRALLOC_HANDLE_NUM_FDS ||
+        buffer->numInts != GRALLOC_HANDLE_NUM_INTS) {
+        return nullptr;
     }
-    *outMetadata = md;
-    return 0;
+    gralloc_handle_t* hnd = gralloc_handle(buffer);
+    if (hnd->magic != GRALLOC_HANDLE_MAGIC || hnd->version != GRALLOC_HANDLE_VERSION ||
+        hnd->metadata_fd < 0) {
+        return nullptr;
+    }
+    return hnd;
+}
+
+static std::shared_ptr<gralloc_shared_metadata> mapSharedMetadata(int metadata_fd) {
+    if (metadata_fd < 0) {
+        log_e("Invalid metadata fd %d", metadata_fd);
+        return nullptr;
+    }
+
+    const size_t metadata_size = gralloc_shared_metadata_size();
+    struct stat st = {};
+    if (fstat(metadata_fd, &st) != 0) {
+        log_e("fstat(metadata_fd=%d) failed: %s", metadata_fd, strerror(errno));
+        return nullptr;
+    }
+    if (st.st_size < static_cast<off_t>(metadata_size)) {
+        log_e("Metadata fd %d is too small: %lld < %zu", metadata_fd,
+              static_cast<long long>(st.st_size), metadata_size);
+        return nullptr;
+    }
+
+    int seals = fcntl(metadata_fd, F_GET_SEALS);
+    if (seals < 0 || (seals & (F_SEAL_SHRINK | F_SEAL_GROW)) != (F_SEAL_SHRINK | F_SEAL_GROW)) {
+        log_e("Metadata fd %d is not sealed for size (seals=%d): %s", metadata_fd, seals,
+              seals < 0 ? strerror(errno) : "missing shrink/grow seals");
+        return nullptr;
+    }
+
+    void* ptr = mmap(nullptr, metadata_size, PROT_READ | PROT_WRITE, MAP_SHARED, metadata_fd, 0);
+    if (ptr == MAP_FAILED) {
+        log_e("mmap(metadata_fd=%d) failed: %s", metadata_fd, strerror(errno));
+        return nullptr;
+    }
+
+    auto* metadata = static_cast<gralloc_shared_metadata*>(ptr);
+    if (__atomic_load_n(&metadata->magic, __ATOMIC_ACQUIRE) != GRALLOC_SHARED_METADATA_MAGIC ||
+        __atomic_load_n(&metadata->version, __ATOMIC_RELAXED) != GRALLOC_SHARED_METADATA_VERSION) {
+        log_e("Bad metadata header on fd %d (magic=0x%08x version=%u)", metadata_fd,
+              __atomic_load_n(&metadata->magic, __ATOMIC_RELAXED),
+              __atomic_load_n(&metadata->version, __ATOMIC_RELAXED));
+        munmap(ptr, metadata_size);
+        return nullptr;
+    }
+
+    return std::shared_ptr<gralloc_shared_metadata>(metadata,
+                                                    [metadata_size](gralloc_shared_metadata* p) {
+                                                        if (p) munmap(p, metadata_size);
+                                                    });
+}
+
+static std::shared_ptr<gralloc_shared_metadata> getSharedMetadata(buffer_handle_t buffer) {
+    {
+        std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
+        auto it = gralloc_metadata_map.find(buffer);
+        if (it != gralloc_metadata_map.end()) {
+            return it->second;
+        }
+    }
+
+    gralloc_handle_t* hnd = validateHandle(buffer);
+    if (!hnd) {
+        return nullptr;
+    }
+    return mapSharedMetadata(hnd->metadata_fd);
+}
+
+static_assert(sizeof(float) == sizeof(uint32_t), "expected 32-bit float");
+static_assert(static_cast<uint32_t>(Dataspace::UNKNOWN) == 0u,
+              "unexpected Dataspace::UNKNOWN value");
+static_assert(static_cast<uint32_t>(BlendMode::NONE) == 1u, "unexpected BlendMode::NONE value");
+
+static float bitsToFloat(uint32_t bits) {
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static uint32_t floatToBits(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static bool lockSharedHdr(int metadata_fd) {
+    struct flock lock = {};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    while (fcntl(metadata_fd, F_SETLKW, &lock) < 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        log_e("Failed to lock shared HDR metadata: %s", strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+static bool unlockSharedHdr(int metadata_fd) {
+    struct flock lock = {};
+    lock.l_type = F_UNLCK;
+    lock.l_whence = SEEK_SET;
+    while (fcntl(metadata_fd, F_SETLK, &lock) < 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        log_e("Failed to unlock shared HDR metadata: %s", strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+static bool writeSharedHdrWords(gralloc_shared_metadata* metadata, int metadata_fd,
+                                uint32_t valid_bit, uint32_t* data_words, const uint32_t* words,
+                                size_t word_count, bool valid) {
+    std::lock_guard<std::mutex> lock(hdr_io_mutex);
+    if (!lockSharedHdr(metadata_fd)) {
+        return false;
+    }
+    uint32_t valid_flags = __atomic_load_n(&metadata->valid_flags, __ATOMIC_RELAXED);
+    if (valid) {
+        valid_flags |= valid_bit;
+    } else {
+        valid_flags &= ~valid_bit;
+    }
+    __atomic_store_n(&metadata->valid_flags, valid_flags, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < word_count; ++i) {
+        __atomic_store_n(&data_words[i], words[i], __ATOMIC_RELAXED);
+    }
+    return unlockSharedHdr(metadata_fd);
+}
+
+enum class SharedHdrReadResult {
+    kError,
+    kUnset,
+    kValid,
+};
+
+static SharedHdrReadResult readSharedHdrWords(gralloc_shared_metadata* metadata, int metadata_fd,
+                                              const uint32_t* data_words, uint32_t* out_words,
+                                              size_t word_count, uint32_t valid_bit) {
+    std::lock_guard<std::mutex> lock(hdr_io_mutex);
+    if (!lockSharedHdr(metadata_fd)) {
+        return SharedHdrReadResult::kError;
+    }
+    uint32_t valid_flags = __atomic_load_n(&metadata->valid_flags, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < word_count; ++i) {
+        out_words[i] = __atomic_load_n(&data_words[i], __ATOMIC_RELAXED);
+    }
+    if (!unlockSharedHdr(metadata_fd)) {
+        return SharedHdrReadResult::kError;
+    }
+    return (valid_flags & valid_bit) ? SharedHdrReadResult::kValid : SharedHdrReadResult::kUnset;
+}
+
+static bool writeSmpte2086(gralloc_shared_metadata* metadata, int metadata_fd,
+                           const std::optional<Smpte2086>& value) {
+    uint32_t words[10] = {};
+    if (value.has_value()) {
+        const Smpte2086& v = *value;
+        words[0] = floatToBits(v.primaryRed.x);
+        words[1] = floatToBits(v.primaryRed.y);
+        words[2] = floatToBits(v.primaryGreen.x);
+        words[3] = floatToBits(v.primaryGreen.y);
+        words[4] = floatToBits(v.primaryBlue.x);
+        words[5] = floatToBits(v.primaryBlue.y);
+        words[6] = floatToBits(v.whitePoint.x);
+        words[7] = floatToBits(v.whitePoint.y);
+        words[8] = floatToBits(v.maxLuminance);
+        words[9] = floatToBits(v.minLuminance);
+    }
+    return writeSharedHdrWords(metadata, metadata_fd, GRALLOC_META_VALID_SMPTE2086,
+                               metadata->smpte2086_bits, words, 10, value.has_value());
+}
+
+static bool readSmpte2086(gralloc_shared_metadata* metadata, int metadata_fd,
+                          std::optional<Smpte2086>* out) {
+    *out = std::nullopt;
+    uint32_t words[10] = {};
+    SharedHdrReadResult result = readSharedHdrWords(metadata, metadata_fd, metadata->smpte2086_bits,
+                                                    words, 10, GRALLOC_META_VALID_SMPTE2086);
+    if (result == SharedHdrReadResult::kError) {
+        return false;
+    }
+    if (result == SharedHdrReadResult::kUnset) {
+        return true;
+    }
+    Smpte2086 v{};
+    v.primaryRed.x = bitsToFloat(words[0]);
+    v.primaryRed.y = bitsToFloat(words[1]);
+    v.primaryGreen.x = bitsToFloat(words[2]);
+    v.primaryGreen.y = bitsToFloat(words[3]);
+    v.primaryBlue.x = bitsToFloat(words[4]);
+    v.primaryBlue.y = bitsToFloat(words[5]);
+    v.whitePoint.x = bitsToFloat(words[6]);
+    v.whitePoint.y = bitsToFloat(words[7]);
+    v.maxLuminance = bitsToFloat(words[8]);
+    v.minLuminance = bitsToFloat(words[9]);
+    *out = v;
+    return true;
+}
+
+static bool writeCta861_3(gralloc_shared_metadata* metadata, int metadata_fd,
+                          const std::optional<Cta861_3>& value) {
+    uint32_t words[2] = {};
+    if (value.has_value()) {
+        words[0] = floatToBits(value->maxContentLightLevel);
+        words[1] = floatToBits(value->maxFrameAverageLightLevel);
+    }
+    return writeSharedHdrWords(metadata, metadata_fd, GRALLOC_META_VALID_CTA861_3,
+                               metadata->cta861_3_bits, words, 2, value.has_value());
+}
+
+static bool readCta861_3(gralloc_shared_metadata* metadata, int metadata_fd,
+                         std::optional<Cta861_3>* out) {
+    *out = std::nullopt;
+    uint32_t words[2] = {};
+    SharedHdrReadResult result = readSharedHdrWords(metadata, metadata_fd, metadata->cta861_3_bits,
+                                                    words, 2, GRALLOC_META_VALID_CTA861_3);
+    if (result == SharedHdrReadResult::kError) {
+        return false;
+    }
+    if (result == SharedHdrReadResult::kUnset) {
+        return true;
+    }
+    Cta861_3 v{};
+    v.maxContentLightLevel = bitsToFloat(words[0]);
+    v.maxFrameAverageLightLevel = bitsToFloat(words[1]);
+    *out = v;
+    return true;
 }
 
 class GbmMesaMapperV5 final : public vendor::mapper::IMapperV5Impl {
@@ -172,7 +413,7 @@ AIMapper_Error GbmMesaMapperV5::importBuffer(
         buffer_handle_t _Nullable* _Nonnull outBufferHandle) {
     REQUIRE_DRIVER()
 
-    if (!bufferHandle || bufferHandle->numFds == 0) {
+    if (!validateHandle(bufferHandle)) {
         log_e("Failed to importBuffer. Bad handle.");
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
@@ -183,14 +424,29 @@ AIMapper_Error GbmMesaMapperV5::importBuffer(
         return AIMAPPER_ERROR_NO_RESOURCES;
     }
 
+    gralloc_handle_t* importedHandle = gralloc_handle(importedBufferHandle);
+    auto metadata = mapSharedMetadata(importedHandle->metadata_fd);
+    if (!metadata) {
+        log_e("Failed to importBuffer. Shared metadata is invalid.");
+        closeHandleFds(importedBufferHandle);
+        native_handle_delete(importedBufferHandle);
+        return AIMAPPER_ERROR_BAD_BUFFER;
+    }
+
     // Import buffer into GBM
-    log_i("Importing buffer to GBM...");
+    log_v("Importing buffer to GBM...");
     int ret = gralloc_gm_buffer_import(importedBufferHandle);
     if (ret) {
         log_i("do gralloc_gm_buffer_import failed, ret=%d", ret);
-        native_handle_close(importedBufferHandle);
+        metadata.reset();
+        closeHandleFds(importedBufferHandle);
         native_handle_delete(importedBufferHandle);
         return AIMAPPER_ERROR_NO_RESOURCES;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
+        gralloc_metadata_map[importedBufferHandle] = std::move(metadata);
     }
 
     *outBufferHandle = importedBufferHandle;
@@ -199,20 +455,29 @@ AIMapper_Error GbmMesaMapperV5::importBuffer(
 
 AIMapper_Error GbmMesaMapperV5::freeBuffer(buffer_handle_t _Nonnull buffer) {
     VALIDATE_DRIVER_AND_BUFFER_HANDLE(buffer)
-    gralloc_handle_t *hnd = gralloc_handle(buffer);
 
-    auto it_meta = gralloc_metadata_prime_fd_map.find(hnd->prime_fd);
-    if (it_meta != gralloc_metadata_prime_fd_map.end()) {
-        delete it_meta->second;
-        gralloc_metadata_prime_fd_map.erase(it_meta);
+    std::shared_ptr<gralloc_shared_metadata> metadata;
+    bool owned = false;
+    {
+        std::lock_guard<std::mutex> lock(gralloc_metadata_mutex);
+        auto it_meta = gralloc_metadata_map.find(buffer);
+        if (it_meta != gralloc_metadata_map.end()) {
+            owned = true;
+            metadata = std::move(it_meta->second);
+            gralloc_metadata_map.erase(it_meta);
+        }
     }
+    // Drop the map lock before unmapping metadata and destroying the BO.
+    metadata.reset();
+
     int ret = gralloc_gm_buffer_free(buffer);
+    if (owned || ret == 0) {
+        closeHandleFds(buffer);
+        native_handle_delete(const_cast<native_handle_t*>(buffer));
+    }
     if (ret) {
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
-
-    native_handle_close(buffer);
-    native_handle_delete(const_cast<native_handle_t*>(buffer));
     return AIMAPPER_ERROR_NONE;
 }
 
@@ -281,19 +546,24 @@ int32_t GbmMesaMapperV5::getMetadata(buffer_handle_t _Nonnull buffer,
     if (isStandardMetadata(metadataType)) {
         return getStandardMetadata(buffer, metadataType.value, outData, outDataSize);
     }
-    return AIMAPPER_ERROR_UNSUPPORTED;
+    return -AIMAPPER_ERROR_UNSUPPORTED;
 }
 
 int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t _Nonnull bufferHandle,
                                                  int64_t standardType, void* _Nonnull outData,
                                                  size_t outDataSize) {
-    REQUIRE_DRIVER()
-    VALIDATE_BUFFER_HANDLE(bufferHandle)
+    if (!mInitialized) {
+        log_e("Failed to %s. Driver is uninitialized.", __func__);
+        return -AIMAPPER_ERROR_NO_RESOURCES;
+    }
+    if (!bufferHandle) {
+        log_e("Failed to %s. Null buffer_handle_t.", __func__);
+        return -AIMAPPER_ERROR_BAD_BUFFER;
+    }
 
-    gralloc_handle_t* handle = gralloc_handle(bufferHandle);
-    if (!handle) {
+    if (!validateHandle(bufferHandle)) {
         log_e("Failed to get gralloc handle");
-        return AIMAPPER_ERROR_BAD_BUFFER;
+        return -AIMAPPER_ERROR_BAD_BUFFER;
     }
 
     auto provider = [&]<StandardMetadataType T>(auto&& provide) -> int32_t {
@@ -308,12 +578,8 @@ template <typename F, StandardMetadataType metadataType>
 int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide,
                                                  StandardMetadata<metadataType>) {
     gralloc_handle_t *hnd = gralloc_handle(handle);
-    gralloc_metadata_t *metadata = nullptr;
 
-    if (!hnd) return AIMAPPER_ERROR_BAD_BUFFER;
-    
-    createMetadata(hnd, &metadata);
-    if (!metadata) return AIMAPPER_ERROR_NO_RESOURCES;
+    if (!hnd) return -AIMAPPER_ERROR_BAD_BUFFER;
 
     if constexpr (metadataType == StandardMetadataType::BUFFER_ID) {
         return provide(reinterpret_cast<uint64_t>(handle));
@@ -334,7 +600,7 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         auto forcc_format = static_cast<uint32_t>(gralloc_gm_android_format_to_gbm_format(hnd->format));
         if (forcc_format > 0)
             return provide(forcc_format);
-        return AIMAPPER_ERROR_UNSUPPORTED;
+        return -AIMAPPER_ERROR_UNSUPPORTED;
     }
     if constexpr (metadataType == StandardMetadataType::PIXEL_FORMAT_MODIFIER) {
         return provide(hnd->modifier);
@@ -367,31 +633,195 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         uint32_t yuvWidth, yuvHeight;
         if (gralloc_gm_get_yuv420_backing_size(hnd->format, hnd->width, hnd->height, &yuvWidth,
                                                &yuvHeight)) {
-            // Y, Cb and Cr in one buffer, see gralloc_gm_get_yuv420_backing_size().
             const int64_t stride = hnd->stride;
-            const int64_t chromaStride = stride / 2;
             const int64_t chromaRows = DIV_ROUND_UP(hnd->height, 2);
-            const int64_t chromaSize = chromaStride * chromaRows;
-            const int64_t offsets[] = {0, stride * hnd->height,
-                                       stride * hnd->height + chromaSize};
-            const int64_t sizes[] = {stride * hnd->height, chromaSize, chromaSize};
-            const ExtendableType types[] = {android::gralloc4::PlaneLayoutComponentType_Y,
-                                            android::gralloc4::PlaneLayoutComponentType_CB,
-                                            android::gralloc4::PlaneLayoutComponentType_CR};
-            for (size_t plane = 0; plane < 3; plane++) {
-                const int32_t subsampling = plane == 0 ? 1 : 2;
+            if (gralloc_gm_use_ycbcr_420_888_nv12()) {
+                // Semi-planar NV12 (Y + interleaved CbCr) in one linear R8 buffer.
+                const int64_t ySize = stride * hnd->height;
+                const int64_t chromaSize = stride * chromaRows;
                 planeLayouts.push_back({
-                        .components = {{.type = types[plane], .offsetInBits = 0, .sizeInBits = 8}},
-                        .offsetInBytes = offsets[plane],
+                        .components = {{.type = android::gralloc4::PlaneLayoutComponentType_Y,
+                                        .offsetInBits = 0,
+                                        .sizeInBits = 8}},
+                        .offsetInBytes = 0,
                         .sampleIncrementInBits = 8,
-                        .strideInBytes = plane == 0 ? stride : chromaStride,
-                        .widthInSamples = static_cast<int64_t>(hnd->width) / subsampling,
-                        .heightInSamples = static_cast<int64_t>(hnd->height) / subsampling,
-                        .totalSizeInBytes = sizes[plane],
-                        .horizontalSubsampling = subsampling,
-                        .verticalSubsampling = subsampling,
+                        .strideInBytes = stride,
+                        .widthInSamples = static_cast<int64_t>(hnd->width),
+                        .heightInSamples = static_cast<int64_t>(hnd->height),
+                        .totalSizeInBytes = ySize,
+                        .horizontalSubsampling = 1,
+                        .verticalSubsampling = 1,
                 });
+                planeLayouts.push_back({
+                        .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CB,
+                                        .offsetInBits = 0,
+                                        .sizeInBits = 8},
+                                       {.type = android::gralloc4::PlaneLayoutComponentType_CR,
+                                        .offsetInBits = 8,
+                                        .sizeInBits = 8}},
+                        .offsetInBytes = ySize,
+                        .sampleIncrementInBits = 16,
+                        .strideInBytes = stride,
+                        .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                        .heightInSamples = chromaRows,
+                        .totalSizeInBytes = chromaSize,
+                        .horizontalSubsampling = 2,
+                        .verticalSubsampling = 2,
+                });
+            } else {
+                // Planar I420 (Y, Cb and Cr) in one R8 buffer.
+                const int64_t chromaStride = stride / 2;
+                const int64_t chromaSize = chromaStride * chromaRows;
+                const int64_t offsets[] = {0, stride * hnd->height,
+                                           stride * hnd->height + chromaSize};
+                const int64_t sizes[] = {stride * hnd->height, chromaSize, chromaSize};
+                const ExtendableType types[] = {android::gralloc4::PlaneLayoutComponentType_Y,
+                                                android::gralloc4::PlaneLayoutComponentType_CB,
+                                                android::gralloc4::PlaneLayoutComponentType_CR};
+                for (size_t plane = 0; plane < 3; plane++) {
+                    const int32_t subsampling = plane == 0 ? 1 : 2;
+                    planeLayouts.push_back({
+                            .components = {{.type = types[plane],
+                                            .offsetInBits = 0,
+                                            .sizeInBits = 8}},
+                            .offsetInBytes = offsets[plane],
+                            .sampleIncrementInBits = 8,
+                            .strideInBytes = plane == 0 ? stride : chromaStride,
+                            .widthInSamples =
+                                    static_cast<int64_t>(DIV_ROUND_UP(hnd->width, subsampling)),
+                            .heightInSamples =
+                                    static_cast<int64_t>(DIV_ROUND_UP(hnd->height, subsampling)),
+                            .totalSizeInBytes = sizes[plane],
+                            .horizontalSubsampling = subsampling,
+                            .verticalSubsampling = subsampling,
+                    });
+                }
             }
+            return provide(planeLayouts);
+        }
+        uint32_t p010Width, p010Height;
+        if (gralloc_gm_get_p010_backing_size(hnd->format, hnd->width, hnd->height, &p010Width,
+                                             &p010Height)) {
+            // Semi-planar P010 (Y + interleaved CbCr) in one linear R8 backing buffer.
+            const int64_t stride = hnd->stride;
+            const int64_t ySize = stride * hnd->height;
+            const int64_t chromaRows = DIV_ROUND_UP(hnd->height, 2);
+            const int64_t chromaSize = stride * chromaRows;
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_Y,
+                                    .offsetInBits = 6,
+                                    .sizeInBits = 10}},
+                    .offsetInBytes = 0,
+                    .sampleIncrementInBits = 16,
+                    .strideInBytes = stride,
+                    .widthInSamples = static_cast<int64_t>(hnd->width),
+                    .heightInSamples = static_cast<int64_t>(hnd->height),
+                    .totalSizeInBytes = ySize,
+                    .horizontalSubsampling = 1,
+                    .verticalSubsampling = 1,
+            });
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CB,
+                                    .offsetInBits = 6,
+                                    .sizeInBits = 10},
+                                   {.type = android::gralloc4::PlaneLayoutComponentType_CR,
+                                    .offsetInBits = 22,
+                                    .sizeInBits = 10}},
+                    .offsetInBytes = ySize,
+                    .sampleIncrementInBits = 32,
+                    .strideInBytes = stride,
+                    .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                    .heightInSamples = chromaRows,
+                    .totalSizeInBytes = chromaSize,
+                    .horizontalSubsampling = 2,
+                    .verticalSubsampling = 2,
+            });
+            return provide(planeLayouts);
+        }
+        if (hnd->format == HAL_PIXEL_FORMAT_YV12) {
+            // Planar YV12 in one linear GR88 buffer, matching gralloc_gbm_bo_lock_ycbcr().
+            const int64_t yStride = static_cast<int64_t>(hnd->stride);
+            const int64_t cStride = yStride / 2;
+            const int64_t chromaRows = DIV_ROUND_UP(static_cast<int64_t>(hnd->height), 2);
+            const int64_t ySize = yStride * static_cast<int64_t>(hnd->height);
+            const int64_t chromaSize = cStride * chromaRows;
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_Y,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = 0,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = yStride,
+                    .widthInSamples = static_cast<int64_t>(hnd->width),
+                    .heightInSamples = static_cast<int64_t>(hnd->height),
+                    .totalSizeInBytes = ySize,
+                    .horizontalSubsampling = 1,
+                    .verticalSubsampling = 1,
+            });
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CR,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = ySize,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = cStride,
+                    .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                    .heightInSamples = chromaRows,
+                    .totalSizeInBytes = chromaSize,
+                    .horizontalSubsampling = 2,
+                    .verticalSubsampling = 2,
+            });
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CB,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = ySize + chromaSize,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = cStride,
+                    .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                    .heightInSamples = chromaRows,
+                    .totalSizeInBytes = chromaSize,
+                    .horizontalSubsampling = 2,
+                    .verticalSubsampling = 2,
+            });
+            return provide(planeLayouts);
+        }
+        if (hnd->format == HAL_PIXEL_FORMAT_YCrCb_420_SP) {
+            // Semi-planar NV21 in one linear buffer, matching gralloc_gbm_bo_lock_ycbcr().
+            const int64_t yStride = static_cast<int64_t>(hnd->stride);
+            const int64_t cStride = yStride;
+            const int64_t chromaRows = DIV_ROUND_UP(static_cast<int64_t>(hnd->height), 2);
+            const int64_t ySize = yStride * static_cast<int64_t>(hnd->height);
+            const int64_t chromaSize = cStride * chromaRows;
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_Y,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = 0,
+                    .sampleIncrementInBits = 8,
+                    .strideInBytes = yStride,
+                    .widthInSamples = static_cast<int64_t>(hnd->width),
+                    .heightInSamples = static_cast<int64_t>(hnd->height),
+                    .totalSizeInBytes = ySize,
+                    .horizontalSubsampling = 1,
+                    .verticalSubsampling = 1,
+            });
+            planeLayouts.push_back({
+                    .components = {{.type = android::gralloc4::PlaneLayoutComponentType_CR,
+                                    .offsetInBits = 0,
+                                    .sizeInBits = 8},
+                                   {.type = android::gralloc4::PlaneLayoutComponentType_CB,
+                                    .offsetInBits = 8,
+                                    .sizeInBits = 8}},
+                    .offsetInBytes = ySize,
+                    .sampleIncrementInBits = 16,
+                    .strideInBytes = cStride,
+                    .widthInSamples = static_cast<int64_t>(DIV_ROUND_UP(hnd->width, 2)),
+                    .heightInSamples = chromaRows,
+                    .totalSizeInBytes = chromaSize,
+                    .horizontalSubsampling = 2,
+                    .verticalSubsampling = 2,
+            });
             return provide(planeLayouts);
         }
         getPlaneLayouts(gralloc_gm_android_format_to_gbm_format(hnd->format), &planeLayouts);
@@ -427,16 +857,34 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         return provide(crops);
     }
     if constexpr (metadataType == StandardMetadataType::DATASPACE) {
-        return provide(metadata->dataspace);
+        auto metadata = getSharedMetadata(handle);
+        if (!metadata) return -AIMAPPER_ERROR_BAD_BUFFER;
+        uint32_t raw = __atomic_load_n(&metadata->dataspace, __ATOMIC_ACQUIRE);
+        return provide(static_cast<Dataspace>(raw));
     }
     if constexpr (metadataType == StandardMetadataType::BLEND_MODE) {
-        return provide(metadata->blend_mode);
+        auto metadata = getSharedMetadata(handle);
+        if (!metadata) return -AIMAPPER_ERROR_BAD_BUFFER;
+        uint32_t raw = __atomic_load_n(&metadata->blend_mode, __ATOMIC_ACQUIRE);
+        return provide(static_cast<BlendMode>(raw));
     }
     if constexpr (metadataType == StandardMetadataType::SMPTE2086) {
-        return provide(metadata->smpte2086);
+        auto metadata = getSharedMetadata(handle);
+        if (!metadata) return -AIMAPPER_ERROR_BAD_BUFFER;
+        std::optional<Smpte2086> value;
+        if (!readSmpte2086(metadata.get(), hnd->metadata_fd, &value)) {
+            return -AIMAPPER_ERROR_NO_RESOURCES;
+        }
+        return provide(value);
     }
     if constexpr (metadataType == StandardMetadataType::CTA861_3) {
-        return provide(metadata->cta861_3);
+        auto metadata = getSharedMetadata(handle);
+        if (!metadata) return -AIMAPPER_ERROR_BAD_BUFFER;
+        std::optional<Cta861_3> value;
+        if (!readCta861_3(metadata.get(), hnd->metadata_fd, &value)) {
+            return -AIMAPPER_ERROR_NO_RESOURCES;
+        }
+        return provide(value);
     }
     if constexpr (metadataType == StandardMetadataType::STRIDE) {
         // This stride should be the same value of AllocationResult of Allocator.
@@ -450,7 +898,7 @@ int32_t GbmMesaMapperV5::getStandardMetadata(buffer_handle_t handle, F&& provide
         return provide(static_cast<int32_t>(gralloc_gm_android_caculate_pixel_stride(hnd->format, hnd->stride)));
     }
 
-    return AIMAPPER_ERROR_UNSUPPORTED;
+    return -AIMAPPER_ERROR_UNSUPPORTED;
 }
 
 AIMapper_Error GbmMesaMapperV5::setMetadata(const native_handle_t* buffer,
@@ -472,65 +920,58 @@ AIMapper_Error GbmMesaMapperV5::setStandardMetadata(buffer_handle_t _Nonnull buf
     REQUIRE_DRIVER()
     VALIDATE_BUFFER_HANDLE(buffer)
 
-    gralloc_handle_t* handle = gralloc_handle(buffer);
-    if (!handle) {
+    if (!validateHandle(buffer)) {
         log_e("Failed to get gralloc handle");
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
-
-    gralloc_metadata_t* grallocMetadata = nullptr;
-    if (createMetadata(handle, &grallocMetadata) != 0 || !grallocMetadata) {
-        log_e("Failed to create or retrieve metadata for buffer (fd=%d)", handle->prime_fd);
-        return AIMAPPER_ERROR_NO_RESOURCES;
-    }
+    gralloc_handle_t* handle = gralloc_handle(buffer);
 
     StandardMetadataType metadataTypeEnum = static_cast<StandardMetadataType>(standardMetadataType);
     std::string metadataTypeName = toString(metadataTypeEnum);
-    log_v("Setting metadata type: %s (%ld), size: %zu", metadataTypeName.c_str(), standardMetadataType, metadataSize);
+    log_v("Setting metadata type: %s (%" PRId64 "), size: %zu", metadataTypeName.c_str(),
+          standardMetadataType, metadataSize);
 
-    switch (metadataTypeEnum) {
-        case StandardMetadataType::DATASPACE: {
-            if (metadataSize != sizeof(Dataspace)) return AIMAPPER_ERROR_BAD_VALUE;
-            const auto* value = static_cast<const Dataspace*>(metadata);
-            grallocMetadata->dataspace = *value;
-            log_d("Set dataspace to %d for handle (fd = %d)", static_cast<int>(*value), handle->prime_fd);
+    auto apply = [&]<StandardMetadataType T>(auto&& value) -> AIMapper_Error {
+        if constexpr (T == StandardMetadataType::DATASPACE) {
+            auto metadata = getSharedMetadata(buffer);
+            if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+            __atomic_store_n(&metadata->dataspace, static_cast<uint32_t>(value), __ATOMIC_RELEASE);
+            log_d("Set dataspace to %d for handle (fd = %d)", static_cast<int>(value),
+                  handle->prime_fd);
             return AIMAPPER_ERROR_NONE;
-        }
-        case StandardMetadataType::BLEND_MODE: {
-            if (metadataSize != sizeof(BlendMode)) return AIMAPPER_ERROR_BAD_VALUE;
-            const auto* value = static_cast<const BlendMode*>(metadata);
-            grallocMetadata->blend_mode = *value;
-            log_d("Set blend_mode to %d for handle (fd = %d)", static_cast<int>(*value), handle->prime_fd);
+        } else if constexpr (T == StandardMetadataType::BLEND_MODE) {
+            auto metadata = getSharedMetadata(buffer);
+            if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+            __atomic_store_n(&metadata->blend_mode, static_cast<uint32_t>(value), __ATOMIC_RELEASE);
+            log_d("Set blend_mode to %d for handle (fd = %d)", static_cast<int>(value),
+                  handle->prime_fd);
             return AIMAPPER_ERROR_NONE;
-        }
-        case StandardMetadataType::SMPTE2086: {
-            if (metadataSize != sizeof(Smpte2086)) return AIMAPPER_ERROR_BAD_VALUE;
-            const auto* value = static_cast<const Smpte2086*>(metadata);
-            grallocMetadata->smpte2086 = *value;
-            return AIMAPPER_ERROR_NONE;
-        }
-        case StandardMetadataType::CTA861_3: {
-            if (metadataSize != sizeof(Cta861_3)) return AIMAPPER_ERROR_BAD_VALUE;
-            const auto* value = static_cast<const Cta861_3*>(metadata);
-            grallocMetadata->cta861_3 = *value;
-            return AIMAPPER_ERROR_NONE;
-        }
-
-        // Read-Only types
-        case StandardMetadataType::BUFFER_ID:
-        case StandardMetadataType::NAME:
-        case StandardMetadataType::WIDTH:
-        case StandardMetadataType::HEIGHT:
-        case StandardMetadataType::LAYER_COUNT:
-        case StandardMetadataType::PIXEL_FORMAT_REQUESTED:
-        case StandardMetadataType::USAGE:
+        } else if constexpr (T == StandardMetadataType::SMPTE2086) {
+            auto metadata = getSharedMetadata(buffer);
+            if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+            return writeSmpte2086(metadata.get(), handle->metadata_fd, value)
+                           ? AIMAPPER_ERROR_NONE
+                           : AIMAPPER_ERROR_NO_RESOURCES;
+        } else if constexpr (T == StandardMetadataType::CTA861_3) {
+            auto metadata = getSharedMetadata(buffer);
+            if (!metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+            return writeCta861_3(metadata.get(), handle->metadata_fd, value)
+                           ? AIMAPPER_ERROR_NONE
+                           : AIMAPPER_ERROR_NO_RESOURCES;
+        } else if constexpr (T == StandardMetadataType::BUFFER_ID ||
+                             T == StandardMetadataType::NAME || T == StandardMetadataType::WIDTH ||
+                             T == StandardMetadataType::HEIGHT ||
+                             T == StandardMetadataType::LAYER_COUNT ||
+                             T == StandardMetadataType::PIXEL_FORMAT_REQUESTED ||
+                             T == StandardMetadataType::USAGE) {
             log_w("Metadata type %s is read-only", metadataTypeName.c_str());
             return AIMAPPER_ERROR_BAD_VALUE;
-
-        default:
+        } else {
             log_i("Metadata type %s is not supported for set", metadataTypeName.c_str());
             return AIMAPPER_ERROR_UNSUPPORTED;
-    }
+        }
+    };
+    return applyStandardMetadata(metadataTypeEnum, metadata, metadataSize, apply);
 }
 
 constexpr AIMapper_MetadataTypeDescription describeStandard(StandardMetadataType type,
@@ -545,18 +986,21 @@ constexpr AIMapper_MetadataTypeDescription describeStandard(StandardMetadataType
 AIMapper_Error GbmMesaMapperV5::listSupportedMetadataTypes(
         const AIMapper_MetadataTypeDescription* _Nullable* _Nonnull outDescriptionList,
         size_t* _Nonnull outNumberOfDescriptions) {
-    static constexpr std::array<AIMapper_MetadataTypeDescription, 10> sSupportedMetadataTypes{
-        describeStandard(StandardMetadataType::BUFFER_ID, true, false),
-        describeStandard(StandardMetadataType::NAME, false, false),
-        describeStandard(StandardMetadataType::WIDTH, true, false),
-        describeStandard(StandardMetadataType::HEIGHT, true, false),
-        describeStandard(StandardMetadataType::LAYER_COUNT, true, false),
-        describeStandard(StandardMetadataType::PIXEL_FORMAT_REQUESTED, true, false),
-        describeStandard(StandardMetadataType::USAGE, true, false),
-        describeStandard(StandardMetadataType::ALLOCATION_SIZE, true, false),
-        describeStandard(StandardMetadataType::STRIDE, true, false),
-        describeStandard(StandardMetadataType::PROTECTED_CONTENT, false, false)
-    };
+    static constexpr std::array<AIMapper_MetadataTypeDescription, 14> sSupportedMetadataTypes{
+            describeStandard(StandardMetadataType::BUFFER_ID, true, false),
+            describeStandard(StandardMetadataType::NAME, false, false),
+            describeStandard(StandardMetadataType::WIDTH, true, false),
+            describeStandard(StandardMetadataType::HEIGHT, true, false),
+            describeStandard(StandardMetadataType::LAYER_COUNT, true, false),
+            describeStandard(StandardMetadataType::PIXEL_FORMAT_REQUESTED, true, false),
+            describeStandard(StandardMetadataType::USAGE, true, false),
+            describeStandard(StandardMetadataType::ALLOCATION_SIZE, true, false),
+            describeStandard(StandardMetadataType::STRIDE, true, false),
+            describeStandard(StandardMetadataType::PROTECTED_CONTENT, false, false),
+            describeStandard(StandardMetadataType::DATASPACE, true, true),
+            describeStandard(StandardMetadataType::BLEND_MODE, true, true),
+            describeStandard(StandardMetadataType::SMPTE2086, true, true),
+            describeStandard(StandardMetadataType::CTA861_3, true, true)};
     *outDescriptionList = sSupportedMetadataTypes.data();
     *outNumberOfDescriptions = sSupportedMetadataTypes.size();
     return AIMAPPER_ERROR_NONE;

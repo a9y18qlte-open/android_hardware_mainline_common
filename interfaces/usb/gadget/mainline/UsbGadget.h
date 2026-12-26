@@ -67,8 +67,8 @@ struct UsbGadget : public BnUsbGadget {
 
     // Makes sure that only one request is processed at a time.
     std::mutex mLockSetCurrentFunction;
-    long mCurrentUsbFunctions;
-    bool mCurrentUsbFunctionsApplied;
+    long mCurrentUsbFunctions = GadgetFunction::NONE;
+    bool mCurrentUsbFunctionsApplied = false;
     UsbSpeed mUsbSpeed;
     MonitorFfs* mMonitorFfs;
 

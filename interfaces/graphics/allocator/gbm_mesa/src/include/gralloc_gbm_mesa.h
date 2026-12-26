@@ -13,10 +13,47 @@
 #include <mesa/gbm.h>
 #include <mesa/gbm_backend_abi.h>
 
+#include <stddef.h>
+#include <unistd.h>
+
+#define GRALLOC_SHARED_METADATA_MAGIC 0x474d4d44u /* 'GMMD' */
+#define GRALLOC_SHARED_METADATA_VERSION 2u
+#define GRALLOC_SHARED_METADATA_MIN_SIZE 4096u
+
+#define GRALLOC_META_VALID_SMPTE2086 (1u << 0)
+#define GRALLOC_META_VALID_CTA861_3 (1u << 1)
+
+/*
+ * Shared per-buffer metadata page, carried by gralloc_handle_t::metadata_fd.
+ * The page is mapped read-write from a sealed memfd by every process.
+ * Dataspace and blend mode use atomics. The HDR fields are serialized with a
+ * POSIX record lock on the metadata fd, which the kernel releases if a process
+ * exits while holding it.
+ */
+struct gralloc_shared_metadata {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t dataspace;          /* atomic int32_t aidl Dataspace */
+    uint32_t blend_mode;         /* atomic int32_t aidl BlendMode */
+    uint32_t valid_flags;        /* GRALLOC_META_VALID_* */
+    uint32_t smpte2086_bits[10]; /* float bits: rx,ry,gx,gy,bx,by,wx,wy,maxLum,minLum */
+    uint32_t cta861_3_bits[2];   /* float bits: maxCll, maxFall */
+};
+
+static inline size_t gralloc_shared_metadata_size(void) {
+    long ps = sysconf(_SC_PAGESIZE);
+    return (ps > (long)GRALLOC_SHARED_METADATA_MIN_SIZE) ? (size_t)ps
+                                                         : GRALLOC_SHARED_METADATA_MIN_SIZE;
+}
+
 #define GRALLOC_DEFAULT_DEVICE_PROP "vendor.gralloc.device"
 #define GRALLOC_DEFAULT_DEVICE_PATH "/dev/dri/renderD128"
 // Allocate the buffers for scanout as linear, for a display on another device
 #define GRALLOC_SCANOUT_LINEAR_PROP "vendor.gralloc.scanout_linear"
+// Back YCbCr_420_888 buffers with semi-planar NV12 instead of planar I420.
+#define GRALLOC_YCBCR_420_888_NV12_PROP "vendor.gralloc.ycbcr_420_888_nv12"
+// Back YCBCR_P010 buffers with semi-planar P010 in a single linear R8 buffer.
+#define GRALLOC_YCBCR_P010_LINEAR_PROP "vendor.gralloc.ycbcr_p010_linear"
 
 #define MAX(A, B) ((A) > (B) ? (A) : (B))
 #define ALIGN(A, B) (((A) + (B)-1) & ~((B)-1))
@@ -49,6 +86,8 @@ typedef struct bo_data {
 int gralloc_gbm_device_init();
 
 uint32_t gralloc_gm_android_format_to_gbm_format(uint32_t android_format);
+bool gralloc_gm_use_ycbcr_420_888_nv12();
+bool gralloc_gm_use_ycbcr_p010_linear();
 unsigned int gralloc_gm_get_gbm_flags_from_android_usage(int usage, int format);
 int gralloc_gm_get_bpp_from_gbm_format(int gbm_format);
 int gralloc_gm_get_bytes_per_pixel_from_gbm_format(int gbm_format);
@@ -67,19 +106,37 @@ uint32_t gralloc_gm_android_caculate_pixel_stride(uint32_t android_format, uint3
 bool gralloc_gm_get_blob_backing_size(uint32_t android_format, uint32_t width, uint32_t height,
                                       uint32_t *backing_width, uint32_t *backing_height);
 /*
- * A YCbCr_420_888 buffer is a planar I420 buffer, which a GPU cannot create:
- * gbm_bo_create() fails with EINVAL for GBM_FORMAT_YUV420. It is backed by a
- * single R8 buffer instead, with the Y plane first, and then the Cb and Cr
- * planes, at half the stride and half the rows each:
+ * A YCbCr_420_888 buffer is backed by a single R8 buffer. By default it uses
+ * the planar I420 layout (a GPU cannot create GBM_FORMAT_YUV420 directly):
  *
  *   Y   offset 0,                          stride S,   height rows
  *   Cb  offset S * height,                 stride S/2, (height + 1) / 2 rows
  *   Cr  offset S * height + S/2 * ((height + 1) / 2) after Cb, stride S/2
  *
+ * When vendor.gralloc.ycbcr_420_888_nv12=true it uses the semi-planar NV12
+ * layout instead:
+ *
+ *   Y     offset 0,          stride S, height rows
+ *   CbCr  offset S * height, stride S, (height + 1) / 2 rows
+ *
  * S is the stride of the backing buffer. Returns false for any other format.
  */
 bool gralloc_gm_get_yuv420_backing_size(uint32_t android_format, uint32_t width, uint32_t height,
                                         uint32_t *backing_width, uint32_t *backing_height);
+/*
+ * When vendor.gralloc.ycbcr_p010_linear=true, a YCBCR_P010 buffer is laid
+ * out as semi-planar P010 in a single linear R8 backing buffer, with 16-bit
+ * samples stored little-endian in the R8 rows:
+ *
+ *   Y     offset 0,          stride S, height rows
+ *   CbCr  offset S * height, stride S, (height + 1) / 2 rows
+ *
+ * S is the stride of the backing buffer in bytes and is 2 * width rounded up
+ * to 256 bytes. Returns false for any other format or when the property is
+ * disabled.
+ */
+bool gralloc_gm_get_p010_backing_size(uint32_t android_format, uint32_t width, uint32_t height,
+                                      uint32_t* backing_width, uint32_t* backing_height);
 inline static int gralloc_get_max_texture_2d_size() {
     // Only VirGL has the max size (witdh and height) limit of texture. 
     return UINT32_MAX;

@@ -242,6 +242,7 @@ struct ModuleMainline::VoiceSession {
             StopPcmLocked();
         }
         if (new_rx != active_rx_) {
+            RestoreVolumeLocked();
             if (active_rx_) routing_->Release(*active_rx_);
             active_rx_ = new_rx;
             if (active_rx_) {
@@ -251,6 +252,7 @@ struct ModuleMainline::VoiceSession {
             }
         }
         if (new_tx != active_tx_) {
+            UnmuteLocked();
             if (active_tx_) routing_->Release(*active_tx_);
             active_tx_ = new_tx;
             if (active_tx_) {
@@ -267,7 +269,29 @@ struct ModuleMainline::VoiceSession {
   private:
     void ApplyVolumeLocked() {
         const int card = active_rx_ != nullptr ? active_rx_->card : voice_pcm_.card;
-        alsa::SetPlaybackVolume(card, PlaybackMixerElementsFor(*inventory_, active_rx_), volume_);
+        std::vector<alsa::SavedVolume> changed = alsa::SetPlaybackVolume(
+                card, PlaybackMixerElementsFor(*inventory_, active_rx_), volume_);
+        // Only the first change of an element shows its value from before the call.
+        for (alsa::SavedVolume& volume : changed) {
+            const bool known = std::any_of(
+                    saved_volume_.begin(), saved_volume_.end(), [&](const alsa::SavedVolume& v) {
+                        return v.element == volume.element && v.index == volume.index;
+                    });
+            if (!known) saved_volume_.push_back(std::move(volume));
+        }
+        saved_card_ = card;
+    }
+
+    // The call volume goes to mixer controls that playback uses as well.
+    void RestoreVolumeLocked() {
+        alsa::RestorePlaybackVolume(saved_card_, saved_volume_);
+        saved_volume_.clear();
+    }
+
+    void UnmuteLocked() {
+        if (active_tx_ == nullptr || !mic_muted_) return;
+        alsa::SetCaptureMute(active_tx_->card, CaptureMixerElementsFor(*inventory_, active_tx_),
+                             false);
     }
 
     void ApplyMicMuteLocked() {
@@ -296,10 +320,12 @@ struct ModuleMainline::VoiceSession {
 
     void StopLocked() {
         StopPcmLocked();
+        RestoreVolumeLocked();
         if (active_rx_) {
             routing_->Release(*active_rx_);
             active_rx_ = nullptr;
         }
+        UnmuteLocked();
         if (active_tx_) {
             routing_->Release(*active_tx_);
             active_tx_ = nullptr;
@@ -314,6 +340,9 @@ struct ModuleMainline::VoiceSession {
             ::aidl::android::media::audio::common::AudioMode::NORMAL;
     float volume_ = 1.0f;
     bool mic_muted_ = false;
+    // What the call volume replaced, to put back when the call leaves the device.
+    std::vector<alsa::SavedVolume> saved_volume_;
+    int saved_card_ = 0;
     const routing::Endpoint* active_rx_ = nullptr;
     const routing::Endpoint* active_tx_ = nullptr;
     alsa::PcmHandle pcm_rx_;
@@ -696,13 +725,26 @@ ndk::ScopedAStatus ModuleMainline::populateConnectedDevicePort(AudioPort* audio_
     const bool is_hdmi_template = endpoint->role == routing::DeviceRole::kHdmi;
     endpoint = inventory_->SelectHdmiEndpoint(*endpoint);
     audio_port->profiles = endpoint->profiles;
-    if (is_hdmi_template && passthrough_port_id_ != 0) {
-        // A new sink, or the same one plugged in again: give high bit rate
-        // another chance.
-        if (head_states_->ClearHbrFailures()) {
-            LOG(INFO) << __func__ << ": HDMI connected, forgetting high bit rate refusals";
+    if (is_hdmi_template) {
+        // The PCM device is narrowed by the sink's ELD when it is opened, so
+        // ask it now: what was probed at start-up may be from another sink, or
+        // none. A busy device keeps the earlier answer.
+        std::optional<alsa::HwCapabilities> fresh;
+        if (!endpoint->IsNull()) {
+            fresh = alsa::QueryCapabilities(endpoint->pcm_name, SND_PCM_STREAM_PLAYBACK);
         }
-        AddPassthroughProfiles(*endpoint, audio_port);
+        if (fresh.has_value()) {
+            audio_port->profiles = inventory_->ProfilesFromProbe(*endpoint, *fresh);
+        }
+        if (passthrough_port_id_ != 0) {
+            // A new sink, or the same one plugged in again: give high bit rate
+            // another chance.
+            if (head_states_->ClearHbrFailures()) {
+                LOG(INFO) << __func__ << ": HDMI connected, forgetting high bit rate refusals";
+            }
+            AddPassthroughProfiles(*endpoint, fresh.has_value() ? *fresh : endpoint->caps,
+                                   audio_port);
+        }
     }
     LOG(INFO) << __func__ << ": port " << audio_port->id << " connected -> "
               << endpoint->ToString();
@@ -720,7 +762,9 @@ passthrough::SinkCapabilities ModuleMainline::ResolveSinkCapabilities(
     return passthrough::SinkCapabilities{};
 }
 
-void ModuleMainline::AddPassthroughProfiles(const routing::Endpoint& head, AudioPort* audio_port) {
+void ModuleMainline::AddPassthroughProfiles(const routing::Endpoint& head,
+                                            const alsa::HwCapabilities& caps,
+                                            AudioPort* audio_port) {
     // Without a control there is nothing to offer, but IEC 61937 still goes
     // in: the passthrough mix port must not stay without profiles (see
     // UpdatePassthroughMixPort()), and opening it then fails cleanly.
@@ -732,19 +776,12 @@ void ModuleMainline::AddPassthroughProfiles(const routing::Endpoint& head, Audio
         hbr = control->Hbr().support == passthrough::HbrSupport::kSupported;
         control_description = control->Describe();
     }
-    // The PCM device is narrowed by the sink's ELD when it is opened, so ask
-    // it now: what was probed at start-up may be from another sink, or none.
-    // A busy device keeps the earlier answer.
     passthrough::PcmLimits limits;
     const passthrough::PcmLimits* pcm = nullptr;
-    if (!head.IsNull()) {
-        const auto fresh = alsa::QueryCapabilities(head.pcm_name, SND_PCM_STREAM_PLAYBACK);
-        const alsa::HwCapabilities& caps = fresh.has_value() ? *fresh : head.caps;
-        if (!caps.IsEmpty()) {
-            limits = {.rates = {caps.rates.begin(), caps.rates.end()},
-                      .max_channels = caps.max_channels};
-            pcm = &limits;
-        }
+    if (!head.IsNull() && !caps.IsEmpty()) {
+        limits = {.rates = {caps.rates.begin(), caps.rates.end()},
+                  .max_channels = caps.max_channels};
+        pcm = &limits;
     }
     const std::vector<AudioProfile> profiles = passthrough::PassthroughProfiles(sink, hbr, pcm);
     audio_port->profiles.insert(audio_port->profiles.end(), profiles.begin(), profiles.end());
